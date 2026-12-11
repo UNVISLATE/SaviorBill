@@ -30,6 +30,8 @@ services:
   luaworker:
     environment:
       LUA_SCRIPTS_DIR: /app/tests-data/lua
+      LUA_HTTP_CAFILE: /etc/ssl/certs/ca-certificates.crt
+      LUA_HTTP_TLS_VERIFY: "1"
     volumes:
       - ../../tests/data:/app/tests-data:ro
 

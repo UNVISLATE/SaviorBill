@@ -547,12 +547,23 @@ services:
       BUS_SIGNING_KEY: 94c502b48455648e580e017688439df689e4975079a4059d0a649366d7adbc41
       LUA_SCRIPTS_DIR: /app/data/lua
       LUA_HTTP_TIMEOUT: 15
+      LUA_HTTP_CAFILE: /etc/ssl/certs/ca-certificates.crt
+      LUA_HTTP_TLS_VERIFY: "1"
     volumes:
       - ./data/lua:/app/data/lua:ro
 
     deploy:
       replicas: 8
 ```
+
+LuaWorker проверяет у HTTPS цепочку CA и DNS/IP SAN до отправки HTTP-запроса.
+Если внешняя интеграция использует приватный CA, смонтируйте PEM-файл с
+корневым сертификатом в контейнер и укажите его в `LUA_HTTP_CAFILE`. Этот файл
+заменяет системный bundle: при одновременных вызовах публичных API включите в
+него и публичные корни. Значение
+`LUA_HTTP_TLS_VERIFY=0` предназначено только для локальной отладки: оно отключает
+проверку цепочки и имени хоста и выводит предупреждение. В production его не
+используйте; отсутствующий/некорректный CA-файл не отключает проверку незаметно.
 
 Запуск параллельных воркеров:
 ```bash

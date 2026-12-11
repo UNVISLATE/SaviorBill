@@ -28,6 +28,10 @@ Common result
 Available sandbox APIs
 - json.encode(value), json.decode(text)
 - http({ url, method?, headers?, body? }) -> { ok, status, headers, body }
+- HTTPS verifies the certificate chain and hostname by default and returns
+  ok=false on TLS failures. Private roots are configured by the operator through
+  LUA_HTTP_CAFILE; scripts cannot override CA/TLS policy. LUA_HTTP_TLS_VERIFY=0 is
+  an explicit process-level dev/test opt-out, not a script feature.
 - crypto.sha1, crypto.sha256, crypto.sha512, crypto.md5
 - crypto.hmac_sha256(key, value), crypto.hmac_sha512(key, value)
 - crypto.base64_encode(value), crypto.base64_decode(value), crypto.hex(value)

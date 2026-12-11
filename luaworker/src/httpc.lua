@@ -3,9 +3,11 @@
 
 local socket = require("socket")
 local socket_http = require("socket.http")
+local socket_url = require("socket.url")
 local https = require("ssl.https")
 local ltn12 = require("ltn12")
 local sbox = require("sbox")
+local httpc_tls = require("httpc_tls")
 
 local M = {}
 
@@ -20,6 +22,12 @@ end
 local DEFAULT_TIMEOUT = tonumber(env("LUA_HTTP_TIMEOUT", "15")) or 15
 local MAX_TIMEOUT = tonumber(env("LUA_MAX_HTTP_TIMEOUT", "30")) or 30
 local DEFAULT_MAX_BODY_BYTES = tonumber(env("LUA_MAX_HTTP_BODY_BYTES", "10485760")) or 10485760
+local HTTP_CAFILE = env("LUA_HTTP_CAFILE", "/etc/ssl/certs/ca-certificates.crt")
+local HTTP_TLS_VERIFY = env("LUA_HTTP_TLS_VERIFY", "1") ~= "0"
+
+if not HTTP_TLS_VERIFY then
+  io.stderr:write("WARNING: LUA_HTTP_TLS_VERIFY=0 disables TLS certificate chain and hostname verification; use only for local development\n")
+end
 
 M.urlencode = sbox.urlencode
 M.urldecode = sbox.urldecode
@@ -203,8 +211,24 @@ local function do_request(p, allow_private)
   socket_http.TIMEOUT = timeout
   https.TIMEOUT = timeout
 
-  local engine = p.url:match("^https://") and https or socket_http
-  local pok, ok, code, resp_headers = pcall(engine.request, req)
+  local request = socket_http.request
+  if url:match("^https://") then
+    if socket_http.PROXY or req.proxy then
+      return {
+        ok = false,
+        status = 0,
+        headers = {},
+        body = "",
+        error = "proxy not supported",
+      }
+    end
+    request = function(https_req)
+      https_req.url = socket_url.build(socket_url.parse(url, { port = 443 }))
+      https_req.create = httpc_tls.create(HTTP_TLS_VERIFY, HTTP_CAFILE)
+      return socket_http.request(https_req)
+    end
+  end
+  local pok, ok, code, resp_headers = pcall(request, req)
 
   socket_http.TIMEOUT = prev_http_timeout
   https.TIMEOUT = prev_https_timeout

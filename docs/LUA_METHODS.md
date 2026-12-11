@@ -92,6 +92,13 @@ return M
   * `timeout` *(number, по умолчанию 15)*: Сетевой таймаут в секундах.
   * **Возвращает:** `{ ok = bool, status = int, headers = table, body = string, error = string }`.
 
+Для HTTPS LuaWorker по умолчанию проверяет цепочку сертификата и hostname. Системный
+CA bundle можно заменить через `LUA_HTTP_CAFILE`; при смешении публичных API и
+приватного CA файл должен содержать оба корня. Ошибки доверия/hostname возвращаются
+как обычный `{ ok = false, error = ... }`, без небезопасного fallback. Отключение
+проверки через `LUA_HTTP_TLS_VERIFY=0` предназначено только для изолированного
+dev/test и задаётся оператором процесса, а не из Lua-скрипта.
+
 * **`http.urlencode(tbl)`**:
   * Преобразует плоскую Lua-таблицу вида `{ search = "ключ слово", page = 1 }` в экранированную query-строку `search=%D0%BA%D0%BB%D1%8E%D1%87+%D1%81%D0%BB%D0%BE%D0%B2%D0%BE&page=1`.
 

@@ -122,6 +122,8 @@ services:
       LUA_RESP_STREAM: lua:results
       LUA_GROUP: luaworkers
       BILLING_URL: http://billing:8000
+      LUA_HTTP_CAFILE: ${LUA_HTTP_CAFILE:-/etc/ssl/certs/ca-certificates.crt}
+      LUA_HTTP_TLS_VERIFY: ${LUA_HTTP_TLS_VERIFY:-1}
       LUA_SERVICE_TOKEN: ${LUA_SERVICE_TOKEN:-dev-service-token}
       LUA_SCRIPTS_DIR: /app/data/lua
       BUS_SIGNING_KEY: ${BUS_SIGNING_KEY:-dev-only-bus-signing-key-not-for-prod}

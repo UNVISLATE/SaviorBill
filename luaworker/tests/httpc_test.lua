@@ -1,6 +1,7 @@
 -- Юнит-тесты httpc.lua (таймауты, urlencode, parse_form).
 
 package.path = "/app/?.lua;" .. package.path
+local socket_http = require("socket.http")
 local httpc = require("httpc")
 
 local function case(name, fn)
@@ -49,6 +50,41 @@ case("httpc: входная таблица headers не мутируется и 
   assert(res.ok == false)
   assert(orig_headers["content-length"] == nil, "входная таблица headers не должна мутироваться")
   assert(orig_headers["Content-Length"] == "4", "существующий Content-Length должен сохраниться")
+end)
+
+case("httpc: HTTPS без явного порта использует 443", function()
+  local original_request = socket_http.request
+  local captured
+  socket_http.request = function(req)
+    captured = req
+    return 1, 200, {}, "OK"
+  end
+  local ok, res = pcall(httpc.internal_request, { url = "https://example.test/secure?x=1" })
+  socket_http.request = original_request
+
+  assert(ok, tostring(res))
+  assert(res.ok == true)
+  assert(captured.url:match("^https://example%.test:443/secure%?x=1$"), captured.url)
+  assert(type(captured.create) == "function")
+end)
+
+case("httpc: HTTPS сохраняет запрет proxy из ssl.https", function()
+  local original_proxy = socket_http.PROXY
+  socket_http.PROXY = "http://proxy.example.test:8080"
+  local ok, res = pcall(httpc.internal_request, { url = "https://example.test/secure" })
+  socket_http.PROXY = original_proxy
+
+  assert(ok, tostring(res))
+  assert(res.ok == false)
+  assert(res.error == "proxy not supported")
+end)
+
+case("httpc: malformed HTTPS URL возвращает ошибку результата, а не исключение", function()
+  local ok, res = pcall(httpc.internal_request, { url = "https://" })
+
+  assert(ok, tostring(res))
+  assert(res.ok == false)
+  assert(type(res.error) == "string")
 end)
 
 print("ALL LUA HTTPC TESTS PASSED")

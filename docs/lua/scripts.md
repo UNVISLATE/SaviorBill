@@ -32,6 +32,11 @@ return M
 
 В песочнице доступны: `json` (encode/decode), `http{ url, method, headers, body }
 -> { ok, status, headers, body }`, `string`, `table`, `math`, `os.time/os.date`.
+Для HTTPS runtime по умолчанию проверяет цепочку сертификата и hostname; ошибка
+возвращается как `ok=false`. Приватные корни задаёт оператор через
+`LUA_HTTP_CAFILE` (при необходимости — объединённым bundle с публичными CA).
+`LUA_HTTP_TLS_VERIFY=0` — только явный dev/test opt-out процесса; скрипт не может
+отключить проверку или подменить CA.
 
 Готовые примеры лежат в `examples/lua/` (услуги, платежи, триггеры). Это
 справочные шаблоны — они **не** загружаются автоматически. Чтобы задействовать
