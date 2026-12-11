@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 import pytest
 from pydantic import ValidationError
 
 from lifecycle.delivery import known_delivery_kinds
+from models.service import ServiceMngr
 from schemas.service import ServiceCreate, ServicePatch
 
 pytestmark = pytest.mark.unit
@@ -42,3 +46,39 @@ def test_service_patch_rejects_unknown_delivery():
 def test_service_patch_accepts_known_delivery():
     sp = ServicePatch(delivery="lua")
     assert sp.delivery == "lua"
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({}, {}),
+        ({"name": "renamed"}, {"name": "renamed"}),
+        ({"settings": None}, {"settings": {}}),
+        ({"settings": {}}, {"settings": {}}),
+    ],
+)
+def test_service_patch_dump_distinguishes_omitted_settings(payload, expected):
+    assert ServicePatch(**payload).model_dump(exclude_unset=True) == expected
+
+
+@pytest.mark.asyncio
+async def test_service_patch_without_settings_preserves_stored_settings():
+    stored_settings = {"instructions_md": "keep me", "allow_auto_renew": True}
+    svc = SimpleNamespace(
+        settings=stored_settings.copy(),
+        delivery="key",
+        lua_script_id=None,
+        is_active=True,
+        price_type="fixed",
+        pricing_config={},
+    )
+    session = AsyncMock()
+    session.get.return_value = svc
+    mngr = ServiceMngr(session)
+    body = ServicePatch(name="renamed")
+
+    await mngr.update(1, body.model_dump(exclude_unset=True))
+
+    assert svc.name == "renamed"
+    assert svc.settings == stored_settings
+    session.flush.assert_awaited_once()

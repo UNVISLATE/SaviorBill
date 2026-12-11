@@ -347,7 +347,8 @@ class ServicePatch(BaseModel):
             raise ValueError("delivery 'key' is only supported for price_type='fixed'")
         if self.price_type is not None and self.pricing_config is not None:
             self.pricing_config = validate_pricing_config(self.price_type, self.pricing_config)
-        self.settings = _validate_service_settings(self.settings)
+        if "settings" in self.model_fields_set:
+            self.settings = _validate_service_settings(self.settings)
         return self
 
 
