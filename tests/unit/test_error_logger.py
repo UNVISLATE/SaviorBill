@@ -4,7 +4,7 @@ import json
 from unittest.mock import AsyncMock
 import pytest
 
-from services.error_logger import list_request_errors, log_request_error
+from services.error_logger import list_request_errors, log_request_error, redact_query_params
 
 pytestmark = pytest.mark.unit
 
@@ -29,6 +29,18 @@ async def test_log_request_error():
     assert err["duration_ms"] == 15.4
     assert err["query_params"] == "foo=bar"
     assert vk.lpush.called
+
+
+def test_redact_query_params_masks_sensitive_values_only():
+    raw = (
+        "foo=bar&sign=supersecret&payment_id=42&access_token=token-value"
+        "&merchant_password=pwd-value&data%5Btoken%5D=hidden&empty=&flag"
+    )
+
+    assert redact_query_params(raw) == (
+        "foo=bar&sign=***&payment_id=42&access_token=***"
+        "&merchant_password=***&data%5Btoken%5D=***&empty=&flag"
+    )
 
 
 @pytest.mark.asyncio

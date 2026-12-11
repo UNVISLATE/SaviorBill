@@ -88,11 +88,12 @@ async def _notify(svc: PayMngr, triggers: TriggerDispatcher, payment) -> None:
         await triggers.fire(TriggerEvent.PAYMENT_CANCELLED, base)
 
 
-@router.post(
+@router.api_route(
     "/{provider}",
+    methods=["GET", "POST"],
     response_model=Payment,
     summary="Payment callback",
-    description="Provider webhook endpoint. Passes the request to the provider callback script and handles it idempotently.",
+    description="Provider webhook endpoint. Accepts POST body or GET query parameters, passes the request to the provider callback script and handles it idempotently.",
     # Лимит по IP (не по бизнес-ключу/аккаунту — вебхук шлёт сам провайдер,
     # а не пользователь), чтобы не блокировать легитимные ретраи провайдера
     # при спокойном фоне и всё же остановить перебор/спам с одного адреса.

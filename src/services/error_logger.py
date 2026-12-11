@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from typing import Any
+from urllib.parse import unquote_plus
 
 import valkey.asyncio as valkey
 from utils.datetime_utils import utc_now
@@ -17,6 +19,43 @@ log = logging.getLogger("saviorbill.errors")
 KEY_ERROR_LOGS_LIST = "system:error_logs"
 MAX_ERRORS_STORED = 500
 INSTANCE_ID = os.getenv("HOSTNAME") or os.getenv("INSTANCE_ID", "billing-1")
+
+_SENSITIVE_QUERY_KEYS = frozenset(
+    {"auth", "code", "hash", "key", "passwd", "pwd", "sig", "sign"}
+)
+_SENSITIVE_QUERY_MARKERS = frozenset(
+    {
+        "apikey",
+        "authorization",
+        "hmac",
+        "password",
+        "secret",
+        "signature",
+        "token",
+    }
+)
+
+
+def redact_query_params(query_params: str) -> str:
+    """Mask credentials in a raw query string without re-encoding safe values."""
+    if not query_params:
+        return ""
+
+    redacted: list[str] = []
+    for segment in query_params.split("&"):
+        raw_key, separator, _ = segment.partition("=")
+        key = unquote_plus(raw_key).strip().lower()
+        normalized = re.sub(r"[^a-z0-9]+", "_", key).strip("_")
+        compact = normalized.replace("_", "")
+        sensitive = (
+            compact in _SENSITIVE_QUERY_KEYS
+            or any(marker in compact for marker in _SENSITIVE_QUERY_MARKERS)
+            or any(compact.endswith(marker) for marker in _SENSITIVE_QUERY_KEYS)
+        )
+        if sensitive and separator:
+            segment = f"{raw_key}=***"
+        redacted.append(segment)
+    return "&".join(redacted)
 
 
 async def log_request_error(
@@ -58,7 +97,7 @@ async def log_request_error(
         "user_role": user_role,
         "method": method,
         "path": path,
-        "query_params": query_params,
+        "query_params": redact_query_params(query_params),
         "status_code": status_code,
         "duration_ms": duration_ms,
         "user_agent": user_agent[:150] if user_agent else "",

@@ -4,8 +4,8 @@ import { useSearchParams } from "react-router-dom"
 import {
   Archive,
   ArchiveRestore,
+  Copy,
   CreditCard,
-  ExternalLink,
   KeyRound,
   Percent,
   Plus,
@@ -481,6 +481,13 @@ export function PaymentProvidersPage() {
     [providers, showArchived]
   )
 
+  const copyWebhookUrl = (slug: string) => {
+    const url = `${window.location.origin}/api/v1/callback/payment/${slug}`
+    void navigator.clipboard.writeText(url)
+      .then(() => toastSuccess("Webhook URL скопирован"))
+      .catch(() => toastError("Не удалось скопировать Webhook URL"))
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex items-baseline justify-between gap-3">
@@ -580,15 +587,17 @@ export function PaymentProvidersPage() {
                   Скрипт: {script ? <span className="text-foreground">{script.name ?? script.slug}</span> : <span className="italic">не выбран</span>}
                 </div>
                 <div className="flex items-center justify-between pt-2 border-t">
-                  <a
-                    href={`/api/v1/callback/payment/${p.slug}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={(e) => e.stopPropagation()}
+                  <button
+                    type="button"
+                    title="Скопировать Webhook URL"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      copyWebhookUrl(p.slug)
+                    }}
                     className="text-[11px] text-muted-foreground hover:text-foreground inline-flex items-center gap-1"
                   >
-                    Webhook URL <ExternalLink className="size-3" />
-                  </a>
+                    Webhook URL <Copy className="size-3" />
+                  </button>
                   <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                     {canEdit && (
                       <Button

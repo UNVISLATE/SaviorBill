@@ -146,11 +146,14 @@ ctx = {
 
 ### `action = "callback"` — обработка вебхука
 
-Биллинг принимает только webhook на статичный URL
-`POST /api/v1/callback/payment/{slug}`. 
-`{slug}` — это slug платёжной системы, а конкретный платёж скрипт определяет из тела запроса
-(`ctx.request.body`). 
-Скрипт сам проверяет подпись/секрет, биллинг полагается на его ответ.
+Биллинг принимает server-to-server webhook на статичный URL
+`GET|POST /api/v1/callback/payment/{slug}`.
+`{slug}` — это slug платёжной системы. Конкретный платёж скрипт определяет из тела POST-запроса
+(`ctx.request.body`) либо из параметров GET-запроса (`ctx.request.query`). Текущий HTTP-метод доступен
+в `ctx.request.method`; query передаётся декодированным словарём, raw query string в контракт не входит.
+Скрипт сам проверяет подпись/секрет, биллинг полагается на его ответ. Успешный HTTP-ответ общего
+endpoint содержит JSON модели `Payment`, поэтому требования provider-specific acknowledgement должны
+быть совместимы с этим контрактом.
 
 Возвращает `private = { ok, paid, failed, paid_amount, paid_currency, payment_id, external_id, status }`:
 

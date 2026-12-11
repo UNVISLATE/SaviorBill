@@ -72,8 +72,11 @@ Payment scripts
     (the exact confirmed amount and currency reported by the external gateway).
     The billing core converts paid_amount back to base_currency using the payment's
     locked fx_rate (preventing FX fluctuation exploits and handling partial payments).
-- callback receives ctx.request. Validate the provider webhook or re-check the
-  provider API before reporting payment success.
+- callback receives ctx.request. The common endpoint accepts GET and POST;
+  ctx.request.method selects the transport, GET values are in ctx.request.query,
+  and POST values are in ctx.request.body. Query is a decoded dictionary, not a
+  raw query string. Validate the provider webhook or re-check the provider API
+  before reporting payment success.
 - create returns public.pay_url and private.external_id.
 - callback/check return private.ok and a payment result such as paid, failed,
   paid_amount, paid_currency, payment_id, or external_id.

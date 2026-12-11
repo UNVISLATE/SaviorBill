@@ -172,6 +172,49 @@ async def test_payment_topup_and_callback(http, new_user, seed):
     assert status_val == "paid"
 
 
+async def test_payment_get_callback_and_cross_method_idempotency(
+    http, new_user, seed, engine
+):
+    provider = await seed.pay_provider(secret=CALLBACK_SECRET)
+    login, hdr = await _auth(http, new_user)
+    r = await http.post(
+        "/api/v1/user/purchases/create",
+        json={
+            "amount": "40.00",
+            "provider": provider,
+            "target": "balance",
+            "return_url": "/d",
+        },
+        headers=hdr,
+    )
+    assert r.status_code in (200, 201), r.text
+    pid = r.json()["id"]
+    callback_url = f"/api/v1/callback/payment/{provider}"
+
+    r = await http.get(
+        callback_url,
+        params={"payment_id": pid, "success": True, "sign": "deadbeef"},
+    )
+    assert r.status_code == 401, r.text
+
+    payload = {"payment_id": pid, "success": True, "sign": CALLBACK_SECRET}
+    for method in ("GET", "GET", "POST"):
+        if method == "GET":
+            r = await http.get(callback_url, params=payload)
+        else:
+            r = await http.post(callback_url, json=payload)
+        assert r.status_code == 200, r.text
+        assert r.json()["id"] == pid
+        assert r.json()["status"] == "paid"
+
+    async with engine.begin() as c:
+        balance = await c.scalar(
+            text("SELECT balance FROM accounts WHERE login=:login"),
+            {"login": login},
+        )
+    assert float(balance) == 40.0
+
+
 async def test_purchase_rejects_foreign_return_url(http, new_user, seed):
     """Open-redirect через доверенный payment-провайдер ()."""
     provider = await seed.pay_provider(secret=CALLBACK_SECRET)

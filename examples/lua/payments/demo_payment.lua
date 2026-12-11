@@ -65,26 +65,26 @@ local function do_callback(ctx)
   local prov = provider(ctx)
   local settings = prov.secrets or {}
   local req = ctx.request or {}
-  local body = req.body or {}
+  local payload = req.method == "GET" and (req.query or {}) or (req.body or {})
   log("callback", "provider", prov.slug, "method", req.method)
 
   -- Проверка подписи: HMAC-SHA256 при наличии hmac_key, иначе общий секрет.
   local ok = false
-  if settings.hmac_key ~= nil and body.hmac ~= nil then
+  if settings.hmac_key ~= nil and payload.hmac ~= nil then
     local expected = crypto.hmac_sha256(tostring(settings.hmac_key),
-      tostring(body.payment_id or ""))
-    ok = (tostring(body.hmac) == expected)
-  elseif settings.secret ~= nil and body.sign ~= nil then
-    ok = (tostring(body.sign) == tostring(settings.secret))
+      tostring(payload.payment_id or ""))
+    ok = (tostring(payload.hmac) == expected)
+  elseif settings.secret ~= nil and payload.sign ~= nil then
+    ok = (tostring(payload.sign) == tostring(settings.secret))
   end
   return {
     public = {},
     private = {
       ok = ok,
-      paid = truthy(body.success),
-      failed = truthy(body.failed),
-      payment_id = body.payment_id,
-      external_id = body.external_id,
+      paid = truthy(payload.success),
+      failed = truthy(payload.failed),
+      payment_id = payload.payment_id,
+      external_id = payload.external_id,
     },
   }
 end
