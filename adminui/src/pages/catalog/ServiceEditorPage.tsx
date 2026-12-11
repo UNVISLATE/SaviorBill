@@ -99,6 +99,19 @@ export interface ConfigurableComponent {
   options?: ComponentOption[]
 }
 
+interface ServiceSettings extends Record<string, unknown> {
+  instructions_md?: string
+  is_recommended?: boolean
+  allow_promotions?: boolean
+  full_bonus_only?: boolean
+  allow_early_renew?: boolean
+  allow_renew_config_change?: boolean
+  allow_instant_upgrade?: boolean
+  allow_auto_renew?: boolean
+  renew_price_policy?: "current" | "locked"
+  is_archived?: boolean
+}
+
 interface ServiceAdmin {
   id: number
   slug: string
@@ -115,7 +128,8 @@ interface ServiceAdmin {
   lua_script_id: number | null
   lua_script_version: number | null
   params: Record<string, unknown>
-  settings: Record<string, unknown>
+  settings: ServiceSettings
+  is_archived?: boolean
   warnings: string[]
   created_at?: string
   updated_at?: string
@@ -575,8 +589,8 @@ export function ServiceEditorPage() {
       const loadedMaxLossPercent = cfg.max_loss_percent !== undefined && cfg.max_loss_percent !== null ? String(cfg.max_loss_percent) : ""
       const loadedIsRecommended = Boolean(service.settings?.is_recommended)
       const loadedAllowPromotions = service.settings?.allow_promotions !== false
-      const loadedFullBonusOnly = Boolean((service.settings as any)?.full_bonus_only)
-      const loadedIsArchived = Boolean((service as any).is_archived || (service.settings as any)?.is_archived)
+      const loadedFullBonusOnly = Boolean(service.settings?.full_bonus_only)
+      const loadedIsArchived = Boolean(service.is_archived || service.settings?.is_archived)
 
       setCustomMin(loadedMin)
       setCustomMax(loadedMax)
@@ -588,12 +602,12 @@ export function ServiceEditorPage() {
       setIsRecommended(loadedIsRecommended)
       setAllowPromotions(loadedAllowPromotions)
       setFullBonusOnly(loadedFullBonusOnly)
-      setAllowEarlyRenew(Boolean((service.settings as any)?.allow_early_renew))
-      setAllowRenewConfigChange(Boolean((service.settings as any)?.allow_renew_config_change))
-      setAllowInstantUpgrade(Boolean((service.settings as any)?.allow_instant_upgrade))
-      setAllowAutoRenew(Boolean((service.settings as any)?.allow_auto_renew))
+      setAllowEarlyRenew(Boolean(service.settings?.allow_early_renew))
+      setAllowRenewConfigChange(Boolean(service.settings?.allow_renew_config_change))
+      setAllowInstantUpgrade(Boolean(service.settings?.allow_instant_upgrade))
+      setAllowAutoRenew(Boolean(service.settings?.allow_auto_renew))
       setRenewPricePolicy(
-        (service.settings as any)?.renew_price_policy === "locked" ? "locked" : "current"
+        service.settings?.renew_price_policy === "locked" ? "locked" : "current"
       )
       setIsArchived(loadedIsArchived)
       setTierPlans(loadedTiers)
@@ -622,12 +636,12 @@ export function ServiceEditorPage() {
         isRecommended: loadedIsRecommended,
         allowPromotions: loadedAllowPromotions,
         fullBonusOnly: loadedFullBonusOnly,
-        allowEarlyRenew: Boolean((service.settings as any)?.allow_early_renew),
-        allowRenewConfigChange: Boolean((service.settings as any)?.allow_renew_config_change),
-        allowInstantUpgrade: Boolean((service.settings as any)?.allow_instant_upgrade),
-        allowAutoRenew: Boolean((service.settings as any)?.allow_auto_renew),
+        allowEarlyRenew: Boolean(service.settings?.allow_early_renew),
+        allowRenewConfigChange: Boolean(service.settings?.allow_renew_config_change),
+        allowInstantUpgrade: Boolean(service.settings?.allow_instant_upgrade),
+        allowAutoRenew: Boolean(service.settings?.allow_auto_renew),
         renewPricePolicy:
-          (service.settings as any)?.renew_price_policy === "locked" ? "locked" : "current",
+          service.settings?.renew_price_policy === "locked" ? "locked" : "current",
         isArchived: loadedIsArchived,
         paramsText: pText,
         settingsText: sText,

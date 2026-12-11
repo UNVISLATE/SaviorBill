@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useNavigate, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import * as monaco from "monaco-editor"
@@ -94,7 +94,7 @@ export function ServiceInstructionPage() {
     enabled: Boolean(id),
   })
 
-  const insertTextIntoMonaco = (textToInsert: string) => {
+  const insertTextIntoMonaco = useCallback((textToInsert: string) => {
     const editor = editorRef.current
     if (!editor) return
     const selection = editor.getSelection()
@@ -107,7 +107,7 @@ export function ServiceInstructionPage() {
       },
     ])
     editor.focus()
-  }
+  }, [])
 
   const handleSelectMedia = (media: MediaPickerItem) => {
     const alt = media.name || media.tag || "изображение"
@@ -115,7 +115,7 @@ export function ServiceInstructionPage() {
     setIsMediaPickerOpen(false)
   }
 
-  const handleImageFile = async (file: File) => {
+  const handleImageFile = useCallback(async (file: File) => {
     if (!file.type.startsWith("image/")) {
       toastError("Ошибка", "Поддерживаются только изображения")
       return
@@ -132,7 +132,7 @@ export function ServiceInstructionPage() {
     } finally {
       setIsUploadingImage(false)
     }
-  }
+  }, [insertTextIntoMonaco])
 
   const handleImageInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -244,7 +244,7 @@ export function ServiceInstructionPage() {
       el.removeEventListener("dragover", handleDragOver)
       el.removeEventListener("drop", handleDrop)
     }
-  }, [])
+  }, [handleImageFile])
 
   // Populate initial markdown from service settings
   useEffect(() => {

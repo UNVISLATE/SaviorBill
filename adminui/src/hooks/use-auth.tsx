@@ -129,7 +129,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return perms.some((p) => hasPerm(meQuery.data?.perms, p))
       },
     }),
-    [meQuery, isBackendUnavailable, qc],
+    [meQuery, isBackendUnavailable, qc, runtimeUnavailable],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

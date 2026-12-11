@@ -11,7 +11,7 @@ import { extractScriptManifest } from "@/lib/script-manifest"
 import { useBreadcrumbExtra } from "@/hooks/use-breadcrumb"
 import { toastError, toastSuccess } from "@/lib/toast"
 import { Button } from "@/components/shadsnui/button"
-import { KeySecretEditor } from "@/components/common/forms/KeySecretEditor"
+import { KeySecretEditor, type FormFieldSchema } from "@/components/common/forms/KeySecretEditor"
 import { ManifestLivePreview } from "@unvislate/sbui-sdk"
 
 interface LuaScriptDetail {
@@ -21,6 +21,10 @@ interface LuaScriptDetail {
   kind: string
   settings: Record<string, unknown>
   lock_version: number
+}
+
+interface LuaManifestData extends Record<string, unknown> {
+  settings_form?: FormFieldSchema[]
 }
 
 const TEMPLATES: Record<string, Record<string, unknown>> = {
@@ -131,7 +135,7 @@ export function LuaManifestPage() {
 
   const manifestData = useMemo(() => {
     if (!parsedManifest || typeof parsedManifest !== "object") return null
-    return (parsedManifest.manifest || parsedManifest) as Record<string, any>
+    return (parsedManifest.manifest || parsedManifest) as LuaManifestData
   }, [parsedManifest])
 
   const hasSettingsForm = Array.isArray(manifestData?.settings_form) && manifestData.settings_form.length > 0

@@ -95,7 +95,7 @@ export function SystemInstances() {
     description: string
   } | null>(null)
 
-  const { data, isLoading } = useQuery({
+  const { data, dataUpdatedAt, isLoading } = useQuery({
     queryKey: ["system-stats"],
     queryFn: async () => (await api.get<StatsResponse>("/v1/system/stats")).data,
     refetchInterval: 4000,
@@ -284,7 +284,7 @@ export function SystemInstances() {
                       </Badge>
                     </div>
                     <div className="text-muted-foreground pl-4">
-                      В работе: {fmtDuration(Math.max(0, Date.now() / 1000 - activeModalInstance.current_job.started_at))}
+                      В работе: {fmtDuration(Math.max(0, dataUpdatedAt / 1000 - activeModalInstance.current_job.started_at))}
                     </div>
                   </div>
                   <Button

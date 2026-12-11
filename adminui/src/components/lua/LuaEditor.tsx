@@ -139,6 +139,7 @@ export function LuaEditor({
   }, [settingsText])
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [dirty, setDirty] = useState(false)
+  const [editorCode, setEditorCode] = useState(initialCode)
   const [ready, setReady] = useState(false)
   const [conflict, setConflict] = useState(false)
   const [activateTarget, setActivateTarget] = useState<number | null>(null)
@@ -191,7 +192,9 @@ export function LuaEditor({
     setReady(true)
 
     const sub = editor.onDidChangeModelContent(() => {
-      setDirty(editor.getValue() !== initialCode)
+      const code = editor.getValue()
+      setEditorCode(code)
+      setDirty(code !== initialCode)
     })
 
     return () => {
@@ -694,14 +697,11 @@ export function LuaEditor({
                 <span className="font-semibold text-foreground truncate">
                   → {dirty ? "Текущий код (не сохранено)" : `Версия №${currentVersion} (активная)`}
                 </span>
-                {diffAgainst !== null &&
-                  diffCode !== undefined &&
-                  editorRef.current &&
-                  diffCode.trim() === editorRef.current.getValue().trim() && (
-                    <Badge variant="outline" className="text-emerald-500 border-emerald-500/40 bg-emerald-500/10 text-[10px] hidden sm:inline-flex">
-                      Код полностью идентичен (различий нет)
-                    </Badge>
-                  )}
+                {diffCode !== undefined && diffCode.trim() === editorCode.trim() && (
+                  <Badge variant="outline" className="text-emerald-500 border-emerald-500/40 bg-emerald-500/10 text-[10px] hidden sm:inline-flex">
+                    Код полностью идентичен (различий нет)
+                  </Badge>
+                )}
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <Button
