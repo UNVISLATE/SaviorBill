@@ -30,6 +30,12 @@ _INIT_LOCK = "system:init:lock"
 _INIT_LOCK_TTL = 120
 _INIT_WAIT_STEP = 0.5
 _INIT_WAIT_MAX = 120
+_RELEASE_LOCK_SCRIPT = """
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+"""
 
 # Логические ключи базовых ролей -> атрибуты ENV с их именами.
 _ROLE_ENV: dict[str, str] = {
@@ -98,11 +104,8 @@ async def _wait_initialized(cfg: AppConfig, sessionmaker, vk: valkey.Valkey) -> 
 
 
 async def _release_lock(vk: valkey.Valkey, token: str) -> None:
-    """Освободить лок, только если он всё ещё наш (проверка token)."""
-    cur = await vk.get(_INIT_LOCK)
-    cur = cur.decode() if isinstance(cur, bytes) else cur
-    if cur == token:
-        await vk.delete(_INIT_LOCK)
+    """Атомарно освободить лок, только если он всё ещё наш."""
+    await vk.eval(_RELEASE_LOCK_SCRIPT, 1, _INIT_LOCK, token)
 
 
 async def init_system(
