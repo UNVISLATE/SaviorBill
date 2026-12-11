@@ -16,7 +16,7 @@ from models.user_services import UserServicesModel
 from lua.schemas import LuaRequest
 from schemas.payments import Payment
 from services.audit import audit
-from utils.idempotency import once
+from utils.idempotency import once, release_once
 from utils.degrade import VALKEY_ERRORS, note_degraded
 
 router = APIRouter(prefix="/api/v1/callback/payment", tags=["callback"])
@@ -151,8 +151,6 @@ async def payment_callback(
     except Exception:
         if first_time:
             try:
-                from services.bus.idem import release_once
-
                 await release_once(vk, dedup_key)
             except Exception:  # noqa: BLE001
                 pass
