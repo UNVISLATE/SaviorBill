@@ -1,0 +1,152 @@
+# Статусы и actions SaviorBill
+
+Справочник для владельца проекта: где какой статус живёт, кто его ставит,
+кто читает и что он значит. Черновик после Stage 4; обновлять при изменении
+контрактов.
+
+## 1. Платежи (`PayStatus`)
+
+| Статус | Кто ставит | Кто читает | Значение |
+|---|---|---|---|
+| `pending` | `PayMngr.create` | админка, recheck, callback, пользователь | Счёт создан, оплата ещё не подтверждена. |
+| `paid` | `_settle` после проверки суммы/валюты и промо | выдача, refund, аналитика | Провайдер подтвердил оплату. |
+| `review` | `_settle` (валюта/недоплата/промо/ошибка выдачи), missing-service policy, `recheck` | admin operations queue | Нужно ручное решение. |
+| `refunding` | `claim_refund` | админка, callback refund, retry | Возврат инициирован, ждём подтверждения провайдера. |
+| `refunded` | `_apply_refund` | админка, аналитика | Провайдер подтвердил возврат. |
+| `failed` | `PayMngr.create` при ошибке провайдера | админка | Счёт не создан/провайдер отказал. |
+| `cancelled` | callback `cancelled` | админка | Платёж отменён провайдером. |
+| `wait` | `BillingExecutor` после max recheck | только админский recheck | Legacy-тупик; в Stage 4 заменяется на `review`/`expired`. |
+
+### Переходы
+
+```text
+pending -> paid -> refunding -> refunded
+pending -> failed
+pending -> cancelled
+pending -> review
+paid -> review (ошибка выдачи/promo)
+wait -> pending (ручной recheck)
+```
+
+### Где используется
+
+- `_settle` — `src/dependencies/payment.py`.
+- `claim_refund`/`refund`/`_apply_refund` — там же.
+- `recheck`/`callback` — там же.
+- `BillingExecutor` — `src/services/billing_executor.py`.
+- Админка — `src/api/v1/admin/purchases.py`, `src/api/v1/admin/operations.py`.
+
+## 2. Услуги (`UsvcStatus`)
+
+| Статус | Кто ставит | Кто читает | Значение |
+|---|---|---|---|
+| `pending` | `UserServicesMngr.create` | выдача, админка | Создана, ждёт оплаты/доставки. |
+| `provisioning` | Lua issuer (`state=provisioning`) | `exec_svc_provision_poll`, админка | Внешний ресурс создаётся асинхронно. |
+| `active` | `deliver` после успешной выдачи | каталог/профиль, expire, auto-renew | Услуга действует. |
+| `frozen` | `ServiceAction.FREEZE` | профиль, lifecycle | Временно заморожена. |
+| `stopped` | `ServiceAction.STOP` | профиль, lifecycle | Остановлена без отмены срока. |
+| `expired` | `BillingExecutor`/`expire` | профиль, lifecycle | Срок истёк. |
+| `failed` | `deliver` при ошибке, provisioning failed | retry delivery, админка | Выдача не удалась. |
+| `cancelled` | `revoke` при refund | админка, audit | Услуга отменена. |
+
+### Где используется
+
+- `src/models/user_services.py` — `deliver`, `run_action`, `apply_renew`,
+  `apply_upgrade`, `expire`, `revoke`.
+- `src/services/billing_executor.py` — `exec_svc_provision_poll`,
+  `exec_delivery_retry`, `exec_svc_expire`, `exec_svc_auto_renew`.
+- `src/api/v1/user/services.py` — пользовательские действия.
+- `src/api/v1/admin/orders.py` — ручная выдача.
+
+## 3. Действия услуг (`ServiceAction`)
+
+| Action | Где вызывается | Что делает | Кто может |
+|---|---|---|---|
+| `create` | `deliver`/Lua context | Создать внешний ресурс. | Система при оплате/выдаче. |
+| `poll` | `exec_svc_provision_poll` | Проверить асинхронное создание. | Система. |
+| `renew` | `apply_renew`, auto-renew | Продлить услугу. | Система/пользователь после оплаты. |
+| `stop` | `expire`, `revoke`, пользователь | Остановить ресурс. | Владелец/система. |
+| `start` | пользователь | Запустить остановленный ресурс. | Владелец. |
+| `delete` | пользователь/админ | Удалить ресурс. | Владелец/админ. |
+| `freeze` | пользователь | Заморозить. | Владелец. |
+| `unfreeze` | пользователь | Разморозить. | Владелец. |
+| `reconfigure` | `apply_renew`/config change | Сменить конфиг. | Система. |
+| `upgrade` | `apply_upgrade`, refund revert | Сменить тариф. | Система после оплаты. |
+
+Legacy: `ServiceModel.actions`/`Order.actions` не заполняются; в Stage 4
+удаляются или заполняются из manifest.
+
+## 4. Действия платежей (`PayAction`)
+
+| Action | Где вызывается | Что делает |
+|---|---|---|
+| `create` | `PayMngr.create` | Создать счёт у провайдера, вернуть `pay_url`. |
+| `callback` | `callback` | Проверить подпись/статус вебхука. |
+| `check` | `recheck`, scheduler | Перепроверить статус у провайдера. |
+| `refund` | `refund` | Инициировать возврат. |
+
+`MANDATORY = (create, callback)`; `check/refund` опциональны.
+
+## 5. OAuth (`AuthAction`)
+
+| Action | Где | Что делает |
+|---|---|---|
+| `start` | `OAuthSvc.start` | Сформировать authorize URL/state. |
+| `callback` | `OAuthSvc.finish` | Обменять код на профиль. |
+
+## 6. Промокоды
+
+- `PromoKind`: `bonus`, `discount`, `service`.
+- `DiscountType`: `percent`, `fixed`.
+- `PromoCodesModel.used_count`, `max_uses`, `valid_to`, `is_active`.
+- `PromoUseModel` — факт использования; `order_id` связывает с услугой.
+- В Stage 4 планируется резерв `PromoUse` на pending с TTL.
+
+## 7. Ключи
+
+- `ServiceKeysModel.is_used`, `used_at`, `order_id`,
+  `reserved_order_id`, `reserved_until`.
+- `reserved_until` — мягкий резерв pending-заказа; истёкший резерв снова
+  доступен.
+- Использованный/выданный ключ нельзя удалить (`409`).
+- `user_services.digikey_id` удалён; источник — `digi_keys.order_id` и
+  `private_data["digikey_id"]`.
+
+## 8. Админ-очередь (`admin_tasks`)
+
+| Статус | Значение |
+|---|---|
+| `open` | Задача ждёт исполнителя. |
+| `in_progress` | Задача взята в работу. |
+| `resolved` | Закрыта с результатом. |
+| `ignored` | Закрыта без действий. |
+
+Типы задач: `payment_review`, `payment_refund_required`,
+`payment_fulfillment_error`, `payment_refunding`, `delivery_review`,
+`delivery_refund_required`, `plugin_migration_failed` (план).
+
+## 9. Планировщик (`scheduled_tasks`)
+
+- `pending` — ждёт `run_at`.
+- `dispatched` — отправлена в Valkey, ждёт consumer.
+- `processing` — взята billing-consumer.
+- `dead` — исчерпаны попытки/DLQ.
+- `cancelled` — отменена.
+
+`DispatchBatch` обязан проверять `run_at <= now()` (исправлено).
+
+## 10. Mediaworker
+
+- Основной статус: `processing`, `ready`, `failed`.
+- Операционные статусы (`media:opstatus:{token}:{op}`): `processing`,
+  `ready`, `failed`; не перетирают основной статус.
+- `preview_add`/`thumb_replace` имеют отдельные счётчики попыток и лимит
+  previews.
+
+## 11. Где смотреть дальше
+
+- `docs/payments.md` — платёжный контур.
+- `docs/services.md` — услуги и выдача.
+- `docs/security.md` — auth/RBAC.
+- `docs/lua/scripts.md` — Lua-контракт.
+- `docs/audit/2026-12-12-fix-plan.md` — текущий план и прогресс.
