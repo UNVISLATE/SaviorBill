@@ -293,17 +293,24 @@ async def refund_payment(
     session: AsyncSession = Depends(get_db_session),
     svc: PayMngr = Depends(get_pay_mngr),
 ) -> PaymentAdmin:
-    pay = await svc.claim_refund(payment_id)
+    pay = await session.get(UserPaymentsModel, payment_id, with_for_update=True)
     if pay is None:
-        exists = await session.get(UserPaymentsModel, payment_id)
-        if exists is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "payment not found")
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "refund already in progress or payment is not refundable",
-        )
-    await session.commit()
-    pay = await svc.refund(pay)
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "payment not found")
+
+    if pay.status == PayStatus.REFUNDING:
+        # Повтор после таймаута/сбоя провайдера: не требуем нового claim.
+        pass
+    else:
+        claimed = await svc.claim_refund(payment_id, allow_review=True)
+        if claimed is None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "refund is not possible or already in progress",
+            )
+        pay = claimed
+        await session.commit()
+
+    pay = await svc.refund(pay, allow_review=True)
     await session.commit()
     return PaymentAdmin.from_model(pay)
 

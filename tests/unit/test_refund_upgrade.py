@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from api.v1.admin.purchases import refund_payment
 from dependencies.payment import PayMngr
 from enums import PayStatus, PayTarget, UsvcStatus
 from models.service import ServiceModel
@@ -15,6 +16,36 @@ from models.user_payments import UserPaymentsModel
 from models.user_services import UserServicesModel
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.asyncio
+async def test_apply_refund_missing_service_does_not_touch_balance(monkeypatch):
+    payment = UserPaymentsModel(
+        id=89,
+        account_id=1,
+        provider="testprov",
+        amount=Decimal("100.00"),
+        base_amount=Decimal("100.00"),
+        currency="RUB",
+        target=PayTarget.SERVICE,
+        user_svc_id=999,
+        status=PayStatus.PAID,
+        private_data={},
+    )
+    acc = SimpleNamespace(id=1, balance=Decimal("100.00"))
+    session = AsyncMock()
+    session.scalar = AsyncMock(return_value=None)
+    session.flush = AsyncMock()
+    mngr = PayMngr(session, bus=MagicMock(), box=MagicMock())
+    monkeypatch.setattr(
+        "dependencies.payment.lock_account", AsyncMock(return_value=acc)
+    )
+    monkeypatch.setattr("dependencies.payment.audit", AsyncMock())
+
+    await mngr._apply_refund(payment, {"refunded": True})
+
+    assert payment.status == PayStatus.REFUNDED
+    assert acc.balance == Decimal("100.00")
 
 
 @pytest.mark.asyncio
@@ -75,3 +106,35 @@ async def test_apply_refund_upgrade_reverts_config_and_promo(monkeypatch):
     assert apply_upgrade.await_args.kwargs["new_price"] == Decimal("50.00")
     assert promo.used_count == 0
     session.delete.assert_awaited_once_with(promo_use)
+
+
+@pytest.mark.asyncio
+async def test_admin_refund_retries_refunding_without_new_claim():
+    from datetime import datetime, timezone
+
+    payment = UserPaymentsModel(
+        id=90,
+        account_id=1,
+        provider="testprov",
+        amount=Decimal("100.00"),
+        currency="RUB",
+        target=PayTarget.SERVICE,
+        user_svc_id=10,
+        status=PayStatus.REFUNDING,
+        public_data={},
+        private_data={},
+        created_at=datetime.now(timezone.utc),
+    )
+    session = AsyncMock()
+    session.get = AsyncMock(return_value=payment)
+    session.commit = AsyncMock()
+    svc = SimpleNamespace(
+        claim_refund=AsyncMock(),
+        refund=AsyncMock(return_value=payment),
+    )
+
+    result = await refund_payment(90, session=session, svc=svc)
+
+    assert result.id == 90
+    svc.claim_refund.assert_not_awaited()
+    svc.refund.assert_awaited_once_with(payment, allow_review=True)

@@ -410,28 +410,42 @@ class PayMngr:
         await self.s.flush()
         return payment
 
-    async def claim_refund(self, payment_id: int) -> UserPaymentsModel | None:
-        """Атомарно занять платёж под возврат: UPDATE ... WHERE status='paid' RETURNING ..."""
+    async def claim_refund(
+        self, payment_id: int, *, allow_review: bool = False
+    ) -> UserPaymentsModel | None:
+        """Атомарно занять платёж под возврат.
+
+        ``allow_review`` разрешает ручной возврат из ``REVIEW`` после решения
+        администратора; обычный клиентский/фоновый refund работает только из
+        ``PAID``.
+        """
+        allowed = (PayStatus.PAID, PayStatus.REVIEW) if allow_review else (PayStatus.PAID,)
         res = await self.s.execute(
             update(UserPaymentsModel)
             .where(
                 UserPaymentsModel.id == payment_id,
-                UserPaymentsModel.status == PayStatus.PAID,
+                UserPaymentsModel.status.in_(allowed),
             )
             .values(status=PayStatus.REFUNDING)
             .returning(UserPaymentsModel)
         )
         return res.scalar_one_or_none()
 
-    async def refund(self, payment: UserPaymentsModel) -> UserPaymentsModel:
+    async def refund(
+        self, payment: UserPaymentsModel, *, allow_review: bool = False
+    ) -> UserPaymentsModel:
         """Вернуть средства по платежу (action=refund).
 
         :arg payment: оплаченный платёж для возврата.
         :return: обновлённый платёж.
         """
         if payment.status != PayStatus.REFUNDING:
-            if payment.status == PayStatus.PAID:
-                claimed = await self.claim_refund(payment.id)
+            if payment.status == PayStatus.PAID or (
+                allow_review and payment.status == PayStatus.REVIEW
+            ):
+                claimed = await self.claim_refund(
+                    payment.id, allow_review=allow_review
+                )
                 if claimed is None:
                     raise HTTPException(
                         status.HTTP_400_BAD_REQUEST,
@@ -693,7 +707,7 @@ class PayMngr:
                 else:
                     usvc.price = old_price
                 await self._rollback_promo(payment, usvc, up_meta.get("promocode_id"))
-        else:  # возврат пополнения баланса
+        elif payment.target == PayTarget.BALANCE:
             acc = await lock_account(self.s, payment.account_id)
             if acc is not None:
                 # Списываем ровно то, что было зачислено (с учётом конвертации),
@@ -726,6 +740,20 @@ class PayMngr:
                             "account_id": payment.account_id,
                         },
                     )
+        else:
+            # Service/renew/upgrade без привязки к услуге: это не пополнение
+            # баланса, поэтому ничего не списываем; фиксируем только возврат.
+            await audit(
+                self.s,
+                action="payment.refund_missing_service",
+                target_type="payment",
+                target_id=payment.id,
+                result="warn",
+                meta={
+                    "target": str(payment.target),
+                    "user_svc_id": payment.user_svc_id,
+                },
+            )
 
         await self.s.flush()
         if self.dispatcher is not None:
