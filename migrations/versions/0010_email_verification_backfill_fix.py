@@ -8,7 +8,7 @@ Create Date: 2026-12-12 10:00:00.000000
 from alembic import op
 
 
-revision = "0010_email_verification_backfill_fix"
+revision = "0010_email_verify_fix"
 down_revision = "0009_admin_operations"
 branch_labels = None
 depends_on = None
