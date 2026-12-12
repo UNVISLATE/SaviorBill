@@ -30,6 +30,14 @@ class CustomPricingConfig(BaseModel):
     min: Decimal = Field(gt=0, description="Minimum allowed amount")
     max: Decimal = Field(gt=0, description="Maximum allowed amount")
     step: Decimal | None = Field(default=None, gt=0, description="Amount step (multiple)")
+    markup_percent: Decimal = Field(default=Decimal("0"), ge=0, description="Markup percentage")
+    markup_fixed: Decimal = Field(default=Decimal("0"), ge=0, description="Fixed markup amount")
+    allow_sub_nominal_discount: bool = Field(
+        default=False, description="Allow promo discount below the nominal amount"
+    )
+    max_loss_percent: Decimal | None = Field(
+        default=None, ge=0, le=100, description="Maximum loss below nominal, percent"
+    )
     form: list[CustomFormField] = Field(default_factory=list, description="Client form fields")
     manifest: dict | None = Field(default=None, description="SDUI manifest (client_order_form, layout)")
 
