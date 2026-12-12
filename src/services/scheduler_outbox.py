@@ -224,6 +224,23 @@ async def cancel_media_expire(session: AsyncSession, media_id: int) -> None:
     await ScheduledTasksMngr(session).cancel(f"med:{media_id}")
 
 
+async def schedule_promo_reservation_expire(
+    session: AsyncSession, reservation_id: int, run_at: datetime
+) -> None:
+    await ScheduledTasksMngr(session).upsert(
+        dedup_key=f"promo:{reservation_id}",
+        task_kind="promo_expire",
+        ref_id=reservation_id,
+        run_at=run_at,
+    )
+
+
+async def cancel_promo_reservation_expire(
+    session: AsyncSession, reservation_id: int
+) -> None:
+    await ScheduledTasksMngr(session).cancel(f"promo:{reservation_id}")
+
+
 __all__ = [
     "ScheduledTasksMngr",
     "schedule_service_expire",
@@ -232,4 +249,6 @@ __all__ = [
     "schedule_delivery_retry",
     "schedule_media_expire",
     "cancel_media_expire",
+    "schedule_promo_reservation_expire",
+    "cancel_promo_reservation_expire",
 ]

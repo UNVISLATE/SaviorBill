@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 from fastapi import HTTPException, status
 from sqlalchemy import (
@@ -23,6 +24,9 @@ from enums import DiscountType, PromoKind
 from models import Base
 from models.promo_catalogs import PromoCatalogsModel
 from utils.datetime_utils import utc_now
+
+if TYPE_CHECKING:
+    from models.promo_reservation import PromoReservationsModel
 
 
 class PromoCodesModel(Base):
@@ -140,17 +144,21 @@ class PromoCodesMngr:
         return f"{prefix}{body}"[:64]
 
     async def load_valid(
-        self, code: str, acc, *, service_id: int | None = None
+        self,
+        code: str,
+        acc,
+        *,
+        service_id: int | None = None,
+        order_id: int | None = None,
+        allow_reserved: bool = False,
     ) -> PromoCodesModel:
         """Найти код, заблокировать строку и проверить активность/срок/лимиты.
 
-        Строка промокода блокируется (``SELECT ... FOR UPDATE``) до конца
-        текущей транзакции — вызывающий код обязан вызвать
-        :meth:`record_use` и закоммитить в этой же транзакции, не отпуская
-        лок между проверкой и записью. Это сериализует конкурентные
-        погашения одного и того же кода и исключает превышение
-        ``max_uses``/``catalog.per_user`` под нагрузкой (гонка при
-        одновременных активациях).
+        Строка аккаунта блокируется первой, затем строка промокода — единый
+        порядок блокировок для всех платёжных путей, чтобы не было взаимной
+        блокировки с ``UserServicesMngr.create``/``lock_account``. Лок держится
+        до конца транзакции: вызывающий код обязан зафиксировать резерв или
+        погашение в этой же транзакции.
 
         Действуют два независимых лимита:
 
@@ -162,9 +170,20 @@ class PromoCodesMngr:
 
         :arg code: символы промокода.
         :arg acc: аккаунт, активирующий код.
+        :arg service_id: услуга, к которой применяется код.
+        :arg order_id: заказ, для которого берётся код (``None`` — новый заказ).
+        :arg allow_reserved: разрешить собственный активный резерв (повторный
+            checkout того же счёта); итоговое совпадение проверяет ``reserve``.
         :return: валидный промокод.
         """
         from models.promo_use import PromoUseModel
+        from models.user import UserModel
+
+        await self.s.scalar(
+            select(UserModel.id)
+            .where(UserModel.id == acc.id)
+            .with_for_update()
+        )
 
         promo = await self.s.scalar(
             select(PromoCodesModel)
@@ -177,7 +196,17 @@ class PromoCodesMngr:
         now = utc_now()
         if promo.valid_to and now > promo.valid_to:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "promo code has expired")
-        if promo.max_uses is not None and promo.used_count >= promo.max_uses:
+
+        reservation = await self._active_reservation(promo, acc.id, now=now)
+        if reservation is not None:
+            if not allow_reserved and (
+                order_id is None or reservation.order_id != order_id
+            ):
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "promo code is reserved by another pending order",
+                )
+        elif promo.max_uses is not None and promo.used_count >= promo.max_uses:
             raise HTTPException(status.HTTP_409_CONFLICT, "usage limit reached")
 
         catalog = await self.catalog_of(promo)
@@ -206,22 +235,137 @@ class PromoCodesMngr:
             raise HTTPException(status.HTTP_409_CONFLICT, "promo code already used")
 
         # Правило 2: лимит каталога на количество РАЗНЫХ погашенных кодов.
-        if catalog.per_user is not None:
-            distinct_codes_used = await self.s.scalar(
-                select(func.count(func.distinct(PromoUseModel.promocode_id)))
-                .select_from(PromoUseModel)
-                .join(PromoCodesModel, PromoUseModel.promocode_id == PromoCodesModel.id)
-                .where(
-                    PromoCodesModel.catalog_id == catalog.id,
-                    PromoUseModel.account_id == acc.id,
-                )
-            )
+        # Собственный резерв уже учтён в этом лимите, повторно его не считаем.
+        if catalog.per_user is not None and reservation is None:
+            distinct_codes_used = await self._distinct_codes_used(acc.id, catalog.id)
             if distinct_codes_used >= catalog.per_user:
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
                     "promo catalog activation limit reached",
                 )
         return promo
+
+    async def _distinct_codes_used(self, account_id: int, catalog_id: int) -> int:
+        """Сколько разных кодов каталога пользователь уже занял или погасил."""
+        from models.promo_reservation import PromoReservationsModel
+        from models.promo_use import PromoUseModel
+
+        used = await self.s.scalar(
+            select(func.count(func.distinct(PromoUseModel.promocode_id)))
+            .select_from(PromoUseModel)
+            .join(PromoCodesModel, PromoUseModel.promocode_id == PromoCodesModel.id)
+            .where(
+                PromoCodesModel.catalog_id == catalog_id,
+                PromoUseModel.account_id == account_id,
+            )
+        )
+        reserved = await self.s.scalar(
+            select(func.count(func.distinct(PromoReservationsModel.promocode_id)))
+            .select_from(PromoReservationsModel)
+            .join(
+                PromoCodesModel,
+                PromoReservationsModel.promocode_id == PromoCodesModel.id,
+            )
+            .where(
+                PromoCodesModel.catalog_id == catalog_id,
+                PromoReservationsModel.account_id == account_id,
+            )
+        )
+        return int(used or 0) + int(reserved or 0)
+
+    async def _active_reservation(
+        self,
+        promo: PromoCodesModel,
+        account_id: int,
+        *,
+        now: datetime | None = None,
+    ) -> PromoReservationsModel | None:
+        """Активный резерв пользователя на этот код; истёкший освобождается."""
+        from models.promo_reservation import PromoReservationsModel
+
+        row = await self.s.scalar(
+            select(PromoReservationsModel).where(
+                PromoReservationsModel.promocode_id == promo.id,
+                PromoReservationsModel.account_id == account_id,
+            )
+        )
+        if row is None:
+            return None
+        if row.expires_at <= (now or utc_now()):
+            await self._drop_reservation(row, promo=promo, decrement=True)
+            return None
+        return row
+
+    async def _drop_reservation(
+        self,
+        row: PromoReservationsModel,
+        *,
+        promo: PromoCodesModel | None = None,
+        decrement: bool,
+    ) -> None:
+        """Удалить резерв и при необходимости вернуть занятую им квоту."""
+        from services.scheduler_outbox import cancel_promo_reservation_expire
+
+        await self.s.delete(row)
+        if decrement and promo is not None and (promo.used_count or 0) > 0:
+            promo.used_count -= 1
+        await cancel_promo_reservation_expire(self.s, row.id)
+
+    async def reserve(
+        self,
+        promo: PromoCodesModel,
+        acc,
+        order_id: int,
+        *,
+        ttl_sec: int,
+    ) -> PromoReservationsModel:
+        """Занять квоту кода под заказ до подтверждения оплаты.
+
+        Резерв идемпотентен для того же ``order_id``: повторный checkout
+        продлевает TTL. Резерв на другой заказ того же пользователя запрещён,
+        иначе один код можно было бы размножить по нескольким счетам.
+        """
+        from models.promo_reservation import PromoReservationsModel
+        from models.user import UserModel
+        from services.scheduler_outbox import schedule_promo_reservation_expire
+
+        await self.s.scalar(
+            select(UserModel.id)
+            .where(UserModel.id == acc.id)
+            .with_for_update()
+        )
+
+        now = utc_now()
+        existing = await self._active_reservation(promo, acc.id, now=now)
+        if existing is not None:
+            if existing.order_id != order_id:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "promo code is reserved by another pending order",
+                )
+            existing.expires_at = max(
+                existing.expires_at, now + timedelta(seconds=ttl_sec)
+            )
+            await schedule_promo_reservation_expire(
+                self.s, existing.id, existing.expires_at
+            )
+            await self.s.flush()
+            return existing
+
+        if promo.max_uses is not None and promo.used_count >= promo.max_uses:
+            raise HTTPException(status.HTTP_409_CONFLICT, "usage limit reached")
+
+        row = PromoReservationsModel(
+            promocode_id=promo.id,
+            account_id=acc.id,
+            order_id=order_id,
+            expires_at=now + timedelta(seconds=ttl_sec),
+        )
+        self.s.add(row)
+        promo.used_count += 1
+        await self.s.flush()
+        await schedule_promo_reservation_expire(self.s, row.id, row.expires_at)
+        return row
 
     async def catalog_of(self, promo: PromoCodesModel) -> PromoCatalogsModel:
         """Каталог, описывающий действие промокода.
@@ -241,17 +385,61 @@ class PromoCodesMngr:
     ) -> None:
         """Зафиксировать активацию и увеличить счётчик.
 
+        Если под этот заказ уже был взят резерв, он становится фактом
+        использования без повторного увеличения ``used_count``: квота была
+        занята ещё при создании счёта.
+
         :arg promo: активированный код.
         :arg acc: аккаунт пользователя.
         :arg order_id: связанный заказ (если есть).
         """
+        from models.promo_reservation import PromoReservationsModel
         from models.promo_use import PromoUseModel
 
+        reservation = None
+        if order_id is not None:
+            reservation = await self.s.scalar(
+                select(PromoReservationsModel).where(
+                    PromoReservationsModel.promocode_id == promo.id,
+                    PromoReservationsModel.account_id == acc.id,
+                    PromoReservationsModel.order_id == order_id,
+                )
+            )
+        if reservation is not None:
+            await self._drop_reservation(reservation, promo=promo, decrement=False)
+        else:
+            promo.used_count += 1
         self.s.add(
             PromoUseModel(promocode_id=promo.id, account_id=acc.id, order_id=order_id)
         )
-        promo.used_count += 1
         await self.s.flush()
+
+    async def release_for_order(self, promo_id: int, order_id: int) -> bool:
+        """Снять резерв заказа, не превращая его в использование.
+
+        :return: ``True``, если резерв существовал и был освобождён.
+        """
+        from models.promo_reservation import PromoReservationsModel
+
+        promo = await self.s.scalar(
+            select(PromoCodesModel)
+            .where(PromoCodesModel.id == promo_id)
+            .with_for_update()
+        )
+        if promo is None:
+            return False
+        reservation = await self.s.scalar(
+            select(PromoReservationsModel)
+            .where(
+                PromoReservationsModel.promocode_id == promo_id,
+                PromoReservationsModel.order_id == order_id,
+            )
+            .with_for_update()
+        )
+        if reservation is None:
+            return False
+        await self._drop_reservation(reservation, promo=promo, decrement=True)
+        return True
 
     async def set_active(self, code_id: int, is_active: bool) -> PromoCodesModel:
         """Включить/выключить конкретный код (не удаляя историю активаций).

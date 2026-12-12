@@ -217,6 +217,9 @@ class AppConfig(BaseSettings):
     # Интервал авто-перепроверок платежа (сек) и их предел до статуса wait.
     BILLING_PAY_RECHECK_INTERVAL: int = Field(default=300)
     BILLING_PAY_RECHECK_MAX: int = Field(default=5)
+    # Сколько секунд промокод держится за неоплаченным заказом. Резерв
+    # освобождается по TTL, платёжным fail/cancel или при погашении.
+    PROMO_RESERVATION_TTL_SEC: int = Field(default=3600, ge=60, le=604800)
     # Ключи Valkey для очереди задач и распределённого лока планировщика.
     BILLING_QUEUE_KEY: str = Field(default="billing:queue")
     BILLING_ATTEMPTS_KEY: str = Field(default="billing:pay_attempts")

@@ -22,6 +22,7 @@ from enums import PayAction, PayStatus, PayTarget, UsvcStatus
 from lifecycle.triggers import TriggerDispatcher, TriggerEvent
 from models.payment_providers import PaymentProvidersModel, PaymentProvidersMngr
 from models.promo_codes import PromoCodesModel
+from models.promo_reservation import PromoReservationsModel
 from models.promo_use import PromoUseModel
 from models.service import ServiceModel
 from models.system_scripts import SystemScriptsModel
@@ -33,6 +34,7 @@ from services.account import lock_account
 from services.audit import audit
 from services.fx import FxRates
 from services.scheduler_outbox import (
+    cancel_promo_reservation_expire,
     cancel_service_expire,
     schedule_delivery_retry,
     schedule_payment_recheck,
@@ -344,10 +346,12 @@ class PayMngr:
             transitioned = payment.status in (PayStatus.PAID, PayStatus.REVIEW)
         elif priv.get("failed"):
             payment.status = PayStatus.FAILED
+            await self._release_promo_reservation(payment)
             await self._fire_payment_trigger(payment, TriggerEvent.PAYMENT_FAILED)
             transitioned = True
         elif priv.get("cancelled"):
             payment.status = PayStatus.CANCELLED
+            await self._release_promo_reservation(payment)
             await self._fire_payment_trigger(payment, TriggerEvent.PAYMENT_CANCELLED)
             transitioned = True
 
@@ -414,9 +418,11 @@ class PayMngr:
             await self._settle(payment, priv)
         elif priv.get("ok") and priv.get("failed"):
             payment.status = PayStatus.FAILED
+            await self._release_promo_reservation(payment)
             await self._fire_payment_trigger(payment, TriggerEvent.PAYMENT_FAILED)
         elif priv.get("ok") and priv.get("cancelled"):
             payment.status = PayStatus.CANCELLED
+            await self._release_promo_reservation(payment)
             await self._fire_payment_trigger(payment, TriggerEvent.PAYMENT_CANCELLED)
 
         if res.get("public"):
@@ -594,20 +600,76 @@ class PayMngr:
             .where(PromoCodesModel.id == promo_id)
             .with_for_update()
         )
+        reservation = await self.s.scalar(
+            select(PromoReservationsModel).where(
+                PromoReservationsModel.promocode_id == promo_id,
+                PromoReservationsModel.order_id == usvc.id,
+            )
+        )
         use = await self.s.scalar(
             select(PromoUseModel).where(
                 PromoUseModel.promocode_id == promo_id,
                 PromoUseModel.order_id == usvc.id,
             )
         )
-        if use is None:
+        if use is None and reservation is None:
             return
-        await self.s.delete(use)
+        if use is not None:
+            await self.s.delete(use)
+        if reservation is not None:
+            await self.s.delete(reservation)
+            await cancel_promo_reservation_expire(self.s, reservation.id)
         if promo is not None and (promo.used_count or 0) > 0:
             promo.used_count -= 1
         await audit(
             self.s,
             action="payment.refund_promo_reverted",
+            target_type="payment",
+            target_id=payment.id,
+            result="ok",
+            meta={"promocode_id": promo_id, "order_id": usvc.id},
+        )
+
+    async def _release_promo_reservation(
+        self, payment: UserPaymentsModel
+    ) -> None:
+        """Освободить неиспользованный резерв при fail/cancel счёта."""
+        if payment.user_svc_id is None:
+            return
+        usvc = await self.s.get(UserServicesModel, payment.user_svc_id)
+        if usvc is None:
+            return
+        promo_id: int | None = None
+        for meta_key in ("renew", "upgrade"):
+            meta = (payment.private_data or {}).get(meta_key) or {}
+            if meta.get("promocode_id"):
+                promo_id = int(meta["promocode_id"])
+                break
+        if promo_id is None:
+            raw = (usvc.private_data or {}).get("promocode_id")
+            promo_id = int(raw) if raw is not None else None
+        if promo_id is None:
+            return
+        promo = await self.s.scalar(
+            select(PromoCodesModel)
+            .where(PromoCodesModel.id == promo_id)
+            .with_for_update()
+        )
+        reservation = await self.s.scalar(
+            select(PromoReservationsModel).where(
+                PromoReservationsModel.promocode_id == promo_id,
+                PromoReservationsModel.order_id == usvc.id,
+            )
+        )
+        if reservation is None:
+            return
+        await self.s.delete(reservation)
+        await cancel_promo_reservation_expire(self.s, reservation.id)
+        if promo is not None and (promo.used_count or 0) > 0:
+            promo.used_count -= 1
+        await audit(
+            self.s,
+            action="payment.promo_reservation_released",
             target_type="payment",
             target_id=payment.id,
             result="ok",
@@ -1324,6 +1386,37 @@ class PayMngr:
             )
         )
         if already_order is not None:
+            return True, None
+
+        reservation = await self.s.scalar(
+            select(PromoReservationsModel)
+            .where(
+                PromoReservationsModel.promocode_id == promo.id,
+                PromoReservationsModel.account_id == payment.account_id,
+                PromoReservationsModel.order_id == usvc.id,
+            )
+            .with_for_update()
+        )
+        if reservation is not None:
+            # Квота уже занята резервом при создании счёта: превращаем
+            # резерв в факт использования без повторного used_count += 1.
+            await self.s.delete(reservation)
+            await cancel_promo_reservation_expire(self.s, reservation.id)
+            self.s.add(
+                PromoUseModel(
+                    promocode_id=promo.id,
+                    account_id=payment.account_id,
+                    order_id=usvc.id,
+                )
+            )
+            await audit(
+                self.s,
+                action="promo_reservation_consumed",
+                target_type="payment",
+                target_id=payment.id,
+                result="ok",
+                meta={"promocode_id": promo.id, "order_id": usvc.id},
+            )
             return True, None
 
         already_user = await self.s.scalar(

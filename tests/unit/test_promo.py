@@ -213,9 +213,10 @@ async def test_redeem_promo_per_user_limit_uses_sql_func():
     promo = SimpleNamespace(id=7, catalog_id=3, used_count=0, max_uses=None)
     catalog = SimpleNamespace(id=3, per_user=2)
     session = SimpleNamespace(
-        scalar=AsyncMock(side_effect=[promo, None, None, 1]),
+        scalar=AsyncMock(side_effect=[promo, None, None, None, 1]),
         get=AsyncMock(return_value=catalog),
         add=MagicMock(),
+        flush=AsyncMock(),
     )
     mngr = PayMngr(session, bus=MagicMock(), box=MagicMock())
     payment = SimpleNamespace(id=1, account_id=42)

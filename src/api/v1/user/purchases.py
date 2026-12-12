@@ -211,17 +211,23 @@ async def create_purchase(
 
         discount = Decimal("0")
         promo_id: int | None = None
+        promo_obj = None
         if body.promocode:
             assert_promotions_allowed(service)
-            promo = await promo_mngr.load_valid(body.promocode, acc, service_id=service.id)
-            catalog = await promo_mngr.catalog_of(promo)
+            promo_obj = await promo_mngr.load_valid(
+                body.promocode,
+                acc,
+                service_id=service.id,
+                allow_reserved=True,
+            )
+            catalog = await promo_mngr.catalog_of(promo_obj)
             if catalog.kind != PromoKind.DISCOUNT:
                 raise HTTPException(
                     status.HTTP_400_BAD_REQUEST,
                     "promo code is not a discount code",
                 )
             discount = promo_mngr.discount_for(catalog, service, base_price=base_price)
-            promo_id = promo.id
+            promo_id = promo_obj.id
 
         amount = apply_discount_with_floor(
             service, resolved, discount, custom_amount=body.custom_amount
@@ -281,8 +287,14 @@ async def create_purchase(
         if promo_id is not None:
             # Погашение кода фиксируется только при подтверждённой оплате
             # (см. PayMngr._settle) — здесь только помечаем, каким кодом
-            # оплата будет погашена, без записи в promocode_use/used_count.
+            # оплата будет погашена, и держим квоту резервом до TTL.
             usvc.private_data = {**(usvc.private_data or {}), "promocode_id": promo_id}
+            await promo_mngr.reserve(
+                promo_obj,
+                acc,
+                usvc.id,
+                ttl_sec=request.app.state.settings.PROMO_RESERVATION_TTL_SEC,
+            )
         user_svc_id = usvc.id
 
     renew_meta: dict | None = None
@@ -310,17 +322,23 @@ async def create_purchase(
 
         discount = Decimal("0")
         promo_id = None
+        promo_obj = None
         if body.promocode:
             assert_promotions_allowed(service)
-            promo = await promo_mngr.load_valid(body.promocode, acc, service_id=service.id)
-            catalog = await promo_mngr.catalog_of(promo)
+            promo_obj = await promo_mngr.load_valid(
+                body.promocode,
+                acc,
+                service_id=service.id,
+                order_id=usvc.id,
+            )
+            catalog = await promo_mngr.catalog_of(promo_obj)
             if catalog.kind != PromoKind.DISCOUNT:
                 raise HTTPException(
                     status.HTTP_400_BAD_REQUEST,
                     "promo code is not a discount code",
                 )
             discount = promo_mngr.discount_for(catalog, service, base_price=quote.price)
-            promo_id = promo.id
+            promo_id = promo_obj.id
 
         amount = apply_discount_with_floor(service, quote.resolved, discount)
         if amount <= Decimal("0"):
@@ -340,6 +358,13 @@ async def create_purchase(
                 else None
             ),
         }
+        if promo_obj is not None:
+            await promo_mngr.reserve(
+                promo_obj,
+                acc,
+                usvc.id,
+                ttl_sec=request.app.state.settings.PROMO_RESERVATION_TTL_SEC,
+            )
 
     upgrade_meta: dict | None = None
     if body.target == PayTarget.UPGRADE:
@@ -364,14 +389,20 @@ async def create_purchase(
         )
         discount = Decimal("0")
         promo_id = None
+        promo_obj = None
         if body.promocode:
             assert_promotions_allowed(service)
-            promo = await promo_mngr.load_valid(body.promocode, acc, service_id=service.id)
-            catalog = await promo_mngr.catalog_of(promo)
+            promo_obj = await promo_mngr.load_valid(
+                body.promocode,
+                acc,
+                service_id=service.id,
+                order_id=usvc.id,
+            )
+            catalog = await promo_mngr.catalog_of(promo_obj)
             if catalog.kind != PromoKind.DISCOUNT:
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, "promo code is not a discount code")
             discount = promo_mngr.discount_for(catalog, service, base_price=quote.delta_price)
-            promo_id = promo.id
+            promo_id = promo_obj.id
         amount = max(Decimal("0.00"), quote.delta_price - discount)
         if amount <= Decimal("0"):
             raise HTTPException(
@@ -386,6 +417,13 @@ async def create_purchase(
             "promocode_id": promo_id,
             "new_config": {**quote.resolved.order_config, "settings": quote.resolved.effective_settings},
         }
+        if promo_obj is not None:
+            await promo_mngr.reserve(
+                promo_obj,
+                acc,
+                usvc.id,
+                ttl_sec=request.app.state.settings.PROMO_RESERVATION_TTL_SEC,
+            )
 
     effective_return_url = body.return_url
     if user_svc_id is not None:

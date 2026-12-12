@@ -166,16 +166,22 @@ async def create_guest_purchase(
     # 6. Промокоды
     discount = Decimal("0")
     promo_id: int | None = None
+    promo_obj = None
     if body.promocode:
         assert_promotions_allowed(service)
-        promo = await promo_mngr.load_valid(body.promocode, acc, service_id=service.id)
-        catalog = await promo_mngr.catalog_of(promo)
+        promo_obj = await promo_mngr.load_valid(
+            body.promocode,
+            acc,
+            service_id=service.id,
+            allow_reserved=True,
+        )
+        catalog = await promo_mngr.catalog_of(promo_obj)
         if catalog.kind != PromoKind.DISCOUNT:
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST, "promo code is not a discount code"
             )
         discount = promo_mngr.discount_for(catalog, service, base_price=base_price)
-        promo_id = promo.id
+        promo_id = promo_obj.id
 
     amount = apply_discount_with_floor(
         service, resolved, discount, custom_amount=body.custom_amount
@@ -200,6 +206,12 @@ async def create_guest_purchase(
     )
     if promo_id is not None:
         usvc.private_data = {**(usvc.private_data or {}), "promocode_id": promo_id}
+        await promo_mngr.reserve(
+            promo_obj,
+            acc,
+            usvc.id,
+            ttl_sec=request.app.state.settings.PROMO_RESERVATION_TTL_SEC,
+        )
 
     effective_return_url = body.return_url
     if effective_return_url and "{order_id}" in effective_return_url:

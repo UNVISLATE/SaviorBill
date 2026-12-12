@@ -20,6 +20,7 @@ from .user_payments import UserPaymentsModel, UserPaymentsMngr
 from .promo_codes import PromoCodesModel, PromoCodesMngr
 from .promo_catalogs import PromoCatalogsModel, PromoCatalogsMngr
 from .promo_use import PromoUseModel
+from .promo_reservation import PromoReservationsModel
 from .system_settings import SystemSettingsModel, SystemSettingsMngr
 from .system_media import SystemMediaModel, SystemMediaMngr
 from .email_templates import EmailModel, EmailMngr
@@ -65,6 +66,7 @@ __all__ = [
     "PromoCatalogsModel",
     "PromoCatalogsMngr",
     "PromoUseModel",
+    "PromoReservationsModel",
     "SystemSettingsModel",
     "SystemSettingsMngr",
     "SystemMediaModel",

@@ -218,6 +218,9 @@ class BillingTaskConsumer:
         if task_kind == "pay_recheck" and ref_id is not None:
             await self.executor.exec_pay_recheck(session, ref_id)
             return []
+        if task_kind == "promo_expire" and ref_id is not None:
+            await self.executor.exec_promo_expire(session, ref_id)
+            return []
         if task_kind == "dlv_retry" and ref_id is not None:
             await self.executor.exec_delivery_retry(session, ref_id)
             return []

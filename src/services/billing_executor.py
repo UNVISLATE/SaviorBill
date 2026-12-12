@@ -33,6 +33,7 @@ from services.scheduler_outbox import (
     schedule_auto_renew,
     schedule_delivery_retry,
     schedule_payment_recheck,
+    schedule_promo_reservation_expire,
     schedule_provision_poll,
     schedule_service_expire,
 )
@@ -238,6 +239,44 @@ class BillingExecutor:
                 return
 
         await self._compensate_delivery(session, usvc)
+
+    # --- истечение резерва промокода ---------------------------------------
+    async def exec_promo_expire(
+        self, session: AsyncSession, reservation_id: int
+    ) -> None:
+        """Освободить промокод, если заказ так и не был оплачен."""
+        from models.promo_codes import PromoCodesModel
+        from models.promo_reservation import PromoReservationsModel
+
+        row = await session.get(PromoReservationsModel, reservation_id)
+        if row is None:
+            return
+        promo = await session.scalar(
+            select(PromoCodesModel)
+            .where(PromoCodesModel.id == row.promocode_id)
+            .with_for_update()
+        )
+        row = await session.scalar(
+            select(PromoReservationsModel)
+            .where(PromoReservationsModel.id == reservation_id)
+            .with_for_update()
+        )
+        if row is None:
+            return
+        if row.expires_at > utc_now():
+            await schedule_promo_reservation_expire(session, row.id, row.expires_at)
+            return
+        await session.delete(row)
+        if promo is not None and (promo.used_count or 0) > 0:
+            promo.used_count -= 1
+        await audit(
+            session,
+            action="promo.reservation_expired",
+            target_type="promo_reservation",
+            target_id=str(reservation_id),
+            result="ok",
+            meta={"promocode_id": row.promocode_id, "order_id": row.order_id},
+        )
 
     # --- асинхронный провижининг (poll) ------------------------------------
     async def exec_svc_provision_poll(self, session: AsyncSession, usvc_id: int) -> None:

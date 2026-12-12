@@ -154,7 +154,11 @@ async def create_service(
     promo = None
     if body.promocode:
         assert_promotions_allowed(service)
-        promo = await promo_mngr.load_valid(body.promocode, acc, service_id=service.id)
+        promo = await promo_mngr.load_valid(
+            body.promocode,
+            acc,
+            service_id=service.id,
+        )
         catalog = await promo_mngr.catalog_of(promo)
         if catalog.kind != PromoKind.DISCOUNT:
             raise HTTPException(
@@ -430,7 +434,12 @@ async def renew_user_service(
     promo = None
     if body.promocode:
         assert_promotions_allowed(service)
-        promo = await promo_mngr.load_valid(body.promocode, acc, service_id=service.id)
+        promo = await promo_mngr.load_valid(
+            body.promocode,
+            acc,
+            service_id=service.id,
+            order_id=usvc.id,
+        )
         catalog = await promo_mngr.catalog_of(promo)
         if catalog.kind != PromoKind.DISCOUNT:
             raise HTTPException(
@@ -539,7 +548,12 @@ async def upgrade_user_service(
     promo = None
     if body.promocode:
         assert_promotions_allowed(service)
-        promo = await promo_mngr.load_valid(body.promocode, acc, service_id=service.id)
+        promo = await promo_mngr.load_valid(
+            body.promocode,
+            acc,
+            service_id=service.id,
+            order_id=usvc.id,
+        )
         catalog = await promo_mngr.catalog_of(promo)
         if catalog.kind != PromoKind.DISCOUNT:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "promo code is not a discount code")

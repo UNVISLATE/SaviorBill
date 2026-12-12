@@ -81,7 +81,7 @@ async def test_apply_refund_upgrade_reverts_config_and_promo(monkeypatch):
     promo_use = SimpleNamespace(id=3)
 
     session = AsyncMock()
-    session.scalar = AsyncMock(side_effect=[usvc, promo, promo_use])
+    session.scalar = AsyncMock(side_effect=[usvc, promo, None, promo_use])
     session.get = AsyncMock(return_value=ServiceModel(id=2, delivery="key"))
     session.delete = AsyncMock()
     session.flush = AsyncMock()
