@@ -51,6 +51,41 @@ async def test_pay_mngr_create_raises_on_provider_error(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_pay_mngr_create_rejects_missing_payment_url(monkeypatch):
+    session = AsyncMock()
+    session.add = MagicMock()
+    session.flush = AsyncMock()
+    mngr = PayMngr(
+        session,
+        bus=MagicMock(),
+        box=MagicMock(),
+        fx=SimpleNamespace(base_currency=AsyncMock(return_value="RUB")),
+    )
+    provider = SimpleNamespace(
+        slug="testprov",
+        currency="RUB",
+        currencies=[],
+        fee_enabled=False,
+        script_version=1,
+        script_id=1,
+    )
+    mngr._provider = AsyncMock(return_value=provider)
+    mngr._script = AsyncMock(return_value=(SimpleNamespace(), "pay.lua", 1))
+    mngr._secrets = MagicMock(return_value={})
+    mngr.runner.run_payment = AsyncMock(
+        return_value={"public": {}, "private": {"external_id": "ext-1"}}
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await mngr.create(SimpleNamespace(id=1), Decimal("10.00"), "testprov")
+
+    assert exc.value.status_code == 502
+    payment = session.add.call_args.args[0]
+    assert payment.status == "failed"
+    assert "payment URL" in payment.private_data["error"]
+
+
+@pytest.mark.asyncio
 async def test_create_purchase_does_not_commit_on_provider_error(monkeypatch):
     service = SimpleNamespace(
         id=1,

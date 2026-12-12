@@ -255,6 +255,18 @@ class PayMngr:
                 f"payment provider failed to create payment: {str(exc)[:256]}",
             ) from exc
 
+        if payment.status == PayStatus.PENDING and not payment.payment_url:
+            payment.status = PayStatus.FAILED
+            payment.private_data = {
+                **(payment.private_data or {}),
+                "error": "provider returned no payment URL",
+            }
+            await self.s.flush()
+            raise HTTPException(
+                status.HTTP_502_BAD_GATEWAY,
+                "payment provider did not return a payment URL",
+            )
+
         if payment.status == PayStatus.PENDING:
             await schedule_payment_recheck(
                 self.s, payment.id, utc_now() + timedelta(seconds=900)
