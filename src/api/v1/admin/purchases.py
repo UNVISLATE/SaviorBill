@@ -298,8 +298,9 @@ async def refund_payment(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "payment not found")
 
     if pay.status == PayStatus.REFUNDING:
-        # Повтор после таймаута/сбоя провайдера: не требуем нового claim.
-        pass
+        # Повтор после таймаута/сбоя провайдера: не требуем нового claim и
+        # отпускаем row-lock до сетевого вызова провайдера.
+        await session.commit()
     else:
         claimed = await svc.claim_refund(payment_id, allow_review=True)
         if claimed is None:
