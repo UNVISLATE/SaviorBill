@@ -128,9 +128,11 @@ def test_empty_cors_origins_rejects_foreign_origin_and_allows_same_origin():
     )
     assert resp.status_code == 403
 
-    # Same-origin по Host заголовку TestClient (http://testserver) — разрешён
+    # Настроенный PUBLIC_URL — разрешён; произвольный Host больше не доверяем.
     resp = client.post(
-        "/x", cookies={ACCESS_COOKIE: "tok"}, headers={"Origin": "http://testserver"}
+        "/x",
+        cookies={ACCESS_COOKIE: "tok"},
+        headers={"Origin": "https://shop.example.com"},
     )
     assert resp.status_code == 200
 

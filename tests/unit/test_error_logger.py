@@ -89,7 +89,7 @@ def test_extract_user_telemetry_fallback():
     req.state.user_snapshot = (42, "admin_user", "owner")
     assert _extract_user_telemetry(req) == (42, "admin_user", "owner")
 
-    # 2. sb_refresh cookie fallback when expired access token or 401
+    # 2. Unsigned/expired token must not spoof telemetry identity.
     refresh_token = jwt.encode(
         {"sub": "99", "login": "test_owner", "role": "owner"},
         "dummy",
@@ -97,8 +97,5 @@ def test_extract_user_telemetry_fallback():
     )
     cookie_hdr = (b"cookie", f"sb_refresh={refresh_token}".encode())
     req_cookie = Request({"type": "http", "headers": [cookie_hdr], "state": {}})
-    uid, login, role = _extract_user_telemetry(req_cookie)
-    assert uid == 99
-    assert login == "test_owner"
-    assert role == "owner"
+    assert _extract_user_telemetry(req_cookie) == (None, None, None)
 

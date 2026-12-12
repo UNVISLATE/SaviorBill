@@ -68,9 +68,6 @@ def _origin_allowed(origin: str, allowed: list[str]) -> bool:
 
 def _fallback_origins(request: Request, cfg: object) -> list[str]:
     origins: list[str] = []
-    host = request.headers.get("host")
-    if host:
-        origins.append(f"{request.url.scheme or 'http'}://{host}")
     for attr in ("PUBLIC_URL", "MEDIA_PUBLIC_URL"):
         val = getattr(cfg, attr, None)
         if isinstance(val, str) and val.strip():
