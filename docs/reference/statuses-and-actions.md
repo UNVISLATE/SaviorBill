@@ -165,7 +165,22 @@ paid -> review (ошибка выдачи/promo)
 - `preview_add`/`thumb_replace` имеют отдельные счётчики попыток и лимит
   previews.
 
-## 11. Где смотреть дальше
+## 11. Bootstrap-миграции
+
+Таблица `bootstrap_migrations`:
+
+| Поле | Значение |
+|---|---|
+| `name` | Имя шага; сейчас только `legacy_2026_12_cleanup`. |
+| `checksum` | SHA-256 версии кода миграции; несовпадение = fail closed. |
+| `applied_at` | Когда шаг успешно применён. |
+| `details` | Счётчики/метаданные без секретов. |
+
+`python -m bootstrap.legacy --check` — dry-run, `--apply` — применить.
+Entrypoint запускает `--apply` после `alembic upgrade head` и до старта
+приложения. Повторный запуск с тем же checksum возвращает `skipped`.
+
+## 12. Где смотреть дальше
 
 - `docs/payments.md` — платёжный контур.
 - `docs/services.md` — услуги и выдача.
