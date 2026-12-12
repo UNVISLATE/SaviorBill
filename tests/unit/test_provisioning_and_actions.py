@@ -160,6 +160,36 @@ async def test_deliver_enters_provisioning_and_schedules_poll(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_deliver_respects_failed_issuer_state(monkeypatch):
+    class _FailedIssuer:
+        async def issue(self, usvc, service, acc):
+            usvc.status = UsvcStatus.FAILED
+            usvc.error = "issuer failed"
+
+    monkeypatch.setattr("models.user_services.get_issuer", lambda *a, **kw: _FailedIssuer())
+    usvc = SimpleNamespace(
+        id=56,
+        status=UsvcStatus.PENDING,
+        price=Decimal("100.00"),
+        duration=3600,
+        expires_at=None,
+        private_data={},
+        public_data={},
+        delivered_at=None,
+        error=None,
+        delivery_attempts=0,
+    )
+
+    mngr = UserServicesMngr(_FakeSession(), AsyncMock())
+    await mngr.deliver(usvc, SimpleNamespace(id=3, delivery=Delivery.LUA), SimpleNamespace(id=7))
+
+    assert usvc.status == UsvcStatus.FAILED
+    assert usvc.delivered_at is None
+    assert usvc.error == "issuer failed"
+    assert usvc.delivery_attempts == 1
+
+
+@pytest.mark.asyncio
 async def test_exec_svc_provision_poll_completes_and_schedules_expire(monkeypatch):
     sched_expire = []
     monkeypatch.setattr(
@@ -226,6 +256,57 @@ async def test_exec_svc_provision_poll_completes_and_schedules_expire(monkeypatc
     assert usvc.expires_at is not None
     assert len(sched_expire) == 1
     assert sched_expire[0][0] == 77
+
+
+@pytest.mark.asyncio
+async def test_exec_svc_provision_poll_failed_state_compensates(monkeypatch):
+    usvc = SimpleNamespace(
+        id=78,
+        account_id=7,
+        service_id=3,
+        status=UsvcStatus.PROVISIONING,
+        price=Decimal("100.00"),
+        delivery_attempts=0,
+        private_data={
+            "_provisioning": {
+                "action": "poll",
+                "interval_sec": 10,
+                "max_attempts": 5,
+                "backoff": "fixed",
+                "attempts": 0,
+                "deadline_at": (utc_now() + timedelta(minutes=10)).isoformat(),
+            }
+        },
+        error=None,
+    )
+    service = SimpleNamespace(id=3, delivery=Delivery.LUA)
+    session = _FakeSession({("UserServicesModel", 78): usvc, ("ServiceModel", 3): service})
+
+    class _FailedMngr:
+        async def run_action(self, u, s, a, action):
+            u.status = UsvcStatus.FAILED
+            u.error = "lua failed"
+
+        async def _credit_referral(self, a, s, p):
+            pass
+
+    cfg = SimpleNamespace(
+        BILLING_CONCURRENCY=1,
+        BILLING_QUEUE_KEY="billing:queue",
+        BILLING_QUEUE_WINDOW=100,
+        SETTINGS_CACHE_TTL=1,
+        SECRETS_KEY=None,
+    )
+    executor = BillingExecutor(AsyncMock(), cfg)
+    monkeypatch.setattr(executor, "_usvc_mngr", AsyncMock(return_value=_FailedMngr()))
+    compensate = AsyncMock()
+    monkeypatch.setattr(executor, "_compensate_delivery", compensate)
+    monkeypatch.setattr("services.billing_executor.audit", AsyncMock())
+
+    await executor.exec_svc_provision_poll(session, 78)
+
+    compensate.assert_awaited_once()
+    assert "_provisioning" not in usvc.private_data
 
 
 @pytest.mark.asyncio

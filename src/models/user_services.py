@@ -370,6 +370,8 @@ class UserServicesMngr:
                 await schedule_provision_poll(
                     self.s, usvc.id, utc_now() + timedelta(seconds=interval)
                 )
+            elif usvc.status == UsvcStatus.FAILED:
+                raise RuntimeError(usvc.error or "issuer returned failed state")
             else:
                 usvc.status = UsvcStatus.ACTIVE
                 usvc.delivered_at = utc_now()

@@ -327,6 +327,17 @@ class BillingExecutor:
             await self._audit_delivery(
                 session, usvc, "service.provisioning.completed", meta={"attempts": attempts + 1}
             )
+        elif usvc.status == UsvcStatus.FAILED:
+            p_after = dict(usvc.private_data or {})
+            p_after.pop("_provisioning", None)
+            usvc.private_data = p_after
+            await self._compensate_delivery(session, usvc)
+            await self._audit_delivery(
+                session,
+                usvc,
+                "service.provisioning.failed",
+                meta={"attempts": attempts + 1, "error": usvc.error},
+            )
 
     # --- отложенная смена конфигурации (reconfigure) ----------------------
     async def exec_svc_apply_config(self, session: AsyncSession, usvc_id: int) -> None:
