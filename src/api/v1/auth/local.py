@@ -162,9 +162,9 @@ async def login(
     if acc.totp_enabled:
         # Неверный второй фактор считаем такой же неудачей входа, как и
         # неверный пароль: иначе счётчик блокировки его не видит.
-        if not body.totp or not TotpSvc(make_secbox(_cfg(request))).verify_any(
-            acc, body.totp
-        ):
+        if not body.totp or not await TotpSvc(
+            make_secbox(_cfg(request))
+        ).verify_any_async(acc, body.totp, request.app.state.valkey):
             await guard.record_fail(body.login, ip)
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED,

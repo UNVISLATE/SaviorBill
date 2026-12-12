@@ -63,7 +63,10 @@ async def test_twofa_disable_requires_valid_code_and_revokes_sessions(monkeypatc
     acc = SimpleNamespace(id=10, totp_enabled=True, has_pass=True, pass_hash="hash")
     mngr = SimpleNamespace(s=AsyncMock())
     tokens = SimpleNamespace(revoke_all_sessions=AsyncMock())
-    svc = SimpleNamespace(verify_any=MagicMock(return_value=False), disable=MagicMock())
+    svc = SimpleNamespace(
+        verify_any_async=AsyncMock(return_value=False),
+        disable=MagicMock(),
+    )
     monkeypatch.setattr("api.v1.user.twofa._svc", lambda _req: svc)
 
     with pytest.raises(HTTPException) as exc:
@@ -78,7 +81,7 @@ async def test_twofa_disable_requires_valid_code_and_revokes_sessions(monkeypatc
     svc.disable.assert_not_called()
     tokens.revoke_all_sessions.assert_not_awaited()
 
-    svc.verify_any.return_value = True
+    svc.verify_any_async.return_value = True
     await twofa_disable(
         request=MagicMock(),
         body=TwoFADisable(code="123456"),

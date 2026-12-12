@@ -115,7 +115,10 @@ async def twofa_enable(
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Disable two-factor",
     description="Requires a valid TOTP code or recovery code. Revokes all active sessions.",
-    dependencies=[Depends(require_perm("user.profile.edit"))],
+    dependencies=[
+        Depends(require_perm("user.profile.edit")),
+        Depends(rate_limit("user.2fa.disable", LimitKind.SENSITIVE, require_auth=True)),
+    ],
 )
 async def twofa_disable(
     request: Request,
@@ -127,7 +130,9 @@ async def twofa_disable(
     if not acc.totp_enabled:
         raise HTTPException(status.HTTP_409_CONFLICT, "two-factor is not enabled")
     svc = _svc(request)
-    if not body.code or not svc.verify_any(acc, body.code):
+    if not body.code or not await svc.verify_any_async(
+        acc, body.code, request.app.state.valkey
+    ):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid 2FA or recovery code")
     svc.disable(acc)
     await mngr.s.commit()

@@ -106,9 +106,9 @@ async def _assert_email_change_allowed(
                 status.HTTP_401_UNAUTHORIZED, "invalid current password"
             )
     if acc.totp_enabled:
-        if not body.totp_code or not TotpSvc(
+        if not body.totp_code or not await TotpSvc(
             make_secbox(request.app.state.settings)
-        ).verify_any(acc, body.totp_code):
+        ).verify_any_async(acc, body.totp_code, request.app.state.valkey):
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED, "invalid 2FA code"
             )

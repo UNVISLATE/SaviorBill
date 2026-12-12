@@ -215,7 +215,9 @@ async def confirm_oauth_2fa(
     if acc is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "account not found")
     _assert_login_allowed(acc)
-    if not TotpSvc(make_secbox(tokens.cfg)).verify_any(acc, body.code):
+    if not await TotpSvc(make_secbox(tokens.cfg)).verify_any_async(
+        acc, body.code, vk
+    ):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid totp")
     await vk.delete(key)
     await svc.s.commit()

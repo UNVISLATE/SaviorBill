@@ -141,7 +141,9 @@ async def gdpr_export(
             and body.totp_code
         ):
             cfg = request.app.state.settings
-            if TotpSvc(make_secbox(cfg)).verify_any(acc, body.totp_code):
+            if await TotpSvc(make_secbox(cfg)).verify_any_async(
+                acc, body.totp_code, request.app.state.valkey
+            ):
                 bypassed = True
         if not bypassed:
             return JSONResponse(
@@ -270,9 +272,9 @@ async def gdpr_delete(
     assert_account_deletable(acc)
 
     if acc.totp_enabled:
-        if not body.totp_code or not TotpSvc(make_secbox(request.app.state.settings)).verify_any(
-            acc, body.totp_code
-        ):
+        if not body.totp_code or not await TotpSvc(
+            make_secbox(request.app.state.settings)
+        ).verify_any_async(acc, body.totp_code, request.app.state.valkey):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid 2FA code")
     elif acc.has_pass:
         if not body.password or not await verify_pass_async(acc.pass_hash, body.password):

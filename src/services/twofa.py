@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+import time
 
 import pyotp
 
@@ -57,6 +58,24 @@ class TotpSvc:
         if not secret or not code:
             return False
         return pyotp.TOTP(secret).verify(code.strip().replace(" ", ""), valid_window=1)
+
+    async def verify_code_async(self, acc: UserModel, code: str, vk) -> bool:  # noqa: ANN001
+        """Проверить TOTP и погасить текущий 30-секундный шаг в Valkey."""
+        if not self.verify_code(acc, code):
+            return False
+        if vk is None:
+            return True
+        step = int(time.time() // 30)
+        acquired = await vk.set(
+            f"2fa:totp_used:{acc.id}:{step}", "1", ex=60, nx=True
+        )
+        return bool(acquired)
+
+    async def verify_any_async(self, acc: UserModel, code: str, vk) -> bool:  # noqa: ANN001
+        """TOTP с anti-replay или одноразовый recovery-код."""
+        if await self.verify_code_async(acc, code, vk):
+            return True
+        return self.consume_recovery(acc, code)
 
     @staticmethod
     def consume_recovery(acc: UserModel, code: str) -> bool:

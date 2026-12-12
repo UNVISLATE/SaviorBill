@@ -91,3 +91,25 @@ def test_disable_clears_every_factor():
 
 def test_account_without_secret_never_verifies():
     assert TotpSvc(_Box()).verify_any(_acc(), "123456") is False
+
+
+@pytest.mark.asyncio
+async def test_async_totp_rejects_replay():
+    class _Vk:
+        def __init__(self):
+            self.seen = set()
+
+        async def set(self, key, value, ex=None, nx=False):
+            if key in self.seen:
+                return False
+            self.seen.add(key)
+            return True
+
+    acc, svc = _acc(), TotpSvc(_Box())
+    secret, _ = svc.start_enrollment(acc)
+    svc.enable(acc, pyotp.TOTP(secret).now())
+    vk = _Vk()
+    code = pyotp.TOTP(secret).now()
+
+    assert await svc.verify_code_async(acc, code, vk) is True
+    assert await svc.verify_code_async(acc, code, vk) is False
