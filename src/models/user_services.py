@@ -165,11 +165,13 @@ class UserServicesMngr:
         bus: LuaBus,
         box: SecBox | None = None,
         dispatcher = None,  # noqa: ANN001 — TriggerDispatcher | None
+        settings = None,  # noqa: ANN001 — SystemSettingsMngr | None
     ) -> None:
         self.s = session
         self.bus = bus
         self.box = box
         self.dispatcher = dispatcher
+        self.settings = settings
 
     # --- деньги -----------------------------------------------------------
     @staticmethod
@@ -304,6 +306,21 @@ class UserServicesMngr:
         usvc.effective_settings = resolved.effective_settings
         self.s.add(usvc)
         await self.s.flush()
+
+        if (
+            not deliver
+            and service.delivery == Delivery.KEY
+            and self.box is not None
+            and self.settings is not None
+        ):
+            mode = await self.settings.get("keys.reservation.mode", "none")
+            if str(mode or "none").strip().lower() == "ttl":
+                ttl = await self.settings.get_int("keys.reservation.ttl_sec", 1800)
+                from models.service_keys import ServiceKeysMngr
+
+                await ServiceKeysMngr(self.s, self.box).reserve_for_order(
+                    service.id, usvc.id, ttl or 1800
+                )
 
         if deliver:
             await self.deliver(

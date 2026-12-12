@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import case, or_, select
 
 from lifecycle.delivery.base import BaseIssuer
 from utils.datetime_utils import utc_now
@@ -21,13 +21,26 @@ class KeyService(BaseIssuer):
     async def issue(self, usvc, service, acc) -> None:  # noqa: ANN001 — ORM-объекты
         from models.service_keys import ServiceKeysModel
 
+        now = utc_now()
         key = await self.s.scalar(
             select(ServiceKeysModel)
             .where(
                 ServiceKeysModel.service_id == service.id,
                 ServiceKeysModel.is_used.is_(False),
+                or_(
+                    ServiceKeysModel.reserved_order_id == usvc.id,
+                    ServiceKeysModel.reserved_order_id.is_(None),
+                    ServiceKeysModel.reserved_until.is_(None),
+                    ServiceKeysModel.reserved_until < now,
+                ),
             )
-            .order_by(ServiceKeysModel.id)
+            .order_by(
+                case(
+                    (ServiceKeysModel.reserved_order_id == usvc.id, 0),
+                    else_=1,
+                ),
+                ServiceKeysModel.id,
+            )
             .limit(1)
             .with_for_update(skip_locked=True)
         )
@@ -36,6 +49,8 @@ class KeyService(BaseIssuer):
 
         key.is_used = True
         key.order_id = usvc.id
+        key.reserved_order_id = None
+        key.reserved_until = None
         key.used_at = utc_now()
         usvc.digikey_id = key.id
         value = self.box.open(key.value) if self.box is not None else key.value

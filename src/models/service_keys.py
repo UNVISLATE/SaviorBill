@@ -2,9 +2,21 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from sqlalchemy import Index, func, text, Boolean, DateTime, ForeignKey, Integer, Text, select
+from fastapi import HTTPException, status
+from sqlalchemy import (
+    Index,
+    func,
+    text,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    Text,
+    or_,
+    select,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -23,6 +35,14 @@ class ServiceKeysModel(Base):
             "service_id",
             "id",
             postgresql_where=text("is_used IS FALSE"),
+        ),
+        Index(
+            "ix_digi_keys_reserved",
+            "service_id",
+            "reserved_order_id",
+            postgresql_where=text(
+                "is_used IS FALSE AND reserved_order_id IS NOT NULL"
+            ),
         ),
     )
 
@@ -48,6 +68,12 @@ class ServiceKeysModel(Base):
     # Text, а не String(N): шифротекст длиннее исходного значения.
     value: Mapped[str] = mapped_column(Text, nullable=False)
     order_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Мягкий резерв под pending-заказ: ключ не считается доступным другим
+    # заказам до reserved_until, но остаётся is_used=False.
+    reserved_order_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reserved_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     is_used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -72,12 +98,22 @@ class ServiceKeysMngr:
         )
         return list(rows)
 
+    @staticmethod
+    def _available_condition():
+        now = utc_now()
+        return or_(
+            ServiceKeysModel.reserved_order_id.is_(None),
+            ServiceKeysModel.reserved_until.is_(None),
+            ServiceKeysModel.reserved_until < now,
+        )
+
     async def list_available(self, service_id: int) -> list[ServiceKeysModel]:
         rows = await self.s.scalars(
             select(ServiceKeysModel)
             .where(
                 ServiceKeysModel.service_id == service_id,
                 ServiceKeysModel.is_used.is_(False),
+                self._available_condition(),
             )
             .order_by(ServiceKeysModel.id)
         )
@@ -91,9 +127,32 @@ class ServiceKeysMngr:
             .where(
                 ServiceKeysModel.service_id == service_id,
                 ServiceKeysModel.is_used.is_(False),
+                self._available_condition(),
             )
         )
         return int(n or 0)
+
+    async def reserve_for_order(
+        self, service_id: int, order_id: int, ttl_sec: int
+    ) -> bool:
+        """Мягко зарезервировать свободный ключ под pending-заказ."""
+        key = await self.s.scalar(
+            select(ServiceKeysModel)
+            .where(
+                ServiceKeysModel.service_id == service_id,
+                ServiceKeysModel.is_used.is_(False),
+                self._available_condition(),
+            )
+            .order_by(ServiceKeysModel.id)
+            .limit(1)
+            .with_for_update(skip_locked=True)
+        )
+        if key is None:
+            return False
+        key.reserved_order_id = order_id
+        key.reserved_until = utc_now() + timedelta(seconds=max(1, ttl_sec))
+        await self.s.flush()
+        return True
 
     async def create(self, service_id: int, value: str) -> ServiceKeysModel:
         """Создать один ключ (значение шифруется перед сохранением)."""
@@ -136,9 +195,15 @@ class ServiceKeysMngr:
 
     async def delete(self, key_id: int) -> None:
         key = await self.by_id(key_id)
-        if key is not None:
-            await self.s.delete(key)
-            await self.s.flush()
+        if key is None:
+            return
+        if key.is_used or key.order_id is not None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "used or delivered keys cannot be deleted",
+            )
+        await self.s.delete(key)
+        await self.s.flush()
 
 
 __all__ = ["ServiceKeysModel", "ServiceKeysMngr"]

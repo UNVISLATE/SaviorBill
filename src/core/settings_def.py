@@ -498,6 +498,30 @@ SETTINGS: tuple[SettingDef, ...] = (
         group="orders",
         desc="Пауза между повторами выдачи услуги, секунды",
     ),
+    SettingDef(
+        "keys.reservation.mode",
+        None,
+        group="orders",
+        default="none",
+        desc="Резервировать ли цифровой ключ при создании pending-платежа: "
+        "none или ttl",
+    ),
+    SettingDef(
+        "keys.reservation.ttl_sec",
+        None,
+        type="int",
+        group="orders",
+        default="1800",
+        desc="TTL резерва ключа для pending-заказа, секунды",
+    ),
+    SettingDef(
+        "keys.shortage.policy",
+        None,
+        group="orders",
+        default="balance",
+        desc="Что делать, если к моменту выдачи ключей не осталось: "
+        "balance, review или refund",
+    ),
     # Аналитика: продвинутый уровень (Polars) — кэш и параметры расчётов
     SettingDef(
         "analytics.advanced.cache_ttl_sec",
