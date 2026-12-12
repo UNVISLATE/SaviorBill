@@ -7,10 +7,12 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from models.fx_sources import FxSourcesModel
 from models.oauth_providers import OAuthProvidersModel
 from models.payment_providers import PaymentProvidersModel
 from models.service_keys import ServiceKeysModel
 from models.system_settings import SystemSettingsModel
+from models.user import UserModel
 from security.sec.box import SecBox
 
 log = logging.getLogger("saviorbill.sec.rotate")
@@ -49,7 +51,7 @@ async def _reencrypt_rows(
         if not value:
             continue
         try:
-            plain = box.open(value)
+            plain = box.open(value, allow_legacy=True)
         except RuntimeError:
             log.warning(
                 "rotate: failed to decrypt %s.%s (pk=%r) — skip",
@@ -69,7 +71,8 @@ async def reencrypt_all(session: AsyncSession, box: SecBox) -> dict[str, int]:
 
     Таблицы: ``service_keys.value`` (цифровые ключи), ``settings.value``
     (только строки ``is_secret=True``), ``payment_providers.secrets_enc``,
-    ``oauth_providers.secrets_enc``.
+    ``oauth_providers.secrets_enc``, ``fx_sources.api_key_enc`` и
+    ``accounts.totp_secret``.
 
     :return: число перешифрованных строк по каждой таблице (для отчёта/лога).
     """
@@ -85,6 +88,12 @@ async def reencrypt_all(session: AsyncSession, box: SecBox) -> dict[str, int]:
         ),
         "oauth_providers": await _reencrypt_rows(
             session, box, model=OAuthProvidersModel, column="secrets_enc"
+        ),
+        "fx_sources": await _reencrypt_rows(
+            session, box, model=FxSourcesModel, column="api_key_enc"
+        ),
+        "accounts_totp": await _reencrypt_rows(
+            session, box, model=UserModel, column="totp_secret"
         ),
     }
     log.info("rotate: lines reencrypted: %r", counts)

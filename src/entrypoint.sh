@@ -16,5 +16,13 @@ if ! gosu app alembic upgrade head; then
 fi
 echo "[entrypoint] migrations OK"
 
+echo "[entrypoint] checking one-shot legacy secrets migration..."
+if ! gosu app python -m bootstrap.legacy --apply; then
+    echo "[entrypoint] FATAL: legacy bootstrap failed; refusing to start." >&2
+    echo "[entrypoint] run 'python -m bootstrap.legacy --check' for a dry-run plan." >&2
+    exit 1
+fi
+echo "[entrypoint] legacy bootstrap OK"
+
 echo "[entrypoint] starting billing..."
 exec gosu app python src/app.py

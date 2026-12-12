@@ -24,6 +24,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from core.config import AppConfig
 from lua.bus import LuaBus, LuaError
+from security.sec.box import SecBox
+from security.sec.secrets.resolve import resolve_secrets
 
 BASE_URL = os.environ.get("BASE_URL", "http://localhost:8000")
 CALLBACK_SECRET = os.environ.get("PAY_CALLBACK_SECRET", "test-callback-secret")
@@ -67,7 +69,9 @@ async def wait_until(
 
 @pytest.fixture(scope="session")
 def cfg() -> AppConfig:
-    return AppConfig()
+    config = AppConfig()
+    resolve_secrets(config)
+    return config
 
 
 @pytest_asyncio.fixture
@@ -187,10 +191,48 @@ async def seed(engine: AsyncEngine, cfg: AppConfig):
                             "INSERT INTO digi_keys (service_id,value,is_used) "
                             "VALUES (:sid,:val,false)"
                         ),
-                        {"sid": sid, "val": f"KEY-{slug}-{i}"},
+                        {
+                            "sid": sid,
+                            "val": SecBox(cfg.SECRETS_KEY).seal(f"KEY-{slug}-{i}"),
+                        },
                     )
             await self._bust_cache()
             return sid
+
+        async def discount_promo(
+            self,
+            service_id: int,
+            *,
+            percent: str = "10",
+            max_uses: int = 1,
+            per_user: int | None = None,
+        ) -> str:
+            """Промокод-скидка на услугу; возвращает сам код."""
+            code = uniq("PROMO").upper()
+            async with engine.begin() as c:
+                cat_id = await c.scalar(
+                    text(
+                        "INSERT INTO promo_catalogs "
+                        "(name,slug,kind,discount_type,value,service_id,per_user,is_active) "
+                        "VALUES (:name,:slug,'discount','percent',:v,:sid,:pu,true) "
+                        "RETURNING id"
+                    ),
+                    {
+                        "name": f"Promo {code}",
+                        "slug": uniq("promo_cat"),
+                        "v": percent,
+                        "sid": service_id,
+                        "pu": per_user,
+                    },
+                )
+                await c.execute(
+                    text(
+                        "INSERT INTO promocodes (code,catalog_id,max_uses,used_count,is_active) "
+                        "VALUES (:code,:cat,:mu,0,true)"
+                    ),
+                    {"code": code, "cat": cat_id, "mu": max_uses},
+                )
+            return code
 
         async def lua_service(self, price: str = "5.00") -> int:
             slug = uniq("lua_svc")
@@ -237,9 +279,8 @@ async def seed(engine: AsyncEngine, cfg: AppConfig):
                 sid = await c.scalar(
                     text(
                         "INSERT INTO services "
-                        "(slug,name,price,currency,delivery,lua_script_id,params,settings,duration,actions,is_active) "
-                        "VALUES (:slug,'Timed svc',:price,'RUB','lua',:script,'{}',:settings,:dur,"
-                        '\'["create","renew","stop","freeze","delete"]\',true) '
+                        "(slug,name,price,currency,delivery,lua_script_id,params,settings,duration,is_active) "
+                        "VALUES (:slug,'Timed svc',:price,'RUB','lua',:script,'{}',:settings,:dur,true) "
                         "RETURNING id"
                     ),
                     {
@@ -256,14 +297,14 @@ async def seed(engine: AsyncEngine, cfg: AppConfig):
         async def pay_provider(self, secret: str = "test-callback-secret") -> str:
             """Создать платёжного провайдера на демо-скриптах (init + callback).
 
-            Секреты кладём сырым JSON (SecBox.open вернёт как есть) — этого
-            достаточно для демо-callback, который сверяет ``request.sign`` с
-            ``settings.secret``.
+            Секреты шифруются тем же ключом, что и runtime: strict SecBox
+            больше не пропускает raw-значения.
 
             :arg secret: общий секрет для проверки подписи в демо-колбэке.
             :return: slug созданного провайдера.
             """
             slug = uniq("prov")
+            sealed = SecBox(cfg.SECRETS_KEY).seal(json.dumps({"secret": secret}))
             async with engine.begin() as c:
                 script_id = await c.scalar(
                     text(
@@ -283,7 +324,7 @@ async def seed(engine: AsyncEngine, cfg: AppConfig):
                     ),
                     {
                         "slug": slug,
-                        "sec": json.dumps({"secret": secret}),
+                        "sec": sealed,
                         "script": script_id,
                     },
                 )

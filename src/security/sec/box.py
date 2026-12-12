@@ -6,7 +6,8 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 
-_ENC = "enc:"  # префикс зашифрованного значения
+_ENC = "enc:v1:"  # текущий версионированный конверт
+_ENC_LEGACY = "enc:"  # старый конверт без версии; только для миграции
 
 
 def _parse_keys(raw: str) -> list[str]:
@@ -84,32 +85,52 @@ class SecBox:
         шифрует именно им.
 
         :arg raw: открытое значение секрета.
-        :return: строка ``enc:<ciphertext>``.
+        :return: строка ``enc:v1:<ciphertext>``.
         :raises RuntimeError: если ключ шифрования не задан.
         """
         if self._f is None:
             raise RuntimeError("ключ шифрования секретов обязателен (SECRETS_KEY)")
         return _ENC + self._f.encrypt(raw.encode()).decode()
 
-    def open(self, stored: str) -> str:
+    def open(
+        self,
+        stored: str,
+        *,
+        allow_plaintext: bool = False,
+        allow_legacy: bool = False,
+    ) -> str:
         """Расшифровать значение из БД.
 
         При нескольких настроенных ключах ``MultiFernet`` пробует их по
         очереди — данные, зашифрованные ещё не отозванным старым ключом,
         расшифровываются прозрачно, без миграции "здесь и сейчас".
 
-        Значения без префикса ``enc:`` возвращаются как есть (используется
-        тестовыми фикстурами, которые сидят данные напрямую в БД в обход
-        приложения — см. ``tests/integration/conftest.py``); в самом
-        приложении такие значения не пишутся — ``seal()`` всегда добавляет
-        префикс.
+        Строгий режим: непустое значение без известного конверта — ошибка.
+        ``allow_plaintext``/``allow_legacy`` предназначены только для
+        одноразовой миграции старых данных, а не для runtime-кода.
+
+        :arg stored: значение из зашифрованной колонки.
+        :arg allow_plaintext: разрешить чтение legacy-plaintext (миграция).
+        :arg allow_legacy: разрешить чтение старого ``enc:`` (миграция).
+        :raises RuntimeError: если ключ не задан, конверт неизвестен или
+            шифротекст повреждён.
         """
-        if not stored.startswith(_ENC):
+        if not stored:
+            return ""
+        if stored.startswith(_ENC):
+            token = stored[len(_ENC) :]
+        elif allow_legacy and stored.startswith(_ENC_LEGACY):
+            token = stored[len(_ENC_LEGACY) :]
+        elif allow_plaintext:
             return stored
+        else:
+            raise RuntimeError(
+                "unencrypted secret in database: expected enc:v1: envelope"
+            )
         if self._f is None:
             raise RuntimeError("SECRETS_KEY_PATH не задан, секрет нельзя расшифровать")
         try:
-            return self._f.decrypt(stored[len(_ENC) :].encode()).decode()
+            return self._f.decrypt(token.encode()).decode()
         except InvalidToken as exc:
             raise RuntimeError(
                 "Неверный SECRETS_KEY_PATH или повреждённый секрет"

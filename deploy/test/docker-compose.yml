@@ -12,10 +12,6 @@ services:
       LUA_SCRIPTS_DIR: /app/tests-data/lua
       # В интеграционных тестах много регистраций с одного IP — лимитер отключаем.
       RATE_LIMIT_ENABLED: "false"
-      # Integration uses the compose DB_PASS bootstrap value; permit this
-      # explicitly in the isolated test environment only without changing
-      # cookie security defaults.
-      SECRETS_ALLOW_ENV_FALLBACK: "true"
       # Запас по таймауту lua-вызова при медленном CI.
       LUA_CALL_TIMEOUT: "60"
       BUS_SIGNING_KEY: ${BUS_SIGNING_KEY:-dev-only-bus-signing-key-not-for-prod}
@@ -63,5 +59,8 @@ services:
       DB_NAME: ${DB_NAME:-saviorbill}
       VALKEY_HOST: valkey
       VALKEY_PORT: 6379
+      PRIVATE_DATA_DIR: /app/private
       BUS_SIGNING_KEY: ${BUS_SIGNING_KEY:-dev-only-bus-signing-key-not-for-prod}
+    volumes:
+      - ../../data-private:/app/private:ro
     command: ["pytest", "-m", "unit or integration", "--maxfail=1"]

@@ -16,7 +16,7 @@ def test_seal_without_key_raises():
 def test_encrypted_roundtrip_with_key():
     box = SecBox(SecBox.new_key())
     sealed = box.seal("my-secret")
-    assert sealed.startswith("enc:")
+    assert sealed.startswith("enc:v1:")
     assert "my-secret" not in sealed  # реально зашифровано
     assert box.open(sealed) == "my-secret"
 
@@ -33,8 +33,26 @@ def test_wrong_key_raises():
         SecBox(SecBox.new_key()).open(sealed)
 
 
-def test_legacy_value_without_prefix_passthrough():
-    assert SecBox(None).open("raw-legacy") == "raw-legacy"
+def test_plaintext_is_rejected_in_strict_mode():
+    with pytest.raises(RuntimeError):
+        SecBox(None).open("raw-legacy")
+
+
+def test_plaintext_allowed_only_for_migration():
+    assert SecBox(None).open("raw-legacy", allow_plaintext=True) == "raw-legacy"
+
+
+def test_legacy_enc_prefix_readable_only_for_migration():
+    box = SecBox(SecBox.new_key())
+    sealed = box.seal("legacy-secret")
+    legacy = "enc:" + sealed[len("enc:v1:") :]
+    with pytest.raises(RuntimeError):
+        box.open(legacy)
+    assert box.open(legacy, allow_legacy=True) == "legacy-secret"
+
+
+def test_empty_secret_is_empty_not_error():
+    assert SecBox(None).open("") == ""
 
 
 # ─────────────────────────────────────────────────────────────────────────────
