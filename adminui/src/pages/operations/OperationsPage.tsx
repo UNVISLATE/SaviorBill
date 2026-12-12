@@ -1,14 +1,16 @@
 import { useMemo, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { AlertTriangle, CheckCircle2, ExternalLink, Inbox, RefreshCw, Undo2, XCircle } from "lucide-react"
+import { CheckCircle2, ExternalLink, RefreshCw, Undo2, XCircle } from "lucide-react"
 
 import { api } from "@/api/api.ts"
 import { getErrorDetail } from "@/lib/api-error.ts"
 import { useAuth } from "@/hooks/use-auth"
+import { useProfileDialog } from "@/hooks/use-profile-dialog"
+import { useDataTableQuery } from "@/hooks/use-data-table"
+import { DataTable, type DataTableColumn } from "@/components/data-table/DataTable"
 import { Badge } from "@/components/shadsnui/badge"
 import { Button } from "@/components/shadsnui/button"
-import { Card, CardContent } from "@/components/shadsnui/card"
 import {
   Dialog,
   DialogContent,
@@ -33,6 +35,32 @@ interface AdminTask {
   required_perm: string | null
   last_error: string | null
   notes: string | null
+  account_id: number | null
+  account_login: string | null
+  service_id: number | null
+  service_name: string | null
+  order_id: number | null
+  payment_id: number | null
+  payment_status: string | null
+  payment_amount: string | null
+  payment_currency: string | null
+  order_status: string | null
+  order_price: string | null
+}
+
+interface OperationsPageData {
+  items: AdminTask[]
+  total: number
+  limit: number
+  offset: number
+  has_more: boolean
+}
+
+interface OperationsSummary {
+  visible: number
+  open: number
+  in_progress: number
+  critical: number
 }
 
 const TYPE_LABEL: Record<string, string> = {
@@ -52,44 +80,84 @@ const SEVERITY_VARIANT: Record<string, "default" | "destructive" | "secondary" |
   info: "outline",
 }
 
+const STATUS_VARIANT: Record<string, "default" | "destructive" | "secondary" | "outline"> = {
+  open: "secondary",
+  in_progress: "default",
+  review: "destructive",
+  refunding: "secondary",
+  failed: "destructive",
+  paid: "default",
+}
+
 function fmtDate(value: string): string {
   const d = new Date(value)
   return Number.isNaN(d.getTime()) ? value : d.toLocaleString("ru-RU")
 }
 
-function taskReason(task: AdminTask): string {
+function reasonOf(task: AdminTask): string {
   const reason = task.payload?.reason
   if (typeof reason === "string" && reason) return reason
   if (task.last_error) return task.last_error
   return "—"
 }
 
+function money(task: AdminTask): string {
+  if (task.payment_amount) {
+    return `${task.payment_amount} ${task.payment_currency ?? ""}`.trim()
+  }
+  if (task.order_price) return task.order_price
+  return "—"
+}
+
 export function OperationsPage() {
   const { can } = useAuth()
+  const { openUserProfile } = useProfileDialog()
   const navigate = useNavigate()
   const qc = useQueryClient()
+  const table = useDataTableQuery()
   const [selected, setSelected] = useState<AdminTask | null>(null)
   const [notes, setNotes] = useState("")
   const [resolution, setResolution] = useState("resolved")
   const canResolve = can("operations.resolve")
+  const canRecheck = can("purchases.recheck")
+  const canRefund = can("purchases.refund")
 
-  const { data: tasks = [], isLoading, refetch, isFetching } = useQuery<AdminTask[]>({
-    queryKey: ["admin-operations"],
-    queryFn: async () => (await api.get("/v1/admin/operations")).data,
+  const { data, isLoading, isError } = useQuery<OperationsPageData>({
+    queryKey: ["admin-operations", table.limit, table.offset, table.sort, table.search],
+    queryFn: async () =>
+      (
+        await api.get("/v1/admin/operations", {
+          params: {
+            limit: table.limit,
+            offset: table.offset,
+            sort: table.sort ?? undefined,
+            q: table.search || undefined,
+          },
+        })
+      ).data,
+    refetchInterval: 15_000,
+    placeholderData: (prev) => prev,
+  })
+
+  const { data: summary } = useQuery<OperationsSummary>({
+    queryKey: ["admin-operations-summary"],
+    queryFn: async () => (await api.get("/v1/admin/operations/summary")).data,
     refetchInterval: 30_000,
   })
 
-  const stats = useMemo(() => {
-    const open = tasks.filter((t) => t.status === "open").length
-    const inProgress = tasks.filter((t) => t.status === "in_progress").length
-    const critical = tasks.filter(
-      (t) => t.severity === "critical" || t.severity === "error",
-    ).length
-    return { open, inProgress, critical }
-  }, [tasks])
-
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ["admin-operations"] })
+    void qc.invalidateQueries({ queryKey: ["admin-operations-summary"] })
+    void qc.invalidateQueries({ queryKey: ["admin-payments"] })
+  }
+
+  const refreshSelected = async (taskId: number) => {
+    try {
+      const { data: fresh } = await api.get<AdminTask>(`/v1/admin/operations/${taskId}`)
+      setSelected(fresh)
+    } catch {
+      // Задача могла закрыться параллельно — список обновится по invalidate.
+    }
   }
 
   const resolve = useMutation({
@@ -124,9 +192,10 @@ export function OperationsPage() {
   const recheck = useMutation({
     mutationFn: async (paymentId: number) =>
       api.post(`/v1/admin/purchases/${paymentId}/recheck`),
-    onSuccess: () => {
+    onSuccess: async () => {
       toastSuccess("Платёж перепроверен")
       invalidate()
+      if (selected) await refreshSelected(selected.id)
     },
     onError: (e: unknown) => toastError("Не удалось проверить платёж", getErrorDetail(e)),
   })
@@ -134,12 +203,100 @@ export function OperationsPage() {
   const refund = useMutation({
     mutationFn: async (paymentId: number) =>
       api.post(`/v1/admin/purchases/${paymentId}/refund`),
-    onSuccess: () => {
+    onSuccess: async () => {
       toastSuccess("Возврат инициирован")
       invalidate()
+      if (selected) await refreshSelected(selected.id)
     },
     onError: (e: unknown) => toastError("Не удалось оформить возврат", getErrorDetail(e)),
   })
+
+  const columns: DataTableColumn<AdminTask>[] = useMemo(
+    () => [
+      {
+        key: "task_type",
+        header: "Задача",
+        render: (task) => (
+          <div className="space-y-1">
+            <div className="text-sm font-medium">
+              {TYPE_LABEL[task.task_type] ?? task.task_type}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Badge variant={SEVERITY_VARIANT[task.severity] ?? "outline"}>
+                {task.severity}
+              </Badge>
+              <Badge variant="outline">{task.status}</Badge>
+            </div>
+          </div>
+        ),
+      },
+      {
+        header: "Клиент",
+        render: (task) =>
+          task.account_id ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                openUserProfile(task.account_id as number)
+              }}
+              className="font-mono text-xs text-primary hover:underline"
+            >
+              {task.account_login ?? `#${task.account_id}`}
+            </button>
+          ) : (
+            <span className="text-xs text-muted-foreground">—</span>
+          ),
+      },
+      {
+        header: "Услуга",
+        render: (task) =>
+          task.service_id ? (
+            <div className="text-xs">
+              <div className="font-medium">{task.service_name ?? "—"}</div>
+              <div className="font-mono text-muted-foreground">#{task.service_id}</div>
+            </div>
+          ) : (
+            <span className="text-xs text-muted-foreground">—</span>
+          ),
+      },
+      {
+        header: "Сумма / статус",
+        render: (task) => (
+          <div className="space-y-1 text-xs">
+            <div className="font-mono tabular-nums">{money(task)}</div>
+            {(task.payment_status || task.order_status) && (
+              <Badge
+                variant={
+                  STATUS_VARIANT[task.payment_status ?? task.order_status ?? ""] ?? "outline"
+                }
+              >
+                {task.payment_status ?? task.order_status}
+              </Badge>
+            )}
+          </div>
+        ),
+      },
+      {
+        header: "Причина",
+        render: (task) => (
+          <div className="max-w-56 truncate text-xs" title={reasonOf(task)}>
+            {reasonOf(task)}
+          </div>
+        ),
+      },
+      {
+        key: "created_at",
+        header: "Создана",
+        render: (task) => (
+          <span className="whitespace-nowrap text-xs text-muted-foreground">
+            {fmtDate(task.created_at)}
+          </span>
+        ),
+      },
+    ],
+    [openUserProfile],
+  )
 
   const openTask = (task: AdminTask) => {
     setSelected(task)
@@ -149,101 +306,58 @@ export function OperationsPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-semibold">Операции</h1>
-          <p className="text-xs text-muted-foreground">
-            Платежи, возвраты и выдача, которые требуют решения администратора.
+      <div>
+        <h1 className="text-xl font-semibold">Операции</h1>
+        <p className="text-xs text-muted-foreground">
+          Платежи, возвраты и выдача, которые требуют решения. Обновляется автоматически.
+        </p>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-4">
+        <div className="rounded-lg border bg-card px-4 py-3">
+          <p className="text-xs text-muted-foreground">Всего</p>
+          <p className="text-xl font-semibold tabular-nums">{summary?.visible ?? 0}</p>
+        </div>
+        <div className="rounded-lg border bg-card px-4 py-3">
+          <p className="text-xs text-muted-foreground">Открыто</p>
+          <p className="text-xl font-semibold tabular-nums">{summary?.open ?? 0}</p>
+        </div>
+        <div className="rounded-lg border bg-card px-4 py-3">
+          <p className="text-xs text-muted-foreground">В работе</p>
+          <p className="text-xl font-semibold tabular-nums">{summary?.in_progress ?? 0}</p>
+        </div>
+        <div className="rounded-lg border bg-card px-4 py-3">
+          <p className="text-xs text-muted-foreground">Критичные</p>
+          <p className="text-xl font-semibold tabular-nums text-destructive">
+            {summary?.critical ?? 0}
           </p>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => void refetch()}
-          disabled={isFetching}
-        >
-          <RefreshCw className={isFetching ? "size-3.5 animate-spin" : "size-3.5"} />
-          Обновить
-        </Button>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-3">
-        <Card>
-          <CardContent className="flex items-center justify-between py-3">
-            <div>
-              <p className="text-xs text-muted-foreground">Открыто</p>
-              <p className="text-xl font-semibold tabular-nums">{stats.open}</p>
-            </div>
-            <Inbox className="size-5 text-muted-foreground" />
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="flex items-center justify-between py-3">
-            <div>
-              <p className="text-xs text-muted-foreground">В работе</p>
-              <p className="text-xl font-semibold tabular-nums">{stats.inProgress}</p>
-            </div>
-            <CheckCircle2 className="size-5 text-muted-foreground" />
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="flex items-center justify-between py-3">
-            <div>
-              <p className="text-xs text-muted-foreground">Критичные</p>
-              <p className="text-xl font-semibold tabular-nums">{stats.critical}</p>
-            </div>
-            <AlertTriangle className="size-5 text-destructive" />
-          </CardContent>
-        </Card>
-      </div>
-
-      {isLoading ? (
-        <Card>
-          <CardContent className="py-10 text-center text-xs text-muted-foreground">
-            Загрузка очереди…
-          </CardContent>
-        </Card>
-      ) : tasks.length === 0 ? (
-        <Card>
-          <CardContent className="flex flex-col items-center gap-2 py-12 text-center">
-            <CheckCircle2 className="size-8 text-emerald-500" />
-            <p className="text-sm font-medium">Очередь пуста</p>
-            <p className="text-xs text-muted-foreground">
-              Все платежи и выдачи обработаны автоматически.
-            </p>
-          </CardContent>
-        </Card>
-      ) : (
-        <div className="space-y-2">
-          {tasks.map((task) => (
-            <Card key={task.id} className="transition-colors hover:border-primary/40">
-              <CardContent className="flex flex-wrap items-center gap-3 py-3">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium">
-                      {TYPE_LABEL[task.task_type] ?? task.task_type}
-                    </span>
-                    <Badge variant={SEVERITY_VARIANT[task.severity] ?? "outline"}>
-                      {task.severity}
-                    </Badge>
-                    <Badge variant="outline">{task.status}</Badge>
-                  </div>
-                  <p className="mt-1 truncate text-xs text-muted-foreground">
-                    {task.ref_type ? `${task.ref_type} #${task.ref_id ?? "—"}` : "—"} ·{" "}
-                    {taskReason(task)} · {fmtDate(task.created_at)}
-                  </p>
-                </div>
-                <Button variant="outline" size="sm" onClick={() => openTask(task)}>
-                  Открыть
-                </Button>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-      )}
+      <DataTable
+        columns={columns}
+        data={data?.items ?? []}
+        total={data?.total ?? 0}
+        isLoading={isLoading}
+        isError={isError}
+        getRowId={(task) => task.id}
+        onRowClick={openTask}
+        sort={table.sort}
+        onToggleSort={table.toggleSort}
+        searchValue={table.searchInput}
+        onSearchChange={table.setSearchInput}
+        searchPlaceholder="Тип, клиент, услуга, причина…"
+        emptyMessage="Очередь пуста"
+        emptyHint="Все платежи и выдачи обработаны автоматически."
+        limit={table.limit}
+        offset={table.offset}
+        hasMore={data?.has_more ?? false}
+        onLimitChange={table.changeLimit}
+        onOffsetChange={table.setOffset}
+      />
 
       <Dialog open={selected !== null} onOpenChange={(v) => !v && setSelected(null)}>
-        <DialogContent className="sm:max-w-2xl">
+        <DialogContent className="sm:max-w-3xl">
           <DialogHeader>
             <DialogTitle>
               {selected ? TYPE_LABEL[selected.task_type] ?? selected.task_type : "Задача"}
@@ -251,67 +365,107 @@ export function OperationsPage() {
           </DialogHeader>
           {selected && (
             <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-3 text-sm">
+              <div className="grid gap-3 rounded-lg border bg-muted/20 p-3 text-sm sm:grid-cols-3">
                 <div>
-                  <p className="text-xs text-muted-foreground">Ссылка</p>
-                  <p className="font-mono">
-                    {selected.ref_type ?? "—"} #{selected.ref_id ?? "—"}
+                  <p className="text-xs text-muted-foreground">Клиент</p>
+                  {selected.account_id ? (
+                    <button
+                      type="button"
+                      onClick={() => openUserProfile(selected.account_id as number)}
+                      className="font-mono text-primary hover:underline"
+                    >
+                      {selected.account_login ?? `#${selected.account_id}`}
+                    </button>
+                  ) : (
+                    <p>—</p>
+                  )}
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Услуга</p>
+                  <p>{selected.service_name ?? "—"}</p>
+                  {selected.service_id && (
+                    <p className="font-mono text-xs text-muted-foreground">
+                      #{selected.service_id}
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Сумма</p>
+                  <p className="font-mono tabular-nums">{money(selected)}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Платёж</p>
+                  <p className="font-mono text-xs">
+                    {selected.payment_id ? `#${selected.payment_id}` : "—"}
                   </p>
+                  {selected.payment_status && (
+                    <Badge
+                      variant={STATUS_VARIANT[selected.payment_status] ?? "outline"}
+                    >
+                      {selected.payment_status}
+                    </Badge>
+                  )}
                 </div>
                 <div>
-                  <p className="text-xs text-muted-foreground">Создана</p>
-                  <p>{fmtDate(selected.created_at)}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-muted-foreground">Право</p>
-                  <p className="font-mono text-xs">{selected.required_perm ?? "—"}</p>
+                  <p className="text-xs text-muted-foreground">Заказ</p>
+                  <p className="font-mono text-xs">
+                    {selected.order_id ? `#${selected.order_id}` : "—"}
+                  </p>
+                  {selected.order_status && (
+                    <Badge variant={STATUS_VARIANT[selected.order_status] ?? "outline"}>
+                      {selected.order_status}
+                    </Badge>
+                  )}
                 </div>
                 <div>
                   <p className="text-xs text-muted-foreground">Причина</p>
-                  <p className="text-xs">{taskReason(selected)}</p>
+                  <p className="text-xs">{reasonOf(selected)}</p>
                 </div>
               </div>
 
               <div>
                 <p className="mb-1 text-xs text-muted-foreground">Payload</p>
-                <pre className="max-h-48 overflow-auto rounded-md border bg-muted/40 p-3 text-[11px]">
+                <pre className="max-h-44 overflow-auto rounded-md border bg-muted/40 p-3 text-[11px]">
                   {JSON.stringify(selected.payload ?? {}, null, 2)}
                 </pre>
               </div>
 
-              {selected.ref_type === "user_service" && selected.ref_id != null && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => navigate(`/orders?id=${selected.ref_id}`)}
-                >
-                  <ExternalLink className="size-3.5" />
-                  Открыть заказ
-                </Button>
-              )}
-
-              {selected.ref_type === "payment" && selected.ref_id != null && (
-                <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-2">
+                {selected.order_id != null && (
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => recheck.mutate(selected.ref_id as number)}
+                    onClick={() => navigate(`/orders?id=${selected.order_id}`)}
+                  >
+                    <ExternalLink className="size-3.5" />
+                    Открыть заказ
+                  </Button>
+                )}
+                {selected.payment_id != null && canRecheck && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => recheck.mutate(selected.payment_id as number)}
                     disabled={recheck.isPending}
                   >
-                    <RefreshCw className={recheck.isPending ? "size-3.5 animate-spin" : "size-3.5"} />
+                    <RefreshCw
+                      className={recheck.isPending ? "size-3.5 animate-spin" : "size-3.5"}
+                    />
                     Проверить платёж
                   </Button>
+                )}
+                {selected.payment_id != null && canRefund && (
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => refund.mutate(selected.ref_id as number)}
+                    onClick={() => refund.mutate(selected.payment_id as number)}
                     disabled={refund.isPending}
                   >
                     <Undo2 className="size-3.5" />
                     Вернуть деньги
                   </Button>
-                </div>
-              )}
+                )}
+              </div>
 
               <div className="space-y-2">
                 <label className="text-xs text-muted-foreground" htmlFor="op-notes">

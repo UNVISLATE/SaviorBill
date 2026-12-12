@@ -26,6 +26,15 @@ function isItemActive(itemUrl: string, pathname: string) {
   return pathname === itemUrl || pathname.startsWith(itemUrl + "/")
 }
 
+function NavBadge({ value }: { value?: number }) {
+  if (!value || value <= 0) return null
+  return (
+    <span className="ml-auto min-w-5 rounded-full bg-primary px-1.5 py-0.5 text-center text-[10px] font-semibold leading-none text-primary-foreground tabular-nums">
+      {value > 99 ? "99+" : value}
+    </span>
+  )
+}
+
 /**
  * Основная навигация сайдбара (см. ppp/nav-main.tsx как референс).
  * Категория с одним пунктом — обычная ссылка. Категория с несколькими
@@ -58,6 +67,7 @@ export function NavMain({ groups }: { groups: NavGroup[] }) {
                 >
                   <item.icon />
                   <span>{item.title}</span>
+                  <NavBadge value={item.badge} />
                 </SidebarMenuButton>
               </SidebarMenuItem>
             )
@@ -103,6 +113,7 @@ export function NavMain({ groups }: { groups: NavGroup[] }) {
                         >
                           <item.icon className="size-4" />
                           {item.title}
+                          <NavBadge value={item.badge} />
                         </button>
                       ))}
                     </div>
@@ -142,6 +153,7 @@ export function NavMain({ groups }: { groups: NavGroup[] }) {
                         >
                           <item.icon />
                           <span>{item.title}</span>
+                          <NavBadge value={item.badge} />
                         </SidebarMenuSubButton>
                       </SidebarMenuSubItem>
                     ))}

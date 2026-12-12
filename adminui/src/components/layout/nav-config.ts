@@ -1,5 +1,4 @@
 import {
-  ClipboardList,
   CreditCard,
   FolderTree,
   Gauge,
@@ -29,6 +28,7 @@ export interface NavItem {
   icon: typeof Gauge
   perm?: string
   anyPerm?: string[]
+  badge?: number
 }
 
 export function isNavItemVisible(can: (p: string) => boolean, item: NavItem): boolean {
@@ -68,7 +68,6 @@ export const navGroups: NavGroup[] = [
       },
       { title: "Заказы", url: "/orders", icon: ShoppingCart, anyPerm: ["orders.read", "orders"] },
       { title: "Платежи", url: "/purchases", icon: Receipt, anyPerm: ["purchases.read", "purchases"] },
-      { title: "Операции", url: "/operations", icon: ClipboardList, anyPerm: ["operations.read"] },
       { title: "Промокоды", url: "/promo", icon: Ticket, anyPerm: ["promo.catalogs.read", "promo.codes.read", "promo"] },
     ],
   },

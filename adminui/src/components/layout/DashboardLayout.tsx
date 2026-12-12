@@ -5,8 +5,9 @@ import { useQuery } from "@tanstack/react-query"
 import { api } from "@/api/api.ts"
 import { useAuth } from "@/hooks/use-auth"
 import { useBranding } from "@/hooks/use-branding"
+import { useAdminOperationsFeed } from "@/hooks/use-admin-operations-feed"
 import { footerNavItems, isNavItemVisible, navGroups, type NavItem } from "@/components/layout/nav-config"
-import { Plug, MessageSquare, Gift, Users as UsersIcon, Shield, Database, Layers, BookOpen, FileText } from "lucide-react"
+import { Plug, MessageSquare, Gift, Users as UsersIcon, Shield, Database, Layers, BookOpen, FileText, ClipboardList } from "lucide-react"
 
 const PLUGIN_ICONS: Record<string, React.ElementType> = {
   Plug,
@@ -91,9 +92,31 @@ export function DashboardLayout() {
     queryFn: async () => (await api.get("/v1/admin/plugins")).data,
     staleTime: 60_000,
   })
+  const operations = useAdminOperationsFeed(can("operations.read"))
 
   const dynamicNavGroups = useMemo(() => {
-    if (!plugins || plugins.length === 0) return navGroups
+    const groups = navGroups.map((group) => ({
+      ...group,
+      items: group.items.filter((item) => item.url !== "/operations"),
+    }))
+
+    if (operations?.visible) {
+      const operationsItem: NavItem = {
+        title: "Операции",
+        url: "/operations",
+        icon: ClipboardList,
+        anyPerm: ["operations.read"],
+        badge: operations.visible,
+      }
+      const dashboardIndex = groups.findIndex((g) => g.title === "Дашборд")
+      groups.splice(dashboardIndex >= 0 ? dashboardIndex + 1 : 0, 0, {
+        title: "Операции",
+        icon: ClipboardList,
+        items: [operationsItem],
+      })
+    }
+
+    if (!plugins || plugins.length === 0) return groups
 
     const pluginNavItems: NavItem[] = []
     for (const p of plugins) {
@@ -109,17 +132,17 @@ export function DashboardLayout() {
       }
     }
 
-    if (pluginNavItems.length === 0) return navGroups
+    if (pluginNavItems.length === 0) return groups
 
     return [
-      ...navGroups,
+      ...groups,
       {
         title: "Расширения",
         icon: Plug,
         items: pluginNavItems,
       },
     ]
-  }, [plugins])
+  }, [plugins, operations])
 
   const visibleFooterItems = footerNavItems.filter((i) => isNavItemVisible(can, i))
 
