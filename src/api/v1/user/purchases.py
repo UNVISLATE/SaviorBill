@@ -340,30 +340,7 @@ async def create_purchase(
             ),
         }
 
-    effective_return_url = body.return_url
-    if user_svc_id is not None:
-        if effective_return_url:
-            if "{order_id}" in effective_return_url:
-                effective_return_url = effective_return_url.replace("{order_id}", str(user_svc_id))
-            elif effective_return_url.rstrip("/").endswith("/profile/services"):
-                effective_return_url = f"{effective_return_url.rstrip('/')}/{user_svc_id}"
-        else:
-            cfg: AppConfig = request.app.state.settings
-            effective_return_url = f"{cfg.PUBLIC_URL.rstrip('/')}/profile/services/{user_svc_id}"
-
-    payment = await pay_mngr.create(
-        acc,
-        amount,
-        body.provider,
-        target=body.target,
-        user_svc_id=user_svc_id,
-        currency=body.currency,
-        amount_in_payment_currency=body.amount_in_payment_currency,
-        return_url=effective_return_url,
-    )
-    if renew_meta is not None:
-        payment.private_data = {**(payment.private_data or {}), "renew": renew_meta}
-
+    upgrade_meta: dict | None = None
     if body.target == PayTarget.UPGRADE:
         usvc = await pay_mngr.s.scalar(
             select(UserServicesModel).where(
@@ -406,8 +383,31 @@ async def create_purchase(
             "promocode_id": promo_id,
             "new_config": {**quote.resolved.order_config, "settings": quote.resolved.effective_settings},
         }
-        payment.user_svc_id = user_svc_id
-        payment.amount = amount
+
+    effective_return_url = body.return_url
+    if user_svc_id is not None:
+        if effective_return_url:
+            if "{order_id}" in effective_return_url:
+                effective_return_url = effective_return_url.replace("{order_id}", str(user_svc_id))
+            elif effective_return_url.rstrip("/").endswith("/profile/services"):
+                effective_return_url = f"{effective_return_url.rstrip('/')}/{user_svc_id}"
+        else:
+            cfg: AppConfig = request.app.state.settings
+            effective_return_url = f"{cfg.PUBLIC_URL.rstrip('/')}/profile/services/{user_svc_id}"
+
+    payment = await pay_mngr.create(
+        acc,
+        amount,
+        body.provider,
+        target=body.target,
+        user_svc_id=user_svc_id,
+        currency=body.currency,
+        amount_in_payment_currency=body.amount_in_payment_currency,
+        return_url=effective_return_url,
+    )
+    if renew_meta is not None:
+        payment.private_data = {**(payment.private_data or {}), "renew": renew_meta}
+    if upgrade_meta is not None:
         payment.private_data = {**(payment.private_data or {}), "upgrade": upgrade_meta}
     await pay_mngr.s.commit()
     if body.target == PayTarget.SERVICE:
