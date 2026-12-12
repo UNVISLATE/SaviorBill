@@ -7,6 +7,7 @@ Pydantic validation, Zero-Trust price resolution, and Lua context assembly.
 from __future__ import annotations
 
 from decimal import Decimal
+from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
@@ -396,6 +397,7 @@ def test_lua_context_order_and_form_isolation():
     ctx = build_service_ctx("create", acc, usvc, svc)
     assert ctx["action"] == "create"
     assert ctx["service"]["settings"] == {"api_endpoint": "https://api.steamrefill.test/v1"}
+    assert ctx["service"]["actions"] == []
     assert ctx["order"]["amount"] == "750.00"
     assert ctx["order"]["currency"] == "RUB"
     # Verify strict unflattening into ctx.order.form.*
@@ -403,6 +405,45 @@ def test_lua_context_order_and_form_isolation():
         "steam": {"login": "vitaliy_best"},
         "target": {"country": "RU"},
     }
+
+
+def test_lua_context_actions_come_from_script():
+    acc = UserModel(
+        id=1,
+        login="u",
+        email="u@example.com",
+        balance=Decimal("0"),
+        bonus_balance=Decimal("0"),
+    )
+    svc = ServiceModel(
+        id=2,
+        slug="s",
+        name="S",
+        price=Decimal("1.00"),
+        currency="RUB",
+        pricing_config={},
+        delivery=Delivery.LUA,
+    )
+    usvc = UserServicesModel(
+        id=3,
+        account_id=1,
+        service_id=2,
+        status="active",
+        price=Decimal("1.00"),
+        discount=Decimal("0"),
+        public_data={},
+        private_data={},
+    )
+    script = SimpleNamespace(
+        id=9,
+        slug="svc_script",
+        name="Svc",
+        kind="service",
+        actions=["create", "stop", "delete"],
+        settings={},
+    )
+    ctx = build_service_ctx("create", acc, usvc, svc, script=script)
+    assert ctx["service"]["actions"] == ["create", "stop", "delete"]
 
 
 def test_pydantic_schemas_services_v2():

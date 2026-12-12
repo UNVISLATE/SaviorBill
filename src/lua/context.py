@@ -48,6 +48,10 @@ def build_service_ctx(
     :return: словарь контекста для Lua.
     """
     service_data = LuaService.from_model(service).model_dump(mode="json")
+    if script is not None:
+        # После удаления ServiceModel.actions единственный источник —
+        # действия, объявленные самим скриптом.
+        service_data["actions"] = list(getattr(script, "actions", None) or [])
     order_cfg = getattr(usvc, "order_config", {}) or {}
     effective_settings = (
         getattr(usvc, "effective_settings", None)
