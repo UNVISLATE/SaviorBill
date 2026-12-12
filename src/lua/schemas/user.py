@@ -26,7 +26,7 @@ class LuaUsvc(BaseModel):
     private_data: dict = {}
     product_key: str | None = None
     product_kind: str | None = None
-    # Транзитные кастом-параметры заказа (не хранятся в БД).
+    # Кастом-параметры заказа из user_services.order_params.
     params: dict = {}
 
     @field_serializer("price", "discount")
@@ -90,11 +90,13 @@ class LuaUser(BaseModel):
         if usvc is not None:
             data.service = LuaUsvc.model_validate(usvc)
             data.service.params = getattr(usvc, "order_params", {}) or {}
-            data.payment = (
+            payment_id = (
                 payment.id
                 if payment is not None
                 else getattr(usvc, "_current_payment_id", None)
             )
+            data.service.payment_id = payment_id
+            data.payment = payment_id
         return data
 
 
