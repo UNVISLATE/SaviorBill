@@ -69,9 +69,6 @@ class UserServicesModel(Base):
     service_id: Mapped[int] = mapped_column(
         ForeignKey("services.id", ondelete="RESTRICT"), index=True, nullable=False
     )
-    # Платёж, по которому выдана услуга (без FK — циклическая связь с payments).
-    payment_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
-
     # Единый статус услуги (доставка + состояние ЖЦ), см. UsvcStatus.
     status: Mapped[str] = mapped_column(
         String(16),
@@ -119,8 +116,6 @@ class UserServicesModel(Base):
         Numeric(18, 2), default=Decimal("0"), server_default="0", nullable=False
     )
 
-    # Ключ из пула (без FK — циклическая связь с digi_keys).
-    digikey_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     public_data: Mapped[dict] = mapped_column(
         JSON, default=dict, server_default="{}", nullable=False
     )
@@ -247,13 +242,12 @@ class UserServicesMngr:
         form: dict | None = None,
         charge: bool = True,
         deliver: bool = True,
-        payment_id: int | None = None,
     ) -> UserServicesModel:
         """Создать выдачу.
 
         ``charge`` — списать стоимость с баланса (для оплаты с баланса).
         ``deliver`` — сразу выполнить доставку (False — отложить до оплаты
-        платежом, см. :class:`PayMngr`). ``payment_id`` — привязка к платежу.
+        платежом, см. :class:`PayMngr`).
         """
         resolved = resolve_service_order(
             service,
@@ -294,7 +288,6 @@ class UserServicesMngr:
         usvc = UserServicesModel(
             account_id=acc.id,
             service_id=service.id,
-            payment_id=payment_id,
             status=UsvcStatus.PENDING,
             price=price,
             discount=discount,

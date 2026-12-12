@@ -66,11 +66,12 @@ class LuaUser(BaseModel):
         return int(v.timestamp()) if v else None
 
     @classmethod
-    def from_model(cls, acc, usvc=None) -> "LuaUser":  # noqa: ANN001 — ORM
+    def from_model(cls, acc, usvc=None, payment=None) -> "LuaUser":  # noqa: ANN001 — ORM
         """Собрать из ORM-аккаунта (+опц. активированной услуги).
 
         :arg acc: аккаунт (UserModel).
         :arg usvc: выданная услуга пользователя (UserServicesModel) или None.
+        :arg payment: платёж, по которому выполняется действие (или None).
         :return: схема пользователя для Lua.
         """
         data = cls(
@@ -89,7 +90,11 @@ class LuaUser(BaseModel):
         if usvc is not None:
             data.service = LuaUsvc.model_validate(usvc)
             data.service.params = getattr(usvc, "order_params", {}) or {}
-            data.payment = usvc.payment_id
+            data.payment = (
+                payment.id
+                if payment is not None
+                else getattr(usvc, "_current_payment_id", None)
+            )
         return data
 
 

@@ -53,7 +53,7 @@ async def test_key_issue_consumes_existing_reservation():
     )
     session = AsyncMock()
     session.scalar = AsyncMock(return_value=key)
-    usvc = SimpleNamespace(id=7, private_data={}, public_data={}, digikey_id=None)
+    usvc = SimpleNamespace(id=7, private_data={}, public_data={})
 
     await KeyService(session).issue(usvc, SimpleNamespace(id=3), SimpleNamespace(id=1))
 
@@ -61,7 +61,7 @@ async def test_key_issue_consumes_existing_reservation():
     assert key.order_id == 7
     assert key.reserved_order_id is None
     assert key.reserved_until is None
-    assert usvc.digikey_id == 55
+    assert usvc.private_data["digikey_id"] == 55
 
 
 @pytest.mark.asyncio

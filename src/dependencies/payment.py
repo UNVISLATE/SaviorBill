@@ -969,7 +969,7 @@ class PayMngr:
                     payment, acc, credited, reason="catalog_service_not_found"
                 )
                 return
-            usvc.payment_id = payment.id
+            usvc._current_payment_id = payment.id
             promo_id = (usvc.private_data or {}).get("promocode_id")
             if promo_id:
                 ok, reason = await self._redeem_promo(promo_id, payment, usvc)
@@ -1007,7 +1007,7 @@ class PayMngr:
                     payment, acc, credited, reason="renew_catalog_service_not_found"
                 )
                 return
-            usvc.payment_id = payment.id
+            usvc._current_payment_id = payment.id
             renew_meta = (payment.private_data or {}).get("renew") or {}
             promo_id = renew_meta.get("promocode_id")
             if promo_id:
@@ -1050,7 +1050,7 @@ class PayMngr:
                     payment, acc, credited, reason="upgrade_catalog_service_not_found"
                 )
                 return
-            usvc.payment_id = payment.id
+            usvc._current_payment_id = payment.id
             up_meta = (payment.private_data or {}).get("upgrade") or {}
             promo_id = up_meta.get("promocode_id")
             if promo_id:

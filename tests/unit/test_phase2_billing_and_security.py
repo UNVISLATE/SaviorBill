@@ -80,7 +80,6 @@ async def test_key_service_issue_preserves_existing_private_data(monkeypatch):
         id=7,
         private_data={"promocode_id": 99, "charged_bonus": "0"},
         public_data={},
-        digikey_id=None,
     )
     service = SimpleNamespace(id=3)
     acc = SimpleNamespace(id=1)
@@ -95,7 +94,7 @@ async def test_key_service_issue_preserves_existing_private_data(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_lua_service_run_action_merges_public_and_private_data(monkeypatch):
-    session = SimpleNamespace(get=AsyncMock())
+    session = SimpleNamespace(get=AsyncMock(), scalar=AsyncMock(return_value=None))
     script = SimpleNamespace(id=5, is_active=True, kind="service")
     session.get = AsyncMock(return_value=script)
 

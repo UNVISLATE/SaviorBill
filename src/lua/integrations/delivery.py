@@ -85,11 +85,21 @@ class LuaService(BaseIssuer):
             self.s, script, service.lua_script_version
         )
 
-        payment = None
-        if usvc.payment_id:
-            from models.user_payments import UserPaymentsModel
+        from sqlalchemy import select
 
-            payment = await self.s.get(UserPaymentsModel, usvc.payment_id)
+        from models.user_payments import UserPaymentsModel
+
+        payment = None
+        current_payment_id = getattr(usvc, "_current_payment_id", None)
+        if current_payment_id:
+            payment = await self.s.get(UserPaymentsModel, current_payment_id)
+        else:
+            payment = await self.s.scalar(
+                select(UserPaymentsModel)
+                .where(UserPaymentsModel.user_svc_id == usvc.id)
+                .order_by(UserPaymentsModel.id.desc())
+                .limit(1)
+            )
 
         res = await LuaRunner(self.bus).run_service(
             script,

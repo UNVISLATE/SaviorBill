@@ -79,7 +79,7 @@ def build_service_ctx(
         "action": action,
         "idempotency_key": idem_key,
         "lua": _lua_meta(script),
-        "user": LuaUser.from_model(acc, usvc).model_dump(mode="json"),
+        "user": LuaUser.from_model(acc, usvc, payment).model_dump(mode="json"),
         "service": service_data,
         "order": order_data,
         "payment": (

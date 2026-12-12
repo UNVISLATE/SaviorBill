@@ -52,7 +52,6 @@ class KeyService(BaseIssuer):
         key.reserved_order_id = None
         key.reserved_until = None
         key.used_at = utc_now()
-        usvc.digikey_id = key.id
         value = self.box.open(key.value) if self.box is not None else key.value
         usvc.public_data = {"key": value}
         usvc.private_data = {**(usvc.private_data or {}), "digikey_id": key.id}

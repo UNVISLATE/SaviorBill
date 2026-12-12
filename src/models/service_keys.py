@@ -67,7 +67,9 @@ class ServiceKeysModel(Base):
     # Хранится зашифрованным через SecBox (Fernet) — см. ServiceKeysMngr.
     # Text, а не String(N): шифротекст длиннее исходного значения.
     value: Mapped[str] = mapped_column(Text, nullable=False)
-    order_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    order_id: Mapped[int | None] = mapped_column(
+        ForeignKey("user_services.id", ondelete="SET NULL"), nullable=True
+    )
     # Мягкий резерв под pending-заказ: ключ не считается доступным другим
     # заказам до reserved_until, но остаётся is_used=False.
     reserved_order_id: Mapped[int | None] = mapped_column(Integer, nullable=True)

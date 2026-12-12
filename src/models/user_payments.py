@@ -72,7 +72,11 @@ class UserPaymentsModel(Base):
     target: Mapped[str] = mapped_column(
         String(16), default=PayTarget.BALANCE, nullable=False
     )
-    user_svc_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    user_svc_id: Mapped[int | None] = mapped_column(
+        ForeignKey("user_services.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
 
     # Идентификатор платежа на стороне провайдера.
     external_id: Mapped[str | None] = mapped_column(
