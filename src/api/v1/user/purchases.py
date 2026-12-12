@@ -380,6 +380,8 @@ async def create_purchase(
         user_svc_id = usvc.id
         upgrade_meta = {
             "new_price": str(quote.new_price),
+            "old_price": str(usvc.price),
+            "old_config": dict(usvc.order_config or {}),
             "promocode_id": promo_id,
             "new_config": {**quote.resolved.order_config, "settings": quote.resolved.effective_settings},
         }

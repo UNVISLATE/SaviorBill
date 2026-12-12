@@ -98,3 +98,5 @@ async def test_create_purchase_upgrade_passes_server_quote_to_provider(monkeypat
     assert kwargs["user_svc_id"] == 11
     assert kwargs["return_url"] == "https://shop.example.test/profile/services/11"
     assert payment.private_data["upgrade"]["new_price"] == "125.00"
+    assert payment.private_data["upgrade"]["old_price"] == "100.00"
+    assert payment.private_data["upgrade"]["old_config"] == {}

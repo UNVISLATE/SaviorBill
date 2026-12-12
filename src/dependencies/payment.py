@@ -521,6 +521,50 @@ class PayMngr:
         }
         await self.dispatcher.fire(event, base)
 
+    async def _rollback_promo(
+        self,
+        payment: UserPaymentsModel,
+        usvc: UserServicesModel,
+        promo_id: int | None = None,
+    ) -> None:
+        """Снять использование промокода при возврате платежа."""
+        if promo_id is None:
+            for meta_key in ("renew", "upgrade"):
+                meta = (payment.private_data or {}).get(meta_key) or {}
+                if meta.get("promocode_id"):
+                    promo_id = int(meta["promocode_id"])
+                    break
+        if promo_id is None:
+            raw = (usvc.private_data or {}).get("promocode_id")
+            promo_id = int(raw) if raw is not None else None
+        if promo_id is None:
+            return
+
+        promo = await self.s.scalar(
+            select(PromoCodesModel)
+            .where(PromoCodesModel.id == promo_id)
+            .with_for_update()
+        )
+        use = await self.s.scalar(
+            select(PromoUseModel).where(
+                PromoUseModel.promocode_id == promo_id,
+                PromoUseModel.order_id == usvc.id,
+            )
+        )
+        if use is None:
+            return
+        await self.s.delete(use)
+        if promo is not None and (promo.used_count or 0) > 0:
+            promo.used_count -= 1
+        await audit(
+            self.s,
+            action="payment.refund_promo_reverted",
+            target_type="payment",
+            target_id=payment.id,
+            result="ok",
+            meta={"promocode_id": promo_id, "order_id": usvc.id},
+        )
+
     async def _apply_refund(self, payment: UserPaymentsModel, priv: dict) -> None:
         """Применить рефанд: пометить ``REFUNDED``, откатить услугу/ключ и
         списать баланс в пределах суммы этого платежа.
@@ -568,6 +612,7 @@ class PayMngr:
                     await UserServicesMngr(self.s, self.bus, self.box, dispatcher=self.dispatcher).revoke(
                         usvc, service, acc
                     )
+                    await self._rollback_promo(payment, usvc)
                     await cancel_service_expire(self.s, usvc.id)
         elif payment.target == PayTarget.RENEW and payment.user_svc_id:
             acc = await lock_account(self.s, payment.account_id)
@@ -591,6 +636,48 @@ class PayMngr:
                     await cancel_service_expire(self.s, usvc.id)
                 else:
                     await schedule_service_expire(self.s, usvc.id, usvc.expires_at)
+            if usvc is not None:
+                await self._rollback_promo(payment, usvc, renew_meta.get("promocode_id"))
+        elif payment.target == PayTarget.UPGRADE and payment.user_svc_id:
+            acc = await lock_account(self.s, payment.account_id)
+            usvc = await self.s.scalar(
+                select(UserServicesModel)
+                .where(UserServicesModel.id == payment.user_svc_id)
+                .with_for_update()
+            )
+            if usvc is not None:
+                up_meta = (payment.private_data or {}).get("upgrade") or {}
+                old_cfg = up_meta.get("old_config")
+                old_price_raw = up_meta.get("old_price")
+                old_price = (
+                    Decimal(str(old_price_raw))
+                    if old_price_raw not in (None, "")
+                    else usvc.price
+                )
+                service = await self.s.get(ServiceModel, usvc.service_id)
+                if service is not None and acc is not None and isinstance(old_cfg, dict):
+                    try:
+                        await UserServicesMngr(
+                            self.s, self.bus, self.box, dispatcher=self.dispatcher
+                        ).apply_upgrade(
+                            usvc,
+                            service,
+                            acc,
+                            new_config=old_cfg,
+                            new_price=old_price,
+                        )
+                    except Exception as exc:  # noqa: BLE001 — refund уже подтверждён провайдером
+                        await audit(
+                            self.s,
+                            action="payment.refund_upgrade_revert_failed",
+                            target_type="payment",
+                            target_id=payment.id,
+                            result="warn",
+                            meta={"order_id": usvc.id, "error": str(exc)[:256]},
+                        )
+                else:
+                    usvc.price = old_price
+                await self._rollback_promo(payment, usvc, up_meta.get("promocode_id"))
         else:  # возврат пополнения баланса
             acc = await lock_account(self.s, payment.account_id)
             if acc is not None:
