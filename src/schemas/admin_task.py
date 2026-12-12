@@ -36,6 +36,13 @@ class AdminTask(BaseModel):
     payment_status: str | None = None
     payment_amount: str | None = None
     payment_currency: str | None = None
+    payment_provider: str | None = None
+    payment_target: str | None = None
+    payment_created_at: datetime | None = None
+    payment_paid_at: datetime | None = None
+    payment_base_amount: str | None = None
+    payment_base_currency: str | None = None
+    payment_external_id: str | None = None
     order_status: str | None = None
     order_price: str | None = None
 

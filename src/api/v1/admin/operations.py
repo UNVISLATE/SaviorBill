@@ -80,6 +80,17 @@ async def _enrich_tasks(
                 item.payment_status = payment.status
                 item.payment_amount = str(payment.amount)
                 item.payment_currency = payment.currency
+                item.payment_provider = payment.provider
+                item.payment_target = payment.target
+                item.payment_created_at = payment.created_at
+                item.payment_paid_at = payment.paid_at
+                item.payment_base_amount = (
+                    str(payment.base_amount)
+                    if payment.base_amount is not None
+                    else None
+                )
+                item.payment_base_currency = payment.base_currency
+                item.payment_external_id = payment.external_id
                 account = accounts.get(payment.account_id)
                 item.account_id = account.id if account else payment.account_id
                 item.account_login = account.login if account else None

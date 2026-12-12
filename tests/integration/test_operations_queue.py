@@ -31,6 +31,7 @@ async def test_operations_summary_and_enriched_context(
     order_id = r.json()["id"]
 
     dedup = uniq("delivery_review")
+    pay_dedup = uniq("payment_review")
     async with engine.begin() as c:
         await c.execute(
             text(
@@ -40,6 +41,32 @@ async def test_operations_summary_and_enriched_context(
                 "CAST('{\"reason\":\"key_shortage\"}' AS JSON),'orders.action')"
             ),
             {"d": dedup, "rid": order_id},
+        )
+        acc_id = (
+            await c.execute(
+                text("SELECT id FROM accounts WHERE login=:l"), {"l": login}
+            )
+        ).scalar_one()
+        pay_id = (
+            await c.execute(
+                text(
+                    "INSERT INTO payments "
+                    "(account_id, provider, amount, currency, base_amount, base_currency, "
+                    "status, target, external_id, paid_at) "
+                    "VALUES (:aid,'testpay',12.34,'RUB',10.00,'USD',"
+                    "'review','service','ext-test',now()) RETURNING id"
+                ),
+                {"aid": acc_id},
+            )
+        ).scalar_one()
+        await c.execute(
+            text(
+                "INSERT INTO admin_tasks "
+                "(dedup_key, task_type, status, severity, ref_type, ref_id, payload, required_perm) "
+                "VALUES (:d,'payment_review','open','critical','payment',:pid,"
+                "CAST('{\"reason\":\"recheck_exhausted\"}' AS JSON),'purchases.review')"
+            ),
+            {"d": pay_dedup, "pid": pay_id},
         )
     await seed.make_admin(login)
 
@@ -57,7 +84,17 @@ async def test_operations_summary_and_enriched_context(
     assert task["order_id"] == order_id
     assert task["order_status"] == "active"
 
+    payment_task = next(item for item in body["items"] if item["ref_id"] == pay_id)
+    assert payment_task["payment_provider"] == "testpay"
+    assert payment_task["payment_target"] == "service"
+    assert payment_task["payment_paid_at"] is not None
+    assert payment_task["payment_base_amount"] == "10.00"
+    assert payment_task["payment_base_currency"] == "USD"
+    assert payment_task["payment_external_id"] == "ext-test"
+
     async with engine.begin() as c:
         await c.execute(
-            text("DELETE FROM admin_tasks WHERE dedup_key=:d"), {"d": dedup}
+            text("DELETE FROM admin_tasks WHERE dedup_key IN (:d, :pd)"),
+            {"d": dedup, "pd": pay_dedup},
         )
+        await c.execute(text("DELETE FROM payments WHERE id=:pid"), {"pid": pay_id})
