@@ -87,6 +87,15 @@ const SETTINGS_TABS: SettingsTabDef[] = [
     group: "Общее",
     anyPerm: ["settings.read", "settings.edit", "settings.raw.read"],
   },
+  {
+    path: "billing",
+    title: "Биллинг",
+    to: "/settings/billing",
+    icon: <Coins className="size-4" />,
+    element: <BillingSettings />,
+    group: "Общее",
+    anyPerm: ["settings.billing.read", "settings.billing.edit"],
+  },
 
   // Группа 2: Доступ
   {
@@ -131,15 +140,6 @@ const SETTINGS_TABS: SettingsTabDef[] = [
       "settings.ratelimits",
       "settings.raw.read",
     ],
-  },
-  {
-    path: "billing",
-    title: "Биллинг",
-    to: "/settings/billing",
-    icon: <Coins className="size-4" />,
-    element: <BillingSettings />,
-    group: "Биллинг",
-    anyPerm: ["settings.billing.read", "settings.billing.edit"],
   },
   {
     path: "domains",

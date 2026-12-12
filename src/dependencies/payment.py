@@ -1014,6 +1014,21 @@ class PayMngr:
             },
         )
 
+    async def _queue_payment_review(
+        self, payment: UserPaymentsModel, reason: str
+    ) -> None:
+        """Поставить REVIEW-платёж в операционную очередь админки."""
+        from models.admin_tasks import AdminTasksMngr
+
+        await AdminTasksMngr(self.s).open(
+            task_type="payment_review",
+            ref_type="payment",
+            ref_id=payment.id,
+            severity="critical",
+            required_perm="purchases.review",
+            payload={"reason": reason},
+        )
+
     async def _fulfill(
         self,
         payment: UserPaymentsModel,
@@ -1057,6 +1072,7 @@ class PayMngr:
                         **(payment.private_data or {}),
                         "review_reason": reason,
                     }
+                    await self._queue_payment_review(payment, reason or "promo_failed")
                     return
             await UserServicesMngr(self.s, self.bus, self.box, dispatcher=self.dispatcher).deliver(
                 usvc, service, acc
@@ -1096,6 +1112,7 @@ class PayMngr:
                         **(payment.private_data or {}),
                         "review_reason": reason,
                     }
+                    await self._queue_payment_review(payment, reason or "promo_failed")
                     return
             period = int(renew_meta.get("period") or getattr(usvc, "duration", 0) or 0)
             target_config = renew_meta.get("target_config") if renew_meta.get("config_changed") else None
@@ -1139,6 +1156,7 @@ class PayMngr:
                         **(payment.private_data or {}),
                         "review_reason": reason,
                     }
+                    await self._queue_payment_review(payment, reason or "promo_failed")
                     return
             new_cfg = up_meta.get("new_config")
             new_price = Decimal(str(up_meta.get("new_price") or usvc.price))
@@ -1221,6 +1239,7 @@ class PayMngr:
                 result="warn",
                 meta={"expected": payment.currency, "got": str(paid_currency)},
             )
+            await self._queue_payment_review(payment, "currency_mismatch")
             return
 
         raw_paid = priv.get("paid_amount")
@@ -1235,6 +1254,7 @@ class PayMngr:
                     "review_reason": "invalid_paid_amount",
                     "raw_paid_amount": str(raw_paid)[:64],
                 }
+                await self._queue_payment_review(payment, "invalid_paid_amount")
                 return
 
         if actual_paid is not None and (
@@ -1254,6 +1274,7 @@ class PayMngr:
                 result="warn",
                 meta={"paid": str(actual_paid), "target": str(payment.target)},
             )
+            await self._queue_payment_review(payment, "invalid_paid_amount")
             return
 
         if payment.target in (PayTarget.SERVICE, PayTarget.RENEW, PayTarget.UPGRADE):
@@ -1273,6 +1294,7 @@ class PayMngr:
                     result="warn",
                     meta={"expected": str(payment.amount), "paid": str(actual_paid)},
                 )
+                await self._queue_payment_review(payment, "underpayment")
                 return
 
         payment.status = PayStatus.PAID

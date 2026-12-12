@@ -135,6 +135,15 @@ paid -> review (ошибка выдачи/promo)
 `payment_fulfillment_error`, `payment_refunding`, `delivery_review`,
 `delivery_refund_required`, `plugin_migration_failed` (план).
 
+Причины в `payload.reason` / ветках создания:
+- `service_not_found`, `catalog_service_not_found` — платёж подтверждён, услуги уже нет.
+- `currency_mismatch`, `invalid_paid_amount`, `underpayment` — провайдер вернул неожиданную сумму/валюту.
+- `promo_already_used`, `promo_per_user_exhausted`, `promo_exhausted` — промокод не удалось погасить после оплаты.
+- `recheck_exhausted` — исчерпаны авто-перепроверки платежа.
+- `fulfillment_error` — оплата прошла, выдача упала.
+- `key_shortage` / `delivery_retry_exhausted` — исчерпаны попытки выдачи.
+- `refund_unconfirmed` — провайдер не подтвердил возврат.
+
 Админ-страница `/operations` (`adminui/src/pages/operations/OperationsPage.tsx`)
 читает `GET /v1/admin/operations` и закрывает задачи через `resolve/ignore`
 (права `operations.read`/`operations.resolve`). Для `ref_type=payment`
