@@ -1,13 +1,14 @@
 import { useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
+  Ban,
   CheckCircle2,
   ExternalLink,
   HelpCircle,
   RefreshCw,
   Undo2,
   Wallet,
-  XCircle,
+  type LucideIcon,
 } from "lucide-react"
 
 import { api } from "@/api/api.ts"
@@ -20,8 +21,20 @@ import { DataTable, type DataTableColumn } from "@/components/data-table/DataTab
 import { Badge } from "@/components/shadsnui/badge"
 import { Button } from "@/components/shadsnui/button"
 import { TabbedDialog } from "@/components/common/TabbedDialog"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/shadsnui/dropdown-menu"
 import { Input } from "@/components/shadsnui/input"
 import { Textarea } from "@/components/shadsnui/textarea"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/shadsnui/tooltip"
 import { toastError, toastSuccess } from "@/lib/toast"
 
 interface AdminTask {
@@ -46,6 +59,13 @@ interface AdminTask {
   payment_status: string | null
   payment_amount: string | null
   payment_currency: string | null
+  payment_provider: string | null
+  payment_target: string | null
+  payment_created_at: string | null
+  payment_paid_at: string | null
+  payment_base_amount: string | null
+  payment_base_currency: string | null
+  payment_external_id: string | null
   order_status: string | null
   order_price: string | null
 }
@@ -105,6 +125,34 @@ const REASON_LABEL: Record<string, string> = {
   promo_per_user_exhausted: "Лимит промокодов пользователя исчерпан",
   promo_exhausted: "Лимит промокода исчерпан",
   delivery_retry_exhausted: "Повторы выдачи исчерпаны",
+}
+
+const REASON_SHORT: Record<string, string> = {
+  recheck_exhausted: "Перепроверки",
+  service_not_found: "Нет услуги",
+  catalog_service_not_found: "Нет в каталоге",
+  renew_service_not_found: "Нет продления",
+  renew_catalog_service_not_found: "Продление удалено",
+  upgrade_service_not_found: "Нет апгрейда",
+  upgrade_catalog_service_not_found: "Апгрейд удалён",
+  user_svc_id_missing: "Нет ссылки",
+  currency_mismatch: "Валюта",
+  invalid_paid_amount: "Сумма",
+  underpayment: "Недоплата",
+  key_shortage: "Нет ключей",
+  fulfillment_error: "Ошибка выдачи",
+  refund_unconfirmed: "Возврат",
+  promo_already_used: "Промокод",
+  promo_per_user_exhausted: "Лимит промо",
+  promo_exhausted: "Промокод",
+  delivery_retry_exhausted: "Повторы",
+}
+
+const PAY_TARGET_LABEL: Record<string, string> = {
+  balance: "Пополнение баланса",
+  service: "Покупка услуги",
+  renew: "Продление услуги",
+  upgrade: "Апгрейд услуги",
 }
 
 const REASON_HELP: Record<string, string> = {
@@ -179,8 +227,121 @@ function reasonHelp(task: AdminTask): string | undefined {
   return REASON_HELP[reasonOf(task)]
 }
 
-function isEdited(task: AdminTask): boolean {
-  return task.updated_at !== task.created_at
+function reasonShort(task: AdminTask): string {
+  const reason = reasonOf(task)
+  if (REASON_SHORT[reason]) return REASON_SHORT[reason]
+  return reason.length > 18 ? `${reason.slice(0, 17)}…` : reason
+}
+
+function ReasonBadge({ task }: { task: AdminTask }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Badge variant="outline" className="cursor-help gap-1 font-normal">
+            <HelpCircle className="size-3 text-muted-foreground" />
+            {reasonShort(task)}
+          </Badge>
+        }
+      />
+      <TooltipContent className="max-w-sm">
+        <div className="space-y-1">
+          <p className="font-medium">{reasonLabel(task)}</p>
+          <p className="text-xs opacity-80">
+            {reasonHelp(task) ??
+              "Причина не распознана; полный payload смотрите в технических данных."}
+          </p>
+          <p className="font-mono text-[10px] opacity-60">{reasonOf(task)}</p>
+        </div>
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+function ActionIconButton({
+  label,
+  icon: Icon,
+  onClick,
+  disabled,
+  variant = "ghost",
+  size = "icon-sm",
+  spinning,
+}: {
+  label: string
+  icon: LucideIcon
+  onClick: () => void
+  disabled?: boolean
+  variant?: "ghost" | "outline" | "default" | "destructive"
+  size?: "icon-xs" | "icon-sm" | "icon"
+  spinning?: boolean
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            variant={variant}
+            size={size}
+            onClick={onClick}
+            disabled={disabled}
+            aria-label={label}
+          >
+            <Icon className={spinning ? "animate-spin" : undefined} />
+          </Button>
+        }
+      />
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+function RefundMenuButton({
+  disabled,
+  size = "icon-sm",
+  onProvider,
+  onBalance,
+}: {
+  disabled?: boolean
+  size?: "icon-xs" | "icon-sm" | "icon"
+  onProvider: () => void
+  onBalance: () => void
+}) {
+  return (
+    <DropdownMenu>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size={size}
+                  disabled={disabled}
+                  aria-label="Вернуть деньги"
+                >
+                  <Undo2 />
+                </Button>
+              }
+            />
+          }
+        />
+        <TooltipContent>Вернуть деньги: провайдер или баланс</TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent
+        align="end"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <DropdownMenuItem onClick={onProvider}>
+          <Undo2 />
+          Через провайдера
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={onBalance}>
+          <Wallet />
+          На баланс
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
 }
 
 function money(task: AdminTask): string {
@@ -201,8 +362,7 @@ export function OperationsPage() {
   const [notes, setNotes] = useState("")
   const [resolution, setResolution] = useState("resolved")
   const [tab, setTab] = useState("general")
-  const [actionResult, setActionResult] = useState<string | null>(null)
-  const [touched, setTouched] = useState<Set<number>>(() => new Set())
+  const [handled, setHandled] = useState<Set<number>>(() => new Set())
   const canResolve = can("operations.resolve")
   const canRecheck = can("purchases.recheck")
   const canRefund = can("purchases.refund")
@@ -230,9 +390,9 @@ export function OperationsPage() {
     refetchInterval: wsConnected ? 60_000 : 15_000,
   })
 
-  const markTouched = (taskId?: number) => {
+  const markHandled = (taskId?: number) => {
     if (taskId == null) return
-    setTouched((prev) => {
+    setHandled((prev) => {
       if (prev.has(taskId)) return prev
       const next = new Set(prev)
       next.add(taskId)
@@ -291,9 +451,8 @@ export function OperationsPage() {
     mutationFn: async ({ paymentId }: PaymentActionVars) =>
       api.post(`/v1/admin/purchases/${paymentId}/recheck`),
     onSuccess: async (_data, vars) => {
-      markTouched(vars.taskId)
+      markHandled(vars.taskId)
       toastSuccess("Платёж перепроверен")
-      setActionResult("Платёж перепроверен. Проверьте новый статус.")
       invalidate()
       if (selected) await refreshSelected(selected.id)
     },
@@ -304,9 +463,8 @@ export function OperationsPage() {
     mutationFn: async ({ paymentId }: PaymentActionVars) =>
       api.post(`/v1/admin/purchases/${paymentId}/refund`),
     onSuccess: async (_data, vars) => {
-      markTouched(vars.taskId)
+      markHandled(vars.taskId)
       toastSuccess("Возврат через провайдера инициирован")
-      setActionResult("Возврат через провайдера инициирован.")
       invalidate()
       if (selected) await refreshSelected(selected.id)
     },
@@ -317,9 +475,8 @@ export function OperationsPage() {
     mutationFn: async ({ paymentId }: PaymentActionVars) =>
       api.post(`/v1/admin/purchases/${paymentId}/refund-to-balance`),
     onSuccess: async (_data, vars) => {
-      markTouched(vars.taskId)
+      markHandled(vars.taskId)
       toastSuccess("Средства зачислены на баланс")
-      setActionResult("Средства зачислены на баланс пользователя.")
       invalidate()
       if (selected) await refreshSelected(selected.id)
     },
@@ -332,7 +489,6 @@ export function OperationsPage() {
     setNotes(task.notes ?? "")
     setResolution("resolved")
     setTab("general")
-    setActionResult(null)
   }
 
   const columns: DataTableColumn<AdminTask>[] = useMemo(
@@ -398,9 +554,13 @@ export function OperationsPage() {
                 {task.payment_status ?? task.order_status}
               </Badge>
             )}
-            {(isEdited(task) || touched.has(task.id)) && (
-              <Badge variant="outline" className="text-[10px] text-muted-foreground">
-                изменено
+            {handled.has(task.id) && (
+              <Badge
+                variant="outline"
+                className="border-emerald-500/40 bg-emerald-500/10 text-[10px] text-emerald-400"
+              >
+                <CheckCircle2 className="size-3" />
+                решено
               </Badge>
             )}
           </div>
@@ -408,19 +568,7 @@ export function OperationsPage() {
       },
       {
         header: "Причина",
-        render: (task) => (
-          <div className="flex max-w-64 items-center gap-1 text-xs">
-            <span className="truncate" title={reasonOf(task)}>
-              {reasonLabel(task)}
-            </span>
-            {reasonHelp(task) && (
-              <HelpCircle
-                className="size-3.5 shrink-0 text-muted-foreground"
-                aria-label={reasonHelp(task)}
-              />
-            )}
-          </div>
-        ),
+        render: (task) => <ReasonBadge task={task} />,
       },
       {
         key: "created_at",
@@ -436,69 +584,60 @@ export function OperationsPage() {
         render: (task) => (
           <div className="flex items-center justify-end gap-1">
             {task.order_id != null && (
-              <Button
-                variant="ghost"
+              <ActionIconButton
+                label="Открыть заказ в новой вкладке"
+                icon={ExternalLink}
                 size="icon-xs"
-                title="Открыть заказ в новой вкладке"
-                onClick={(e) => {
-                  e.stopPropagation()
+                onClick={() =>
                   window.open(
                     `/orders?id=${task.order_id}`,
                     "_blank",
                     "noopener,noreferrer",
                   )
-                }}
-              >
-                <ExternalLink className="size-3.5" />
-              </Button>
+                }
+              />
             )}
             {task.payment_id != null && canRecheck && (
-              <Button
-                variant="ghost"
+              <ActionIconButton
+                label="Проверить платёж"
+                icon={RefreshCw}
                 size="icon-xs"
-                title="Проверить платёж"
-                onClick={(e) => {
-                  e.stopPropagation()
+                spinning={recheck.isPending}
+                disabled={recheck.isPending}
+                onClick={() =>
                   recheck.mutate({
                     paymentId: task.payment_id as number,
                     taskId: task.id,
                   })
-                }}
-                disabled={recheck.isPending}
-              >
-                <RefreshCw className="size-3.5" />
-              </Button>
+                }
+              />
             )}
             {task.payment_id != null && canRefund && (
-              <Button
-                variant="ghost"
+              <RefundMenuButton
                 size="icon-xs"
-                title="Вернуть деньги"
-                onClick={(e) => {
-                  e.stopPropagation()
+                disabled={refund.isPending || refundToBalance.isPending}
+                onProvider={() =>
                   refund.mutate({
                     paymentId: task.payment_id as number,
                     taskId: task.id,
                   })
-                }}
-                disabled={refund.isPending}
-              >
-                <Undo2 className="size-3.5" />
-              </Button>
+                }
+                onBalance={() =>
+                  refundToBalance.mutate({
+                    paymentId: task.payment_id as number,
+                    taskId: task.id,
+                  })
+                }
+              />
             )}
             {canResolve && (
-              <Button
-                variant="ghost"
+              <ActionIconButton
+                label="Закрыть"
+                icon={CheckCircle2}
                 size="icon-xs"
-                title="Закрыть задачу"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  resolve.mutate({ task })
-                }}
+                onClick={() => resolve.mutate({ task })}
                 disabled={resolve.isPending}
-              >
-                <CheckCircle2 className="size-3.5" />
-              </Button>
+              />
             )}
           </div>
         ),
@@ -511,15 +650,17 @@ export function OperationsPage() {
       canResolve,
       recheck,
       refund,
+      refundToBalance,
       resolve,
-      touched,
+      handled,
     ],
   )
 
   return (
-    <div className="space-y-4">
-      <div>
-        <h1 className="text-xl font-semibold">Операции</h1>
+    <TooltipProvider delay={600}>
+      <div className="space-y-4">
+        <div>
+          <h1 className="text-xl font-semibold">Операции</h1>
         <p className="text-xs text-muted-foreground">
           Платежи, возвраты и выдача, которые требуют решения. Обновляется автоматически.
         </p>
@@ -578,12 +719,13 @@ export function OperationsPage() {
               <Badge variant={SEVERITY_VARIANT[selected.severity] ?? "outline"}>
                 {selected.severity}
               </Badge>
-              {(isEdited(selected) || touched.has(selected.id)) && (
+              {handled.has(selected.id) && (
                 <Badge
                   variant="outline"
-                  className="text-[10px] text-muted-foreground"
+                  className="border-emerald-500/40 bg-emerald-500/10 text-[10px] text-emerald-400"
                 >
-                  изменено
+                  <CheckCircle2 className="size-3" />
+                  решено
                 </Badge>
               )}
             </span>
@@ -609,19 +751,6 @@ export function OperationsPage() {
                   icon: HelpCircle,
                   content: (
                     <div className="space-y-4">
-                      <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
-                        <div className="flex items-start gap-2">
-                          <HelpCircle className="mt-0.5 size-4 shrink-0 text-amber-500" />
-                          <div>
-                            <p className="text-sm font-medium">{reasonLabel(selected)}</p>
-                            <p className="mt-1 text-xs text-muted-foreground">
-                              {reasonHelp(selected) ??
-                                "Причина не распознана; смотрите технические детали и audit."}
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-
                       <div className="grid gap-3 rounded-lg border bg-muted/20 p-3 text-sm sm:grid-cols-2">
                         <div>
                           <p className="text-xs text-muted-foreground">Клиент</p>
@@ -692,6 +821,15 @@ export function OperationsPage() {
                           <p className="text-xs text-muted-foreground">Создана</p>
                           <p>{fmtDate(selected.created_at)}</p>
                         </div>
+                        <div className="sm:col-span-2">
+                          <p className="text-xs text-muted-foreground">Причина</p>
+                          <div className="mt-1 flex flex-wrap items-center gap-2">
+                            <ReasonBadge task={selected} />
+                            <span className="text-xs text-muted-foreground">
+                              {reasonLabel(selected)}
+                            </span>
+                          </div>
+                        </div>
                       </div>
 
                       <div className="space-y-2">
@@ -726,6 +864,20 @@ export function OperationsPage() {
                           />
                         </div>
                       )}
+
+                      <details className="rounded-lg border bg-muted/20 p-3">
+                        <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
+                          Технические данные
+                        </summary>
+                        <div className="mt-3 space-y-2">
+                          <p className="font-mono text-[11px] text-muted-foreground">
+                            reason: {reasonOf(selected)}
+                          </p>
+                          <pre className="max-h-56 overflow-auto rounded-md border bg-muted/40 p-3 text-[11px]">
+                            {JSON.stringify(selected.payload ?? {}, null, 2)}
+                          </pre>
+                        </div>
+                      </details>
                     </div>
                   ),
                 },
@@ -741,93 +893,79 @@ export function OperationsPage() {
                           У этой задачи нет связанного платежа.
                         </p>
                       ) : (
-                        <>
-                          <div className="grid gap-3 rounded-lg border bg-muted/20 p-3 text-sm sm:grid-cols-2">
+                        <div className="grid gap-3 rounded-lg border bg-muted/20 p-3 text-sm sm:grid-cols-2">
+                          <div>
+                            <p className="text-xs text-muted-foreground">Платёж</p>
+                            <p className="flex items-center gap-1.5">
+                              <span className="font-mono">#{selected.payment_id}</span>
+                              {selected.payment_status && (
+                                <Badge
+                                  variant={
+                                    STATUS_VARIANT[selected.payment_status] ?? "outline"
+                                  }
+                                >
+                                  {selected.payment_status}
+                                </Badge>
+                              )}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-xs text-muted-foreground">Сумма</p>
+                            <p className="font-mono tabular-nums">{money(selected)}</p>
+                          </div>
+                          <div>
+                            <p className="text-xs text-muted-foreground">Провайдер</p>
+                            <p className="font-mono text-xs">
+                              {selected.payment_provider ?? "—"}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-xs text-muted-foreground">Назначение</p>
+                            <p>
+                              {selected.payment_target
+                                ? PAY_TARGET_LABEL[selected.payment_target] ??
+                                  selected.payment_target
+                                : "—"}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-xs text-muted-foreground">Создан</p>
+                            <p>
+                              {selected.payment_created_at
+                                ? fmtDate(selected.payment_created_at)
+                                : "—"}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-xs text-muted-foreground">Оплачен</p>
+                            <p>
+                              {selected.payment_paid_at
+                                ? fmtDate(selected.payment_paid_at)
+                                : "—"}
+                            </p>
+                          </div>
+                          {selected.payment_base_amount && (
                             <div>
-                              <p className="text-xs text-muted-foreground">Платёж</p>
-                              <p className="flex items-center gap-1.5">
-                                <span className="font-mono">
-                                  #{selected.payment_id}
-                                </span>
-                                {selected.payment_status && (
-                                  <Badge
-                                    variant={
-                                      STATUS_VARIANT[selected.payment_status] ??
-                                      "outline"
-                                    }
-                                  >
-                                    {selected.payment_status}
-                                  </Badge>
-                                )}
+                              <p className="text-xs text-muted-foreground">
+                                Базовая сумма
+                              </p>
+                              <p className="font-mono tabular-nums">
+                                {selected.payment_base_amount}{" "}
+                                {selected.payment_base_currency ?? ""}
                               </p>
                             </div>
-                            <div>
-                              <p className="text-xs text-muted-foreground">Сумма</p>
-                              <p className="font-mono tabular-nums">{money(selected)}</p>
+                          )}
+                          {selected.payment_external_id && (
+                            <div className="sm:col-span-2">
+                              <p className="text-xs text-muted-foreground">
+                                Внешний ID
+                              </p>
+                              <p className="break-all font-mono text-xs">
+                                {selected.payment_external_id}
+                              </p>
                             </div>
-                          </div>
-                          <p className="text-xs text-muted-foreground">
-                            «Через провайдера» инициирует возврат на исходный способ
-                            оплаты. «На баланс» доступно только для service-платежей
-                            без активной услуги.
-                          </p>
-                          <div className="flex flex-wrap gap-2">
-                            {canRecheck && (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() =>
-                                  recheck.mutate({
-                                    paymentId: selected.payment_id as number,
-                                    taskId: selected.id,
-                                  })
-                                }
-                                disabled={recheck.isPending}
-                              >
-                                <RefreshCw
-                                  className={
-                                    recheck.isPending
-                                      ? "size-3.5 animate-spin"
-                                      : "size-3.5"
-                                  }
-                                />
-                                Проверить платёж
-                              </Button>
-                            )}
-                            {canRefund && (
-                              <>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() =>
-                                    refund.mutate({
-                                      paymentId: selected.payment_id as number,
-                                      taskId: selected.id,
-                                    })
-                                  }
-                                  disabled={refund.isPending}
-                                >
-                                  <Undo2 className="size-3.5" />
-                                  Через провайдера
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() =>
-                                    refundToBalance.mutate({
-                                      paymentId: selected.payment_id as number,
-                                      taskId: selected.id,
-                                    })
-                                  }
-                                  disabled={refundToBalance.isPending}
-                                >
-                                  <Wallet className="size-3.5" />
-                                  На баланс
-                                </Button>
-                              </>
-                            )}
-                          </div>
-                        </>
+                          )}
+                        </div>
                       )}
                     </div>
                   ),
@@ -844,78 +982,41 @@ export function OperationsPage() {
                           У этой задачи нет связанного заказа.
                         </p>
                       ) : (
-                        <>
-                          <div className="grid gap-3 rounded-lg border bg-muted/20 p-3 text-sm sm:grid-cols-2">
-                            <div>
-                              <p className="text-xs text-muted-foreground">Заказ</p>
-                              <p className="flex items-center gap-1.5">
-                                <span className="font-mono">
-                                  #{selected.order_id}
-                                </span>
-                                {selected.order_status && (
-                                  <Badge
-                                    variant={
-                                      STATUS_VARIANT[selected.order_status] ??
-                                      "outline"
-                                    }
-                                  >
-                                    {selected.order_status}
-                                  </Badge>
-                                )}
-                              </p>
-                            </div>
-                            <div>
-                              <p className="text-xs text-muted-foreground">Услуга</p>
-                              <p>
-                                {selected.service_name ?? "—"}{" "}
-                                {selected.service_id && (
-                                  <span className="font-mono text-xs text-muted-foreground">
-                                    #{selected.service_id}
-                                  </span>
-                                )}
-                              </p>
-                            </div>
-                            <div>
-                              <p className="text-xs text-muted-foreground">Стоимость</p>
-                              <p className="font-mono tabular-nums">
-                                {selected.order_price ?? "—"}
-                              </p>
-                            </div>
+                        <div className="grid gap-3 rounded-lg border bg-muted/20 p-3 text-sm sm:grid-cols-2">
+                          <div>
+                            <p className="text-xs text-muted-foreground">Заказ</p>
+                            <p className="flex items-center gap-1.5">
+                              <span className="font-mono">#{selected.order_id}</span>
+                              {selected.order_status && (
+                                <Badge
+                                  variant={
+                                    STATUS_VARIANT[selected.order_status] ?? "outline"
+                                  }
+                                >
+                                  {selected.order_status}
+                                </Badge>
+                              )}
+                            </p>
                           </div>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() =>
-                              window.open(
-                                `/orders?id=${selected.order_id}`,
-                                "_blank",
-                                "noopener,noreferrer",
-                              )
-                            }
-                          >
-                            <ExternalLink className="size-3.5" />
-                            Открыть заказ в новой вкладке
-                          </Button>
-                        </>
+                          <div>
+                            <p className="text-xs text-muted-foreground">Услуга</p>
+                            <p>
+                              {selected.service_name ?? "—"}{" "}
+                              {selected.service_id && (
+                                <span className="font-mono text-xs text-muted-foreground">
+                                  #{selected.service_id}
+                                </span>
+                              )}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-xs text-muted-foreground">Стоимость</p>
+                            <p className="font-mono tabular-nums">
+                              {selected.order_price ?? "—"}
+                            </p>
+                          </div>
+                        </div>
                       )}
-                    </div>
-                  ),
-                },
-                {
-                  id: "tech",
-                  title: "Технические детали",
-                  icon: HelpCircle,
-                  content: (
-                    <div className="space-y-2">
-                      <p className="text-xs text-muted-foreground">
-                        Payload задачи и техническая причина — для диагностики.
-                      </p>
-                      <p className="font-mono text-[11px] text-muted-foreground">
-                        reason: {reasonOf(selected)}
-                      </p>
-                      <pre className="max-h-64 overflow-auto rounded-md border bg-muted/40 p-3 text-[11px]">
-                        {JSON.stringify(selected.payload ?? {}, null, 2)}
-                      </pre>
                     </div>
                   ),
                 },
@@ -923,50 +1024,76 @@ export function OperationsPage() {
             : []
         }
         footer={
-          <div className="space-y-2">
-            {actionResult && (
-              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-sm">
-                <p className="font-medium">Действие выполнено</p>
-                <p className="mt-0.5 text-xs text-muted-foreground">{actionResult}</p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Задача остаётся открытой, пока вы её не закроете.
-                </p>
+          selected ? (
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1">
+                {selected.payment_id != null && canRecheck && (
+                  <ActionIconButton
+                    label="Проверить платёж"
+                    icon={RefreshCw}
+                    spinning={recheck.isPending}
+                    disabled={recheck.isPending}
+                    onClick={() =>
+                      recheck.mutate({
+                        paymentId: selected.payment_id as number,
+                        taskId: selected.id,
+                      })
+                    }
+                  />
+                )}
+                {selected.payment_id != null && canRefund && (
+                  <RefundMenuButton
+                    disabled={refund.isPending || refundToBalance.isPending}
+                    onProvider={() =>
+                      refund.mutate({
+                        paymentId: selected.payment_id as number,
+                        taskId: selected.id,
+                      })
+                    }
+                    onBalance={() =>
+                      refundToBalance.mutate({
+                        paymentId: selected.payment_id as number,
+                        taskId: selected.id,
+                      })
+                    }
+                  />
+                )}
+                {selected.order_id != null && (
+                  <ActionIconButton
+                    label="Открыть заказ в новой вкладке"
+                    icon={ExternalLink}
+                    onClick={() =>
+                      window.open(
+                        `/orders?id=${selected.order_id}`,
+                        "_blank",
+                        "noopener,noreferrer",
+                      )
+                    }
+                  />
+                )}
               </div>
-            )}
-            <div className="flex items-center justify-end gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => selected && ignore.mutate(selected)}
-                disabled={!canResolve || ignore.isPending || selected === null}
-              >
-                <XCircle className="size-3.5" />
-                Игнорировать
-              </Button>
-              {actionResult && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setSelected(null)}
-                >
-                  Оставить открытой
-                </Button>
-              )}
-              <Button
-                size="sm"
-                onClick={() =>
-                  selected &&
-                  resolve.mutate({ task: selected, resolution, notes })
-                }
-                disabled={!canResolve || resolve.isPending || selected === null}
-              >
-                <CheckCircle2 className="size-3.5" />
-                Закрыть задачу
-              </Button>
+              <div className="flex items-center gap-1">
+                <ActionIconButton
+                  label="Игнорировать"
+                  icon={Ban}
+                  onClick={() => ignore.mutate(selected)}
+                  disabled={!canResolve || ignore.isPending}
+                />
+                <ActionIconButton
+                  label="Закрыть"
+                  icon={CheckCircle2}
+                  variant="default"
+                  onClick={() =>
+                    resolve.mutate({ task: selected, resolution, notes })
+                  }
+                  disabled={!canResolve || resolve.isPending}
+                />
+              </div>
             </div>
-          </div>
+          ) : null
         }
       />
-    </div>
+      </div>
+    </TooltipProvider>
   )
 }
