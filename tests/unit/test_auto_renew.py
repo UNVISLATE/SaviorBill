@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from enums import Delivery, PriceType, UsvcStatus
+from models.user_services import UserServicesMngr
 from services.billing_executor import BillingExecutor
 from utils.datetime_utils import utc_now
 
@@ -88,6 +89,25 @@ async def test_exec_svc_auto_renew_success_and_resets_errors(monkeypatch):
     assert renewed == [(31, 86400 * 30)]
     assert usvc.auto_renew_attempts == 0
     assert usvc.auto_renew_last_error is None
+
+
+@pytest.mark.asyncio
+async def test_auto_renew_not_scheduled_without_early_renew(monkeypatch):
+    scheduled = AsyncMock()
+    monkeypatch.setattr("models.user_services.schedule_auto_renew", scheduled)
+    usvc = SimpleNamespace(
+        auto_renew=True,
+        status=UsvcStatus.ACTIVE,
+        expires_at=utc_now() + timedelta(days=1),
+    )
+    service = SimpleNamespace(
+        settings={"allow_auto_renew": True, "allow_early_renew": False}
+    )
+    mngr = UserServicesMngr(AsyncMock(), AsyncMock())
+
+    await mngr.schedule_auto_renew_if_enabled(usvc, service)
+
+    scheduled.assert_not_awaited()
 
 
 @pytest.mark.asyncio

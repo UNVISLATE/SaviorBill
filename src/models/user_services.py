@@ -545,6 +545,7 @@ class UserServicesMngr:
         if (
             not getattr(usvc, "auto_renew", False)
             or not settings.get("allow_auto_renew", False)
+            or not settings.get("allow_early_renew", False)
             or usvc.status != UsvcStatus.ACTIVE
             or usvc.expires_at is None
         ):

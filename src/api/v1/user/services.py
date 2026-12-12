@@ -609,6 +609,11 @@ async def toggle_user_service_auto_renew(
                 status.HTTP_400_BAD_REQUEST,
                 "auto-renewal is not enabled for this service",
             )
+        if not settings.get("allow_early_renew", False):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "auto-renewal requires early renewal to be enabled for this service",
+            )
         if usvc.status not in (UsvcStatus.ACTIVE, UsvcStatus.STOPPED, UsvcStatus.FROZEN):
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
