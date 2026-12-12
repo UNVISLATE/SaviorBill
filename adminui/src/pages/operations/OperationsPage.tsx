@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react"
+import { useNavigate } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { AlertTriangle, CheckCircle2, Inbox, RefreshCw, Undo2, XCircle } from "lucide-react"
+import { AlertTriangle, CheckCircle2, ExternalLink, Inbox, RefreshCw, Undo2, XCircle } from "lucide-react"
 
 import { api } from "@/api/api.ts"
 import { getErrorDetail } from "@/lib/api-error.ts"
@@ -65,6 +66,7 @@ function taskReason(task: AdminTask): string {
 
 export function OperationsPage() {
   const { can } = useAuth()
+  const navigate = useNavigate()
   const qc = useQueryClient()
   const [selected, setSelected] = useState<AdminTask | null>(null)
   const [notes, setNotes] = useState("")
@@ -276,6 +278,17 @@ export function OperationsPage() {
                   {JSON.stringify(selected.payload ?? {}, null, 2)}
                 </pre>
               </div>
+
+              {selected.ref_type === "user_service" && selected.ref_id != null && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => navigate(`/orders?id=${selected.ref_id}`)}
+                >
+                  <ExternalLink className="size-3.5" />
+                  Открыть заказ
+                </Button>
+              )}
 
               {selected.ref_type === "payment" && selected.ref_id != null && (
                 <div className="flex flex-wrap gap-2">
