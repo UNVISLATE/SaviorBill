@@ -512,7 +512,7 @@ class PayMngr:
             )
             from models.admin_tasks import AdminTasksMngr
 
-            await AdminTasksMngr(self.s).open(
+            await AdminTasksMngr(self.s, vk=(self.bus.vk if self.bus else None)).open(
                 task_type="payment_refunding",
                 ref_type="payment",
                 ref_id=payment.id,
@@ -944,7 +944,7 @@ class PayMngr:
             )
             from models.admin_tasks import AdminTasksMngr
 
-            await AdminTasksMngr(self.s).open(
+            await AdminTasksMngr(self.s, vk=(self.bus.vk if self.bus else None)).open(
                 task_type="payment_refund_required",
                 ref_type="payment",
                 ref_id=payment.id,
@@ -980,7 +980,7 @@ class PayMngr:
             )
             from models.admin_tasks import AdminTasksMngr
 
-            await AdminTasksMngr(self.s).open(
+            await AdminTasksMngr(self.s, vk=(self.bus.vk if self.bus else None)).open(
                 task_type="payment_review",
                 ref_type="payment",
                 ref_id=payment.id,
@@ -1020,7 +1020,7 @@ class PayMngr:
         """Поставить REVIEW-платёж в операционную очередь админки."""
         from models.admin_tasks import AdminTasksMngr
 
-        await AdminTasksMngr(self.s).open(
+        await AdminTasksMngr(self.s, vk=(self.bus.vk if self.bus else None)).open(
             task_type="payment_review",
             ref_type="payment",
             ref_id=payment.id,
@@ -1336,7 +1336,7 @@ class PayMngr:
             )
             from models.admin_tasks import AdminTasksMngr
 
-            await AdminTasksMngr(self.s).open(
+            await AdminTasksMngr(self.s, vk=(self.bus.vk if self.bus else None)).open(
                 task_type="payment_fulfillment_error",
                 ref_type="payment",
                 ref_id=payment.id,

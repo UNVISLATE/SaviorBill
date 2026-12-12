@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import (
     DateTime,
@@ -22,7 +25,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 from models import Base
 from utils.datetime_utils import utc_now
 
+log = logging.getLogger("saviorbill.admin_tasks")
+
 _ACTIVE = ("open", "in_progress")
+_CHANNEL = "admin:operations"
 
 
 class AdminTaskModel(Base):
@@ -83,8 +89,31 @@ class AdminTaskModel(Base):
 class AdminTasksMngr:
     """Создание и закрытие операционных задач."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, vk: Any | None = None) -> None:
         self.s = session
+        self.vk = vk
+
+    async def _publish(self, action: str, task: AdminTaskModel) -> None:
+        """Best-effort realtime-событие для админского WS."""
+        if self.vk is None:
+            return
+        try:
+            await self.vk.publish(
+                _CHANNEL,
+                json.dumps(
+                    {
+                        "type": "operations",
+                        "action": action,
+                        "task_id": task.id,
+                        "task_type": task.task_type,
+                        "status": task.status,
+                        "severity": task.severity,
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+        except Exception:  # noqa: BLE001 — realtime не должен ломать бизнес-операцию
+            log.warning("admin task publish failed (task=%s)", task.id, exc_info=True)
 
     @staticmethod
     def _dedup(task_type: str, ref_type: str | None, ref_id: int | None) -> str:
@@ -117,6 +146,7 @@ class AdminTasksMngr:
             existing.last_error = last_error
             existing.updated_at = utc_now()
             await self.s.flush()
+            await self._publish("updated", existing)
             return existing
 
         task = AdminTaskModel(
@@ -131,6 +161,7 @@ class AdminTasksMngr:
         )
         self.s.add(task)
         await self.s.flush()
+        await self._publish("opened", task)
         return task
 
     async def by_id(self, task_id: int) -> AdminTaskModel | None:
@@ -170,6 +201,7 @@ class AdminTasksMngr:
         task.resolved_by = actor_id
         task.resolved_at = utc_now()
         await self.s.flush()
+        await self._publish("resolved", task)
         return task
 
     async def ignore(
@@ -185,6 +217,7 @@ class AdminTasksMngr:
         task.resolved_by = actor_id
         task.resolved_at = utc_now()
         await self.s.flush()
+        await self._publish("ignored", task)
         return task
 
 

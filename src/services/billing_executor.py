@@ -193,7 +193,7 @@ class BillingExecutor:
             )
             from models.admin_tasks import AdminTasksMngr
 
-            await AdminTasksMngr(session).open(
+            await AdminTasksMngr(session, vk=self.vk).open(
                 task_type="payment_review",
                 ref_type="payment",
                 ref_id=payment.id,
@@ -609,7 +609,7 @@ class BillingExecutor:
             )
             from models.admin_tasks import AdminTasksMngr
 
-            await AdminTasksMngr(session).open(
+            await AdminTasksMngr(session, vk=self.vk).open(
                 task_type=(
                     "delivery_refund_required"
                     if policy == "refund"

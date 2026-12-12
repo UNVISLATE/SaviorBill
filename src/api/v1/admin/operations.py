@@ -3,20 +3,106 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dependencies.auth import get_current_acc
 from dependencies.db import get_db_session
 from dependencies.rbac import require_perm
-from models.admin_tasks import AdminTasksMngr
+from models.admin_tasks import AdminTaskModel, AdminTasksMngr
+from models.service import ServiceModel
 from models.user import UserModel
+from models.user_payments import UserPaymentsModel
+from models.user_services import UserServicesModel
 from schemas.admin_task import AdminTask, AdminTaskIgnore, AdminTaskResolve
+from schemas.page import Page
 from security.rbac import has_perm
 from services.audit import audit
 
 router = APIRouter()
 
 _ACTIVE = ("open", "in_progress")
+
+
+async def _enrich_tasks(
+    session: AsyncSession, rows: list[AdminTaskModel]
+) -> list[AdminTask]:
+    """Добавить в задачи контекст платежа/заказа/пользователя для таблицы."""
+    payment_ids = {t.ref_id for t in rows if t.ref_type == "payment" and t.ref_id}
+    payments = {
+        p.id: p
+        for p in (
+            await session.scalars(
+                select(UserPaymentsModel).where(UserPaymentsModel.id.in_(payment_ids))
+            )
+        ).all()
+    } if payment_ids else {}
+
+    usvc_ids = {t.ref_id for t in rows if t.ref_type == "user_service" and t.ref_id}
+    usvc_ids.update(p.user_svc_id for p in payments.values() if p.user_svc_id)
+    usvcs = {
+        u.id: u
+        for u in (
+            await session.scalars(
+                select(UserServicesModel).where(UserServicesModel.id.in_(usvc_ids))
+            )
+        ).all()
+    } if usvc_ids else {}
+
+    service_ids = {u.service_id for u in usvcs.values()}
+    services = {
+        s.id: s
+        for s in (
+            await session.scalars(
+                select(ServiceModel).where(ServiceModel.id.in_(service_ids))
+            )
+        ).all()
+    } if service_ids else {}
+
+    account_ids = {u.account_id for u in usvcs.values()}
+    accounts = {
+        a.id: a
+        for a in (
+            await session.scalars(
+                select(UserModel).where(UserModel.id.in_(account_ids))
+            )
+        ).all()
+    } if account_ids else {}
+
+    out: list[AdminTask] = []
+    for task in rows:
+        item = AdminTask.from_model(task)
+        if task.ref_type == "payment" and task.ref_id:
+            payment = payments.get(task.ref_id)
+            if payment is not None:
+                item.payment_id = payment.id
+                item.payment_status = payment.status
+                item.payment_amount = str(payment.amount)
+                item.payment_currency = payment.currency
+                usvc = usvcs.get(payment.user_svc_id) if payment.user_svc_id else None
+                if usvc is not None:
+                    item.order_status = usvc.status
+                    item.order_price = str(usvc.price)
+        elif task.ref_type == "user_service" and task.ref_id:
+            usvc = usvcs.get(task.ref_id)
+            if usvc is not None:
+                item.order_status = usvc.status
+                item.order_price = str(usvc.price)
+
+        usvc = usvcs.get(task.ref_id) if task.ref_type == "user_service" else None
+        if usvc is None and task.ref_type == "payment" and task.ref_id:
+            payment = payments.get(task.ref_id)
+            usvc = usvcs.get(payment.user_svc_id) if payment and payment.user_svc_id else None
+        if usvc is not None:
+            item.order_id = usvc.id
+            item.service_id = usvc.service_id
+            service = services.get(usvc.service_id)
+            item.service_name = service.name if service else None
+            account = accounts.get(usvc.account_id)
+            item.account_id = account.id if account else usvc.account_id
+            item.account_login = account.login if account else None
+        out.append(item)
+    return out
 
 
 def _has_required_perm(request: Request, acc: UserModel, perm: str | None) -> bool:
@@ -39,7 +125,7 @@ async def _get_task_or_404(session: AsyncSession, task_id: int):
 
 @router.get(
     "",
-    response_model=list[AdminTask],
+    response_model=Page[AdminTask],
     dependencies=[Depends(require_perm("operations.read"))],
     summary="Operations queue",
     description="Open operational tasks that require an admin decision.",
@@ -52,11 +138,13 @@ async def list_operations(
         description="Comma-separated statuses; default open,in_progress",
     ),
     task_type: str | None = Query(default=None),
+    q: str | None = Query(default=None, description="Поиск по типу/клиенту/услуге/причине"),
+    sort: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     session: AsyncSession = Depends(get_db_session),
     acc: UserModel = Depends(get_current_acc),
-) -> list[AdminTask]:
+) -> Page[AdminTask]:
     statuses = (
         tuple(s.strip() for s in status_filter.split(",") if s.strip())
         if status_filter
@@ -65,14 +153,79 @@ async def list_operations(
     rows = await AdminTasksMngr(session).list(
         statuses=statuses,
         task_type=task_type,
+        limit=500,
+    )
+    visible = [
+        row for row in rows if _has_required_perm(request, acc, row.required_perm)
+    ]
+    if sort:
+        desc = sort.startswith("-")
+        key = sort.lstrip("-")
+        if key == "created_at":
+            visible.sort(key=lambda row: row.created_at, reverse=desc)
+        elif key == "severity":
+            order = {"critical": 0, "error": 1, "warning": 2, "info": 3}
+            visible.sort(key=lambda row: order.get(row.severity, 9), reverse=desc)
+        elif key == "task_type":
+            visible.sort(key=lambda row: row.task_type, reverse=desc)
+
+    items = await _enrich_tasks(session, visible)
+    if q:
+        needle = q.strip().lower()
+        items = [
+            item
+            for item in items
+            if needle
+            in " ".join(
+                str(part)
+                for part in (
+                    item.task_type,
+                    item.account_login,
+                    item.account_id,
+                    item.service_name,
+                    item.service_id,
+                    item.payment_id,
+                    item.order_id,
+                    item.payload.get("reason") if item.payload else None,
+                    item.last_error,
+                )
+                if part is not None
+            ).lower()
+        ]
+
+    total = len(items)
+    page = items[offset : offset + limit]
+    return Page(
+        items=page,
+        total=total,
         limit=limit,
         offset=offset,
+        has_more=offset + len(page) < total,
     )
-    return [
-        AdminTask.from_model(row)
-        for row in rows
-        if _has_required_perm(request, acc, row.required_perm)
+
+
+@router.get(
+    "/summary",
+    dependencies=[Depends(require_perm("operations.read"))],
+    summary="Operations queue counters",
+)
+async def operations_summary(
+    request: Request,
+    session: AsyncSession = Depends(get_db_session),
+    acc: UserModel = Depends(get_current_acc),
+) -> dict[str, int]:
+    rows = await AdminTasksMngr(session).list(statuses=_ACTIVE, limit=500)
+    visible = [
+        row for row in rows if _has_required_perm(request, acc, row.required_perm)
     ]
+    return {
+        "visible": len(visible),
+        "open": sum(1 for row in visible if row.status == "open"),
+        "in_progress": sum(1 for row in visible if row.status == "in_progress"),
+        "critical": sum(
+            1 for row in visible if row.severity in ("critical", "error")
+        ),
+    }
 
 
 @router.get(
@@ -93,7 +246,7 @@ async def get_operation(
             status.HTTP_403_FORBIDDEN,
             f"insufficient permissions: {task.required_perm}",
         )
-    return AdminTask.from_model(task)
+    return (await _enrich_tasks(session, [task]))[0]
 
 
 @router.post(
@@ -117,7 +270,7 @@ async def resolve_operation(
             status.HTTP_403_FORBIDDEN,
             f"insufficient permissions: {task.required_perm}",
         )
-    await AdminTasksMngr(session).resolve(
+    await AdminTasksMngr(session, vk=request.app.state.valkey).resolve(
         task,
         actor_id=acc.id,
         resolution=body.resolution,
@@ -134,7 +287,7 @@ async def resolve_operation(
         meta={"task_type": task.task_type, "resolution": body.resolution},
     )
     await session.commit()
-    return AdminTask.from_model(task)
+    return (await _enrich_tasks(session, [task]))[0]
 
 
 @router.post(
@@ -158,7 +311,9 @@ async def ignore_operation(
             status.HTTP_403_FORBIDDEN,
             f"insufficient permissions: {task.required_perm}",
         )
-    await AdminTasksMngr(session).ignore(task, actor_id=acc.id, notes=body.notes)
+    await AdminTasksMngr(session, vk=request.app.state.valkey).ignore(
+        task, actor_id=acc.id, notes=body.notes
+    )
     await audit(
         session,
         action="admin_task.ignore",
@@ -170,7 +325,7 @@ async def ignore_operation(
         meta={"task_type": task.task_type},
     )
     await session.commit()
-    return AdminTask.from_model(task)
+    return (await _enrich_tasks(session, [task]))[0]
 
 
 __all__ = ["router"]

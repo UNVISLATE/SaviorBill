@@ -26,6 +26,19 @@ class AdminTask(BaseModel):
     resolution: str | None = None
     notes: str | None = None
 
+    # Контекст для админской таблицы: кто заказал, что за услуга, какой платёж.
+    account_id: int | None = None
+    account_login: str | None = None
+    service_id: int | None = None
+    service_name: str | None = None
+    order_id: int | None = None
+    payment_id: int | None = None
+    payment_status: str | None = None
+    payment_amount: str | None = None
+    payment_currency: str | None = None
+    order_status: str | None = None
+    order_price: str | None = None
+
     @classmethod
     def from_model(cls, m) -> "AdminTask":  # noqa: ANN001
         return cls(
