@@ -87,6 +87,9 @@ async def oauth_callback(
         acc = await svc.s.get(UserModel, account_id)
         if acc is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "account not found")
+        _assert_login_allowed(acc)
+        if acc.totp_enabled:
+            return await _issue_2fa_challenge(svc, acc, return_url)
         await svc.link_to_existing(acc, provider, user)
         await svc.s.commit()
         try:

@@ -305,23 +305,9 @@ class OAuthSvc:
                     from models.user import UserMngr
                     from enums import BaseRole
 
-                    if existing.role and existing.role.key == BaseRole.GUEST:
-                        user_role = await UserMngr(self.s).role_by_key(BaseRole.USER)
-                        if user_role:
-                            existing.role_id = user_role.id
-                            existing.role = user_role
-                        self.s.add(
-                            UserOauthModel(
-                                account_id=existing.id,
-                                provider=slug,
-                                subject=user.sub,
-                                email=user.email,
-                                raw=user.raw,
-                            )
-                        )
-                        await self.s.flush()
-                        return existing, None
-
+                    # Не привязываем guest автоматически: иначе атакующий может
+                    # заранее занять email, а владелец OAuth-аккаунта молча
+                    # получит чужой пароль. Всегда подтверждаем владение email.
                     pending = await self._start_pending_link(slug, user, existing)
                     return None, pending
             if not await self.settings.get_bool("auth.registration_enabled", default=True):
@@ -449,6 +435,21 @@ class OAuthSvc:
             conn.account_id = acc.id
             conn.email = payload.get("email")
             conn.raw = payload.get("raw") or {}
+
+        from enums import BaseRole
+        from models.user import UserMngr
+
+        if acc.role is not None and acc.role.key == BaseRole.GUEST:
+            # Guest-аккаунт мог быть создан атакующим с чужим email. После
+            # подтверждения владения email сбрасываем пароль и сессии.
+            user_role = await UserMngr(self.s).role_by_key(BaseRole.USER)
+            if user_role is not None:
+                acc.role_id = user_role.id
+                acc.role = user_role
+            acc.pass_hash = None
+            acc.auth_session_version = (
+                getattr(acc, "auth_session_version", 0) + 1
+            )
 
         await self._drop_pending(pending_token)
         await self.s.flush()

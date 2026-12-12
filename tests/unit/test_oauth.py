@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from starlette.requests import Request
 
-from dependencies.oauth import build_lua_request
+from dependencies.oauth import OAuthSvc, build_lua_request
 from models.oauth_providers import OAuthProvidersModel
 from schemas.oauth import Provider
 from schemas.oauth_provider import OAuthProvider, OAuthProviderCreate, OAuthProviderPatch
@@ -135,3 +137,53 @@ class TestPublicProviderSchema:
     def test_provider_icon_url_optional(self) -> None:
         p = Provider(slug="google", title="Google")
         assert p.icon_url is None
+
+
+@pytest.mark.asyncio
+async def test_confirmed_guest_link_clears_attacker_password(monkeypatch):
+    payload = {
+        "slug": "google",
+        "sub": "sub-1",
+        "email": "victim@example.com",
+        "email_verified": True,
+        "name": "Victim",
+        "picture": None,
+        "raw": {},
+        "account_id": 10,
+    }
+    vk = AsyncMock()
+    vk.get = AsyncMock(side_effect=[json.dumps(payload), "123456"])
+    vk.delete = AsyncMock()
+    session = AsyncMock()
+    session.add = MagicMock()
+    session.flush = AsyncMock()
+    session.scalar = AsyncMock(return_value=None)
+    guest_role = SimpleNamespace(id=1, key="guest")
+    user_role = SimpleNamespace(id=2, key="user")
+    acc = SimpleNamespace(
+        id=10,
+        role=guest_role,
+        pass_hash="attacker-password-hash",
+        auth_session_version=1,
+    )
+    session.get = AsyncMock(return_value=acc)
+    monkeypatch.setattr(
+        "models.user.UserMngr.role_by_key",
+        AsyncMock(return_value=user_role),
+    )
+    svc = OAuthSvc(
+        session=session,
+        vk=vk,
+        bus=MagicMock(),
+        cfg=SimpleNamespace(PUBLIC_URL="https://shop.example.test"),
+        box=MagicMock(),
+        sender=MagicMock(),
+        settings=MagicMock(),
+    )
+
+    result = await svc.confirm_pending_link("token", "123456")
+
+    assert result is acc
+    assert acc.role is user_role
+    assert acc.pass_hash is None
+    assert acc.auth_session_version == 2
