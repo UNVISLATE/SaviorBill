@@ -249,6 +249,11 @@ class PayMngr:
         except Exception as exc:  # noqa: BLE001
             payment.status = PayStatus.FAILED
             payment.private_data = {"error": str(exc)[:512]}
+            await self.s.flush()
+            raise HTTPException(
+                status.HTTP_502_BAD_GATEWAY,
+                f"payment provider failed to create payment: {str(exc)[:256]}",
+            ) from exc
 
         if payment.status == PayStatus.PENDING:
             await schedule_payment_recheck(
