@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from dependencies.auth import get_current_acc
 from dependencies.db import get_db_session
 from dependencies.media import get_media_mngr
 from dependencies.oauth import get_secbox
@@ -16,6 +17,7 @@ from dependencies.rbac import require_perm
 from enums import PayStatus
 from models.payment_providers import PaymentProvidersModel
 from models.system_media import SystemMediaMngr
+from models.user import UserModel
 from models.user_payments import UserPaymentsModel
 from schemas.payment_provider import PayProviderCreate, PayProvider, PayProviderPatch
 from schemas.payments import PaymentAdmin
@@ -309,6 +311,28 @@ async def refund_payment(
         await session.commit()
 
     pay = await svc.refund(pay, allow_review=True)
+    await session.commit()
+    return PaymentAdmin.from_model(pay)
+
+
+@router.post(
+    "/{payment_id}/refund-to-balance",
+    response_model=PaymentAdmin,
+    dependencies=[Depends(require_perm("purchases.refund"))],
+    summary="Refund payment to internal balance",
+    description=(
+        "Credits the payment amount to the account balance. Only for service "
+        "payments that are not active/provisioning; active services must be "
+        "refunded through the provider."
+    ),
+)
+async def refund_to_balance(
+    payment_id: int,
+    session: AsyncSession = Depends(get_db_session),
+    svc: PayMngr = Depends(get_pay_mngr),
+    acc: UserModel = Depends(get_current_acc),
+) -> PaymentAdmin:
+    pay = await svc.refund_to_balance(payment_id, actor_id=acc.id)
     await session.commit()
     return PaymentAdmin.from_model(pay)
 

@@ -1029,6 +1029,93 @@ class PayMngr:
             payload={"reason": reason},
         )
 
+    async def refund_to_balance(
+        self, payment_id: int, *, actor_id: int
+    ) -> UserPaymentsModel:
+        """Ручной возврат на внутренний баланс без вызова провайдера.
+
+        Разрешён только для SERVICE-платежей, по которым услуга ещё не
+        активна/не в провижининге: иначе сначала нужно отозвать услугу через
+        провайдерский refund. Повторное зачисление уже компенсированного
+        платежа запрещено.
+        """
+        payment = await self.s.get(
+            UserPaymentsModel, payment_id, with_for_update=True
+        )
+        if payment is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "payment not found")
+        if payment.status not in (PayStatus.PAID, PayStatus.REVIEW):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "balance refund is only possible for paid/review payments",
+            )
+        if payment.target != PayTarget.SERVICE:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "balance refund is only supported for service payments",
+            )
+        if (payment.private_data or {}).get("settlement_credit"):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "payment was already credited to balance",
+            )
+
+        usvc = None
+        if payment.user_svc_id:
+            usvc = await self.s.get(
+                UserServicesModel, payment.user_svc_id, with_for_update=True
+            )
+            if usvc is not None and usvc.status in (
+                UsvcStatus.ACTIVE,
+                UsvcStatus.PROVISIONING,
+            ):
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "active service must be refunded through the provider",
+                )
+
+        acc = await lock_account(self.s, payment.account_id)
+        if acc is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "account not found")
+        credited = (
+            payment.base_amount
+            if payment.base_amount is not None
+            else payment.amount
+        )
+        acc.balance += credited
+
+        if usvc is not None and usvc.status not in (
+            UsvcStatus.CANCELLED,
+            UsvcStatus.EXPIRED,
+        ):
+            usvc.status = UsvcStatus.CANCELLED
+            await self._rollback_promo(payment, usvc)
+
+        payment.status = PayStatus.REFUNDED
+        payment.private_data = {
+            **(payment.private_data or {}),
+            "refund": {
+                "manual": "balance",
+                "amount": str(credited),
+                "actor_id": actor_id,
+            },
+        }
+        await audit(
+            self.s,
+            action="payment.refund_to_balance",
+            target_type="payment",
+            target_id=payment.id,
+            result="ok",
+            meta={
+                "actor_id": actor_id,
+                "amount": str(credited),
+                "user_svc_id": payment.user_svc_id,
+            },
+        )
+        await self.s.flush()
+        await self._fire_payment_trigger(payment, TriggerEvent.PAYMENT_REFUNDED)
+        return payment
+
     async def _fulfill(
         self,
         payment: UserPaymentsModel,
