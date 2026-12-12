@@ -262,7 +262,12 @@ class ServiceMngr:
         return []
 
     async def _snapshot_manifest(
-        self, delivery: str, lua_script_id: int | None, settings: dict
+        self,
+        delivery: str,
+        lua_script_id: int | None,
+        settings: dict,
+        *,
+        replace: bool = False,
     ) -> dict:
         """Зафиксировать манифест Lua-скрипта в настройках услуги.
 
@@ -274,8 +279,11 @@ class ServiceMngr:
             return settings
         script = await self.s.get(SystemScriptsModel, lua_script_id)
         manifest = (script.settings or {}).get("manifest") if script else None
-        if isinstance(manifest, dict) and "manifest" not in settings:
+        if isinstance(manifest, dict) and (replace or "manifest" not in settings):
             return {**settings, "manifest": manifest}
+        if replace:
+            settings = dict(settings)
+            settings.pop("manifest", None)
         return settings
 
     async def create(self, data: dict) -> ServiceModel:
@@ -332,6 +340,10 @@ class ServiceMngr:
                     "lua_script_id" in data
                     and data["lua_script_id"] != svc.lua_script_id
                 )
+                or (
+                    "lua_script_version" in data
+                    and data["lua_script_version"] != svc.lua_script_version
+                )
             )
             settings = dict(data.get("settings") or svc.settings or {})
             if script_changed:
@@ -340,6 +352,7 @@ class ServiceMngr:
                 data.get("delivery", svc.delivery),
                 data.get("lua_script_id", svc.lua_script_id),
                 settings,
+                replace=script_changed,
             )
 
         warnings: list[str] = []

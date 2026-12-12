@@ -11,7 +11,6 @@ import json
 
 from alembic import op
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import JSONB
 
 
 revision = "0014_legacy_backfill"
@@ -147,48 +146,31 @@ def _migrate_service_pricing(bind) -> int:
 def upgrade() -> None:
     bind = op.get_bind()
 
-    op.create_table(
-        "legacy_migration_archive",
-        sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
-        sa.Column("legacy_kind", sa.String(64), nullable=False),
-        sa.Column("table_name", sa.String(64), nullable=False),
-        sa.Column("row_pk", sa.String(64), nullable=False),
-        sa.Column(
-            "payload",
-            JSONB(),
-            server_default=sa.text("'{}'::jsonb"),
-            nullable=False,
-        ),
-        sa.Column(
-            "created_at",
-            sa.DateTime(timezone=True),
-            server_default=sa.text("now()"),
-            nullable=False,
-        ),
-        sa.PrimaryKeyConstraint("id"),
+    op.execute(
+        """
+        CREATE TABLE IF NOT EXISTS legacy_migration_archive (
+            id BIGSERIAL PRIMARY KEY,
+            legacy_kind VARCHAR(64) NOT NULL,
+            table_name VARCHAR(64) NOT NULL,
+            row_pk VARCHAR(64) NOT NULL,
+            payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+        """
     )
-    op.create_index(
-        "ix_legacy_archive_kind",
-        "legacy_migration_archive",
-        ["legacy_kind"],
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS ix_legacy_archive_kind "
+        "ON legacy_migration_archive (legacy_kind)"
     )
-
-    op.create_table(
-        "bootstrap_migrations",
-        sa.Column("name", sa.String(128), primary_key=True),
-        sa.Column("checksum", sa.String(128), nullable=False),
-        sa.Column(
-            "applied_at",
-            sa.DateTime(timezone=True),
-            server_default=sa.text("now()"),
-            nullable=False,
-        ),
-        sa.Column(
-            "details",
-            JSONB(),
-            server_default=sa.text("'{}'::jsonb"),
-            nullable=False,
-        ),
+    op.execute(
+        """
+        CREATE TABLE IF NOT EXISTS bootstrap_migrations (
+            name VARCHAR(128) PRIMARY KEY,
+            checksum VARCHAR(128) NOT NULL,
+            applied_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            details JSONB NOT NULL DEFAULT '{}'::jsonb
+        )
+        """
     )
 
     # catalog.public.limit_max -> catalog.limit_max_guest
@@ -255,8 +237,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Archive and backfill are intentionally not reversible: restoring raw
-    # secrets/legacy JSON would reintroduce the unsafe format.
-    op.drop_table("bootstrap_migrations")
-    op.drop_index("ix_legacy_archive_kind", table_name="legacy_migration_archive")
-    op.drop_table("legacy_migration_archive")
+    # Archive and bootstrap marker are intentionally kept: downgrading must not
+    # destroy the only copy of legacy actions/pricing/statuses. A later cleanup
+    # migration can drop them after the retention window.
+    pass

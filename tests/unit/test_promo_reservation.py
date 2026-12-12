@@ -91,6 +91,26 @@ async def test_refund_rollback_releases_use_and_reservation_once_each(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_purge_expired_releases_quota_for_other_codes(monkeypatch):
+    promo = SimpleNamespace(id=7, used_count=1)
+    expired = _reservation(order_id=9, minutes=-1)
+    session = SimpleNamespace(
+        scalars=AsyncMock(return_value=[expired]),
+        delete=AsyncMock(),
+        execute=AsyncMock(),
+    )
+    cancel = AsyncMock()
+    monkeypatch.setattr(
+        "services.scheduler_outbox.cancel_promo_reservation_expire", cancel
+    )
+
+    await PromoCodesMngr(session)._purge_expired(promo)
+
+    assert promo.used_count == 0
+    session.delete.assert_awaited_once_with(expired)
+
+
+@pytest.mark.asyncio
 async def test_reserve_creates_row_and_holds_quota(monkeypatch):
     promo = SimpleNamespace(id=7, used_count=0, max_uses=5)
     acc = SimpleNamespace(id=42)

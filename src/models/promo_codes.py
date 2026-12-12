@@ -207,7 +207,9 @@ class PromoCodesMngr:
                     "promo code is reserved by another pending order",
                 )
         elif promo.max_uses is not None and promo.used_count >= promo.max_uses:
-            raise HTTPException(status.HTTP_409_CONFLICT, "usage limit reached")
+            await self._purge_expired(promo)
+            if promo.used_count >= promo.max_uses:
+                raise HTTPException(status.HTTP_409_CONFLICT, "usage limit reached")
 
         catalog = await self.catalog_of(promo)
         catalog_service_id = getattr(catalog, "service_id", None)
@@ -269,9 +271,25 @@ class PromoCodesMngr:
             .where(
                 PromoCodesModel.catalog_id == catalog_id,
                 PromoReservationsModel.account_id == account_id,
+                PromoReservationsModel.expires_at > utc_now(),
             )
         )
         return int(used or 0) + int(reserved or 0)
+
+    async def _purge_expired(self, promo: PromoCodesModel) -> None:
+        """Снять истёкшие резервы кода, если outbox-задача потерялась."""
+        from models.promo_reservation import PromoReservationsModel
+
+        rows = await self.s.scalars(
+            select(PromoReservationsModel)
+            .where(
+                PromoReservationsModel.promocode_id == promo.id,
+                PromoReservationsModel.expires_at <= utc_now(),
+            )
+            .with_for_update()
+        )
+        for row in rows:
+            await self._drop_reservation(row, promo=promo, decrement=True)
 
     async def _active_reservation(
         self,
@@ -353,7 +371,9 @@ class PromoCodesMngr:
             return existing
 
         if promo.max_uses is not None and promo.used_count >= promo.max_uses:
-            raise HTTPException(status.HTTP_409_CONFLICT, "usage limit reached")
+            await self._purge_expired(promo)
+            if promo.used_count >= promo.max_uses:
+                raise HTTPException(status.HTTP_409_CONFLICT, "usage limit reached")
 
         row = PromoReservationsModel(
             promocode_id=promo.id,

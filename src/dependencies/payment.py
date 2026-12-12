@@ -1021,6 +1021,18 @@ class PayMngr:
         credited: Decimal,
     ) -> None:
         """Идемпотентно выдать/продлить/апгрейдить оплаченную услугу."""
+        # Блокируем платёж на всё время выдачи: параллельный refund через
+        # claim_refund не должен отозвать услугу, пока её выдают. Если платёж
+        # уже ушёл в REFUNDING/REVIEW, выдача не начинается.
+        if hasattr(payment, "_sa_instance_state"):
+            locked = await self.s.get(
+                UserPaymentsModel, payment.id, with_for_update=True
+            )
+            if locked is None:
+                return
+            payment = locked
+            if payment.status != PayStatus.PAID:
+                return
         if payment.target == PayTarget.SERVICE and payment.user_svc_id:
             usvc = await self.s.get(UserServicesModel, payment.user_svc_id)
             if usvc is None:
