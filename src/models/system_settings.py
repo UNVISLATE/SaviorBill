@@ -93,7 +93,13 @@ class SystemSettingsMngr:
     # чтение
     async def get(self, key: str, default: str | None = None) -> str | None:
         """Получить строковое значение настройки (L1 3с для горячих ключей + Valkey)."""
-        use_l1 = self.cache_ttl > 0 and _is_l1_cacheable(key)
+        spec = by_key(key)
+        known_secret = bool(spec and spec.secret)
+        use_l1 = (
+            self.cache_ttl > 0
+            and _is_l1_cacheable(key)
+            and not known_secret
+        )
         vk_ns = id(self.vk)
         l1_key = (vk_ns, key)
         if use_l1:
@@ -104,11 +110,15 @@ class SystemSettingsMngr:
                     return default if val is _L1_MISS else val
                 _L1_CACHE.pop(l1_key, None)
 
-        cached = await self.vk.get(_CACHE + key)
-        if cached is not None:
-            if use_l1:
-                _L1_CACHE[l1_key] = (time.monotonic() + min(_L1_TTL_SEC, self.cache_ttl), cached)
-            return cached
+        if not known_secret:
+            cached = await self.vk.get(_CACHE + key)
+            if cached is not None:
+                if use_l1:
+                    _L1_CACHE[l1_key] = (
+                        time.monotonic() + min(_L1_TTL_SEC, self.cache_ttl),
+                        cached,
+                    )
+                return cached
 
         row = await self._db_get_row(key)
         if row is None or row.value is None:
@@ -117,6 +127,9 @@ class SystemSettingsMngr:
             return default
 
         value = self.box.open(row.value) if row.is_secret else row.value
+        if row.is_secret or known_secret:
+            # Секреты не кладём в общий Valkey/L1 в открытом виде.
+            return value
         await self.vk.set(_CACHE + key, value, ex=self.cache_ttl)
         if use_l1:
             _L1_CACHE[l1_key] = (time.monotonic() + min(_L1_TTL_SEC, self.cache_ttl), value)
@@ -201,7 +214,7 @@ class SystemSettingsMngr:
             row.is_secret = is_secret
         await self.s.flush()
 
-        if str_value is None:
+        if is_secret or str_value is None:
             await self.vk.delete(_CACHE + key)
         else:
             await self.vk.set(_CACHE + key, str_value, ex=self.cache_ttl)

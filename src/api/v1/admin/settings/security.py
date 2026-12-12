@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 import valkey.asyncio as valkey
 
@@ -14,14 +14,28 @@ from dependencies.ratelimit import (
     _kind_setting_key,
     _rule_for,
 )
-from dependencies.rbac import require_any_perm
+from dependencies.auth import get_current_acc
+from dependencies.rbac import require_any_perm, require_perm
 from dependencies.settings import SystemSettingsMngr, get_settings_mngr
 from dependencies.valkey import get_valkey_client
+from models.user import UserModel
 from schemas.ratelimit import RateLimitRule
+from security.rbac import has_perm, reg_perm
 from services.catalog_cache import invalidate_catalog_cache
 from utils.public_pagination import snap_public_limit_setting
 
 router = APIRouter()
+reg_perm("settings.security.autoban.edit")
+reg_perm("settings.security.catalog.edit")
+
+
+def _caller_has(request: Request, acc: UserModel, perm: str) -> bool:
+    app_token = getattr(request.state, "app_token", None)
+    if app_token is not None:
+        return has_perm(app_token.perms_tree, perm)
+    if acc.role is not None and acc.role.key == "owner":
+        return True
+    return has_perm(acc.role.perms if acc.role else None, perm)
 
 
 class AutobanSettings(BaseModel):
@@ -54,7 +68,7 @@ class SecuritySettingsPatch(BaseModel):
 @router.get(
     "",
     response_model=SecuritySettingsResponse,
-    dependencies=[Depends(require_any_perm("settings.security.read", "settings.ratelimits.read"))],
+    dependencies=[Depends(require_perm("settings.security.read"))],
     summary="Get unified security settings",
 )
 async def get_security_settings(
@@ -129,7 +143,15 @@ async def get_security_settings(
 @router.put(
     "",
     response_model=SecuritySettingsResponse,
-    dependencies=[Depends(require_any_perm("settings.security.edit", "settings.ratelimits.edit"))],
+    dependencies=[
+        Depends(
+            require_any_perm(
+                "settings.security.edit",
+                "settings.security.autoban.edit",
+                "settings.security.catalog.edit",
+            )
+        )
+    ],
     summary="Update security settings",
 )
 async def update_security_settings(
@@ -137,14 +159,29 @@ async def update_security_settings(
     request: Request,
     settings: SystemSettingsMngr = Depends(get_settings_mngr),
     vk: valkey.Valkey = Depends(get_valkey_client),
+    acc: UserModel = Depends(get_current_acc),
 ) -> SecuritySettingsResponse:
     if patch.autoban is not None:
+        if not _caller_has(request, acc, "settings.security.autoban.edit") and not _caller_has(
+            request, acc, "settings.security.edit"
+        ):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "insufficient permissions: settings.security.autoban.edit",
+            )
         await settings.set("security.autoban.enabled", "1" if patch.autoban.enabled else "0")
         await settings.set("security.autoban.threshold", str(patch.autoban.threshold))
         await settings.set("security.autoban.window_sec", str(patch.autoban.window_sec))
         await settings.set("security.autoban.duration_sec", str(patch.autoban.duration_sec))
 
     if patch.catalog_public is not None:
+        if not _caller_has(request, acc, "settings.security.catalog.edit") and not _caller_has(
+            request, acc, "settings.security.edit"
+        ):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "insufficient permissions: settings.security.catalog.edit",
+            )
         step = 5 if patch.catalog_public.limit_step == 5 else 10
         raw_guest = patch.catalog_public.limit_max if patch.catalog_public.limit_max_guest is None else patch.catalog_public.limit_max_guest
         if raw_guest is None:

@@ -233,6 +233,9 @@ class TestPatchMeEmailRolePreservation:
             id=1,
             login="owner_admin",
             email="old@example.com",
+            has_pass=True,
+            pass_hash="hash",
+            totp_enabled=False,
             role=SimpleNamespace(key=BaseRole.OWNER, name="owner", perms=["*"]),
         )
         mngr = SimpleNamespace(
@@ -250,13 +253,27 @@ class TestPatchMeEmailRolePreservation:
 
         # Mock UserOauthMngr list_for_account
         from unittest.mock import patch
+        verify = SimpleNamespace(
+            sender=SimpleNamespace(configured=True),
+            request_email=AsyncMock(),
+        )
         with patch("api.v1.user.me.UserOauthMngr") as mock_oauth_cls, \
-             patch("api.v1.user.me.account_response", new=AsyncMock(return_value=Account.from_account(_account_row(role=acc.role, email="new@example.com")))):
+             patch("api.v1.user.me.account_response", new=AsyncMock(return_value=Account.from_account(_account_row(role=acc.role, email="new@example.com")))), \
+             patch("api.v1.user.me.verify_pass_async", new=AsyncMock(return_value=True)), \
+             patch("api.v1.user.me.BannedEmailDomainsMngr.is_banned", new=AsyncMock(return_value=False)), \
+             patch("api.v1.user.me.AccountEmailHistoryMngr.record_email", new=AsyncMock()):
             mock_oauth_cls.return_value.list_for_account = AsyncMock(return_value=[])
-            body = MePatch(email="new@example.com")
-            await patch_me(body=body, acc=acc, mngr=mngr)
+            body = MePatch(email="new@example.com", current_password="secret")
+            await patch_me(
+                request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace())),
+                body=body,
+                acc=acc,
+                mngr=mngr,
+                verify=verify,
+            )
 
             assert acc.email == "new@example.com"
+            verify.request_email.assert_awaited_once_with(acc, force=True)
             # Crucial: set_role_key must NOT be called for owner!
             mngr.set_role_key.assert_not_called()
             mngr.s.commit.assert_awaited_once()
@@ -270,6 +287,9 @@ class TestPatchMeEmailRolePreservation:
             id=2,
             login="regular_user",
             email="old_user@example.com",
+            has_pass=True,
+            pass_hash="hash",
+            totp_enabled=False,
             role=SimpleNamespace(key=BaseRole.USER, name="user", perms=["user.profile.edit"]),
         )
         mngr = SimpleNamespace(
@@ -286,13 +306,27 @@ class TestPatchMeEmailRolePreservation:
         )
 
         from unittest.mock import patch
+        verify = SimpleNamespace(
+            sender=SimpleNamespace(configured=True),
+            request_email=AsyncMock(),
+        )
         with patch("api.v1.user.me.UserOauthMngr") as mock_oauth_cls, \
-             patch("api.v1.user.me.account_response", new=AsyncMock(return_value=Account.from_account(_account_row(role=acc.role, email="new_user@example.com")))):
+             patch("api.v1.user.me.account_response", new=AsyncMock(return_value=Account.from_account(_account_row(role=acc.role, email="new_user@example.com")))), \
+             patch("api.v1.user.me.verify_pass_async", new=AsyncMock(return_value=True)), \
+             patch("api.v1.user.me.BannedEmailDomainsMngr.is_banned", new=AsyncMock(return_value=False)), \
+             patch("api.v1.user.me.AccountEmailHistoryMngr.record_email", new=AsyncMock()):
             mock_oauth_cls.return_value.list_for_account = AsyncMock(return_value=[])
-            body = MePatch(email="new_user@example.com")
-            await patch_me(body=body, acc=acc, mngr=mngr)
+            body = MePatch(email="new_user@example.com", current_password="secret")
+            await patch_me(
+                request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace())),
+                body=body,
+                acc=acc,
+                mngr=mngr,
+                verify=verify,
+            )
 
             assert acc.email == "new_user@example.com"
+            verify.request_email.assert_awaited_once_with(acc, force=True)
             # For regular user, set_role_key to GUEST is expected if unconfirmed
             mngr.set_role_key.assert_awaited_once_with(acc, BaseRole.GUEST)
             mngr.s.commit.assert_awaited_once()

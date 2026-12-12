@@ -33,6 +33,12 @@ from core.settings_def import by_key, group_keys, SETTINGS
 router = APIRouter()
 
 _SETTINGS_SORT_FIELDS = {"key", "prefix", "created_at", "updated_at"}
+_SECURITY_PREFIXES = (
+    "auth.",
+    "security.",
+    "session.",
+    "password.reset.",
+)
 
 
 def _is_locked(row: SystemSettingsModel | None, key: str) -> bool:
@@ -41,6 +47,8 @@ def _is_locked(row: SystemSettingsModel | None, key: str) -> bool:
     внутренний служебный флаг платформы (``system`` — напр.
     ``system.initialized``), которым админка вообще не должна управлять."""
     if row is not None and row.is_secret:
+        return True
+    if key.startswith(_SECURITY_PREFIXES):
         return True
     spec = by_key(key)
     return bool(spec and (spec.secret or spec.system))

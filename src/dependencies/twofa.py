@@ -27,7 +27,12 @@ async def require_2fa(
     if request.url.path.endswith(_EXEMPT_SUFFIXES):
         return acc
     if not (acc.role and acc.role.admin_login_allowed):
-        return acc
+        if acc.role is not None and acc.role.key == "owner":
+            return acc
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "your role is not allowed to log into the admin panel",
+        )
     required = await settings.get_bool("auth.2fa.required_for_admin", False)
     if not required:
         return acc
