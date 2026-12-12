@@ -60,6 +60,7 @@ async def _enrich_tasks(
     } if service_ids else {}
 
     account_ids = {u.account_id for u in usvcs.values()}
+    account_ids.update(p.account_id for p in payments.values())
     accounts = {
         a.id: a
         for a in (
@@ -79,6 +80,9 @@ async def _enrich_tasks(
                 item.payment_status = payment.status
                 item.payment_amount = str(payment.amount)
                 item.payment_currency = payment.currency
+                account = accounts.get(payment.account_id)
+                item.account_id = account.id if account else payment.account_id
+                item.account_login = account.login if account else None
                 usvc = usvcs.get(payment.user_svc_id) if payment.user_svc_id else None
                 if usvc is not None:
                     item.order_status = usvc.status
