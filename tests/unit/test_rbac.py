@@ -2,7 +2,7 @@
 
 import pytest
 
-from security.rbac import all_perms, has_perm, perms_tree, reg_perm
+from security.rbac import all_perms, has_perm, is_perm_subset, perms_tree, reg_perm
 
 pytestmark = pytest.mark.unit
 
@@ -48,3 +48,21 @@ def test_intermediate_dict_node_is_truthy_branch():
     # Узел-словарь на конце пути считается «есть доступ к разделу».
     perms = {"users": {"read": {}}}
     assert has_perm(perms, "users.read") is True
+
+
+def test_perm_subset_rejects_escalation():
+    caller = {"roles": True}
+    assert is_perm_subset(caller, {"roles": {"edit": True}}) is True
+    assert is_perm_subset(caller, {"admin": {"user": {"delete": True}}}) is False
+    assert is_perm_subset(caller, {"*": True}) is False
+
+
+def test_perm_subset_allows_same_tree():
+    caller = {"admin": {"user": {"create": True, "edit": True}}}
+    assert (
+        is_perm_subset(
+            caller,
+            {"admin": {"user": {"create": True}}},
+        )
+        is True
+    )

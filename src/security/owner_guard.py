@@ -22,7 +22,8 @@ def is_staff_account(target: "UserModel") -> bool:
         return False
     if role.is_protected or getattr(role, "admin_login_allowed", False):
         return True
-    perms = role.perms if isinstance(role.perms, dict) else {}
+    perms = getattr(role, "perms", {})
+    perms = perms if isinstance(perms, dict) else {}
     staff_roots = {"*", "admin", "privacy", "users", "roles", "settings", "audit", "system", "oauth", "lua"}
     return any(k in staff_roots for k in perms)
 
@@ -43,12 +44,17 @@ def _label(role: "Role | None") -> str:
 
 
 def assert_can_modify_account(caller: "UserModel", target: "UserModel") -> None:
-    """Изменять защищённый аккаунт может только носитель той же роли.
+    """Изменять staff-аккаунт может только owner, protected — только та же роль.
 
     Вызывается до любой мутации полей аккаунта — включая общий ``setattr``-цикл,
     чтобы новые поля ``UserPatch`` попадали под защиту автоматически.
     """
     if not is_protected_role(target.role):
+        if is_staff_account(target) and not is_protected_role(caller.role):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "only owner can modify staff accounts",
+            )
         return
     caller_id = caller.role.id if caller.role else None
     target_id = target.role.id if target.role else None

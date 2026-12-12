@@ -13,9 +13,26 @@ from models.user import UserModel
 from schemas.role import PermsCatalog, RoleCreate, Role, RoleImpact, RolePatch
 from services.audit import audit
 from security.owner_guard import assert_role_editable
-from security.rbac import all_perms, perms_tree
+from security.rbac import all_perms, is_perm_subset, perms_tree
 
 router = APIRouter()
+
+
+def _assert_can_delegate(request: Request, acc: UserModel, perms: dict | None) -> None:
+    """Нельзя выдать роли право, которого нет у вызывающего (кроме owner)."""
+    if acc.role is not None and acc.role.key == "owner":
+        return
+    app_token = getattr(request.state, "app_token", None)
+    caller_perms = (
+        app_token.perms_tree
+        if app_token is not None
+        else (acc.role.perms if acc.role else None)
+    )
+    if not is_perm_subset(caller_perms, perms):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "cannot grant permissions that are not held by the caller",
+        )
 
 
 @router.get(
@@ -55,6 +72,7 @@ async def create_role(
 ) -> Role:
     if await session.scalar(select(RoleModel).where(RoleModel.name == body.name)):
         raise HTTPException(status.HTTP_409_CONFLICT, "role name already exists")
+    _assert_can_delegate(request, acc, body.perms)
     role = RoleModel(
         name=body.name,
         title=body.title,
@@ -103,6 +121,7 @@ async def update_role(
     if "allow_login" in data:
         role.allow_login = data["allow_login"]
     if "perms" in data:
+        _assert_can_delegate(request, acc, data["perms"])
         role.perms = data["perms"]
     await audit(
         session,

@@ -60,6 +60,33 @@ def test_modifying_regular_account_is_unrestricted():
     assert_can_modify_account(_acc(None), _acc(None))
 
 
+def test_admin_cannot_modify_another_staff_account():
+    admin_role = SimpleNamespace(
+        id=2,
+        key="admin",
+        name="admin",
+        is_protected=False,
+        admin_login_allowed=True,
+        perms={"users": True},
+    )
+    owner_role = SimpleNamespace(
+        id=1,
+        key="owner",
+        name="owner",
+        is_protected=True,
+        admin_login_allowed=True,
+        perms={"*": True},
+    )
+    admin = SimpleNamespace(id=1, role=admin_role)
+    owner = SimpleNamespace(id=2, role=owner_role)
+    target = SimpleNamespace(id=3, role=admin_role)
+
+    with pytest.raises(HTTPException) as exc:
+        assert_can_modify_account(admin, target)
+    assert exc.value.status_code == 403
+    assert_can_modify_account(owner, target)
+
+
 def test_owner_account_is_never_deletable():
     with pytest.raises(HTTPException) as e:
         assert_account_deletable(_acc("owner"))

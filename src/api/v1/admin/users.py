@@ -86,6 +86,16 @@ async def _get_user(session: AsyncSession, user_id: int) -> UserModel:
     return acc
 
 
+def _can_edit_roles(request: Request, caller: UserModel) -> bool:
+    app_token = getattr(request.state, "app_token", None)
+    if app_token is not None:
+        return has_perm(app_token.perms_tree, "admin.user.role.edit")
+    caller_perms = caller.role.perms if caller.role else None
+    return bool(caller.role and caller.role.key == "owner") or has_perm(
+        caller_perms, "admin.user.role.edit"
+    )
+
+
 @router.get(
     "",
     response_model=Page[User],
@@ -203,6 +213,7 @@ async def user_stats_by_day(
     "'user' if omitted). The owner role can never be assigned this way.",
 )
 async def create_user(
+    request: Request,
     body: UserCreateAdmin,
     session: AsyncSession = Depends(get_db_session),
     caller: UserModel = Depends(require_perm("admin.user.create")),
@@ -213,15 +224,26 @@ async def create_user(
     ):
         raise HTTPException(status.HTTP_409_CONFLICT, "account already exists")
 
+    role = None
     role_key = "user"
     if body.role_id is not None:
+        if not _can_edit_roles(request, caller):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "insufficient permissions: admin.user.role.edit",
+            )
         role = await session.get(Role, body.role_id)
         if role is None:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "unknown role_id")
         assert_role_assignable(role)
-        role_key = role.key
+        role_key = role.key or "user"
 
     acc = await mngr.create(body.login, hash_pass(body.password), body.email, role_key=role_key)
+    if role is not None and role.key is None:
+        # Custom-роль без стабильного key: нельзя искать её по key=NULL.
+        acc.role_id = role.id
+        acc.role = role
+        await session.flush()
     if body.avatar_media_id is not None:
         media = await SystemMediaMngr(session).by_id(body.avatar_media_id)
         if media is None:
@@ -348,6 +370,11 @@ async def edit_user(
     # иначе любое новое поле UserPatch обошло бы точечные проверки ниже.
     assert_can_modify_account(caller, acc)
     data = body.model_dump(exclude_unset=True)
+    if "role_id" in data and data["role_id"] is None:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "role_id cannot be null; assign a concrete role",
+        )
     is_active_req = data.pop("is_active", None)
     is_active_changed = is_active_req is not None and is_active_req != acc.is_active
     role_changed = "role_id" in data and data["role_id"] != acc.role_id
@@ -458,6 +485,7 @@ async def delete_user(
     caller: UserModel = Depends(require_perm("admin.user.delete")),
 ) -> None:
     acc = await _get_user(session, user_id)
+    assert_can_modify_account(caller, acc)
     assert_account_deletable(acc)
     login = acc.login
     await audit(

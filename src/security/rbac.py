@@ -45,4 +45,35 @@ def has_perm(perms: dict | None, path: str) -> bool:
     return node is True or isinstance(node, dict)
 
 
-__all__ = ["reg_perm", "all_perms", "perms_tree", "has_perm"]
+def flatten_perms(perms: dict | None, prefix: str = "") -> set[str]:
+    """Развернуть дерево прав в набор полных путей."""
+    if not perms:
+        return set()
+    if perms is True:
+        return {prefix} if prefix else set()
+    out: set[str] = set()
+    if isinstance(perms, dict):
+        for key, value in perms.items():
+            path = f"{prefix}.{key}" if prefix else key
+            if value is True:
+                out.add(path)
+            elif isinstance(value, dict):
+                out.update(flatten_perms(value, path))
+    return out
+
+
+def is_perm_subset(caller_perms: dict | None, requested_perms: dict | None) -> bool:
+    """Может ли caller выдать все запрошенные права (без повышения)."""
+    if not requested_perms:
+        return True
+    return all(has_perm(caller_perms, path) for path in flatten_perms(requested_perms))
+
+
+__all__ = [
+    "reg_perm",
+    "all_perms",
+    "perms_tree",
+    "has_perm",
+    "flatten_perms",
+    "is_perm_subset",
+]
