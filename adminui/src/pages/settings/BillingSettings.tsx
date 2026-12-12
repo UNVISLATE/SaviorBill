@@ -13,7 +13,6 @@ import {
   SelectContent,
   SelectItem,
   SelectTrigger,
-  SelectValue,
 } from "@/components/shadsnui/select"
 import { toastError, toastSuccess } from "@/lib/toast"
 
@@ -48,7 +47,7 @@ function PolicySelect({
   return (
     <Select value={value} onValueChange={(v) => onChange(String(v))} disabled={disabled}>
       <SelectTrigger>
-        <SelectValue />
+        <span>{POLICY_LABEL[value] ?? value}</span>
       </SelectTrigger>
       <SelectContent>
         <SelectItem value="balance">{POLICY_LABEL.balance}</SelectItem>
@@ -187,7 +186,11 @@ export function BillingSettings() {
               disabled={!canEdit}
             >
               <SelectTrigger>
-                <SelectValue />
+                <span>
+                  {draft.key_reservation_mode === "ttl"
+                    ? "Резерв с TTL"
+                    : "Без резерва"}
+                </span>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="none">Без резерва</SelectItem>
