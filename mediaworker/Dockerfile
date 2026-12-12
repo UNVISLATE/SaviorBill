@@ -9,16 +9,19 @@
 # runtime копирует «маркер успешных тестов» из стадии tests => обычный build
 # обязан пройти тесты.
 
-FROM python:3.12-slim AS base
+FROM python:3.12-slim-bookworm AS base
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/app/src
 
 # ffmpeg для конвертации изображений (webp) и видео (webm).
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
+RUN for i in 1 2 3; do \
+        apt-get update -o Acquire::http::Timeout=30 -o Acquire::Retries=3 --error-on=any && \
+        apt-get install -y --no-install-recommends -o Acquire::http::Timeout=30 -o Acquire::Retries=3 ffmpeg && break; \
+        if [ "$i" = "3" ]; then exit 1; fi; \
+        sleep 5; \
+    done && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
