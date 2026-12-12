@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import HTTPException
 
 from api.v1.admin.app_tokens import _can_manage_any
-from models.app_tokens import AppTokenModel, generate_app_token, hash_app_token
+from dependencies.auth import get_current_acc
+from models.app_tokens import (
+    AppTokenModel,
+    AppTokensMngr,
+    generate_app_token,
+    hash_app_token,
+)
 from models.roles import Role
 from models.user import UserModel
 from security.rbac import has_perm
@@ -131,3 +138,85 @@ def test_can_manage_any_tokens():
     app_tok = AppTokenModel(token_prefix="sbapp_live_tok_", permissions=["apptokens.manage_any"])
     mock_req.state.app_token = app_tok
     assert _can_manage_any(mgr_user, mock_req) is True
+
+
+@pytest.mark.asyncio
+async def test_revoke_and_delete_tokens_for_account():
+    session = AsyncMock()
+    session.flush = AsyncMock()
+    session.execute = AsyncMock(return_value=SimpleNamespace(rowcount=2))
+    mngr = AppTokensMngr(session)
+
+    revoked = await mngr.revoke_all_for_account(7, 1)
+    deleted = await mngr.delete_for_account(7)
+
+    assert revoked == 2
+    assert deleted == 2
+    assert session.execute.await_count == 2
+
+
+def _app_token_request() -> SimpleNamespace:
+    return SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(valkey=None)),
+        cookies={},
+        headers={},
+        state=SimpleNamespace(),
+        client=SimpleNamespace(host="1.2.3.4"),
+        query_params={},
+    )
+
+
+@pytest.mark.asyncio
+async def test_app_token_rejects_deleted_creator(monkeypatch):
+    token = SimpleNamespace(
+        id=1,
+        name="bot",
+        is_revoked=False,
+        expires_at=None,
+        permissions=[],
+        perms_tree={},
+        creator=None,
+        check_ip_allowed=lambda ip: True,
+    )
+    monkeypatch.setattr(
+        "dependencies.auth.AppTokensMngr.by_hash",
+        AsyncMock(return_value=token),
+    )
+    mngr = SimpleNamespace(s=AsyncMock())
+
+    with pytest.raises(HTTPException) as exc:
+        await get_current_acc(
+            _app_token_request(),
+            cred=SimpleNamespace(credentials="sbapp_live_test_secret"),
+            mngr=mngr,
+        )
+
+    assert exc.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_app_token_rejects_banned_creator(monkeypatch):
+    token = SimpleNamespace(
+        id=1,
+        name="bot",
+        is_revoked=False,
+        expires_at=None,
+        permissions=[],
+        perms_tree={},
+        creator=SimpleNamespace(is_active=False, role=SimpleNamespace(key="banned")),
+        check_ip_allowed=lambda ip: True,
+    )
+    monkeypatch.setattr(
+        "dependencies.auth.AppTokensMngr.by_hash",
+        AsyncMock(return_value=token),
+    )
+    mngr = SimpleNamespace(s=AsyncMock())
+
+    with pytest.raises(HTTPException) as exc:
+        await get_current_acc(
+            _app_token_request(),
+            cred=SimpleNamespace(credentials="sbapp_live_test_secret"),
+            mngr=mngr,
+        )
+
+    assert exc.value.status_code == 401

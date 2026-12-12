@@ -9,7 +9,19 @@ import secrets
 import string
 from typing import Sequence
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text, func, select
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    JSON,
+    String,
+    Text,
+    delete,
+    func,
+    select,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -171,6 +183,35 @@ class AppTokensMngr:
         await self.s.delete(token)
         await self.s.flush()
         return True
+
+    async def revoke_all_for_account(
+        self, account_id: int, revoked_by_account_id: int | None
+    ) -> int:
+        """Отозвать все активные app-токены, созданные аккаунтом."""
+        res = await self.s.execute(
+            update(AppTokenModel)
+            .where(
+                AppTokenModel.created_by_account_id == account_id,
+                AppTokenModel.is_revoked.is_(False),
+            )
+            .values(
+                is_revoked=True,
+                revoked_at=utc_now(),
+                revoked_by_account_id=revoked_by_account_id,
+            )
+        )
+        await self.s.flush()
+        return int(res.rowcount or 0)
+
+    async def delete_for_account(self, account_id: int) -> int:
+        """Удалить app-токены перед hard-delete аккаунта."""
+        res = await self.s.execute(
+            delete(AppTokenModel).where(
+                AppTokenModel.created_by_account_id == account_id
+            )
+        )
+        await self.s.flush()
+        return int(res.rowcount or 0)
 
     async def touch(self, token_id: int, ip: str | None) -> None:
         token = await self.by_id(token_id)

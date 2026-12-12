@@ -26,6 +26,7 @@ from security.owner_guard import (
 from security.rbac import has_perm, reg_perm
 from dependencies.valkey import get_valkey_client
 from models.account_email_history import AccountEmailHistoryMngr
+from models.app_tokens import AppTokensMngr
 from models.promo_codes import PromoCodesModel
 from models.promo_use import PromoUseModel
 from models.roles import Role
@@ -465,8 +466,10 @@ async def edit_user(
             "User with this login or email already exists",
         )
     if role_changed or (is_active_changed and not acc.is_active):
-        # Роль сменена или аккаунт заблокирован — обрываем выданные сессии
+        # Роль сменена или аккаунт заблокирован — обрываем сессии и app-токены.
         await tokens.revoke_all_sessions(acc.id)
+        await AppTokensMngr(session).revoke_all_for_account(acc.id, caller.id)
+        await session.commit()
     return User.from_model(acc)
 
 
@@ -498,6 +501,7 @@ async def delete_user(
         ip=request.client.host if request.client else None,
         meta={"login": login},
     )
+    await AppTokensMngr(session).delete_for_account(acc.id)
     await session.delete(acc)
     await session.commit()
 

@@ -117,16 +117,21 @@ async def get_current_acc(
             if request_state is not None:
                 request_state.app_token = app_token
 
-            if app_token.creator:
-                _attach_request_user(request, app_token.creator)
-                return app_token.creator
-            acc_stub = UserModel(
-                id=app_token.created_by_account_id or 0,
-                login=f"app:{app_token.name}",
-                role_id=None,
-            )
-            _attach_request_user(request, acc_stub, role_name="app_token")
-            return acc_stub
+            creator = app_token.creator
+            if creator is None:
+                raise HTTPException(
+                    status.HTTP_401_UNAUTHORIZED,
+                    "app token creator no longer exists",
+                )
+            if not creator.is_active or (
+                creator.role is not None and creator.role.key == "guest"
+            ):
+                raise HTTPException(
+                    status.HTTP_401_UNAUTHORIZED,
+                    "app token creator is not allowed to use tokens",
+                )
+            _attach_request_user(request, creator)
+            return creator
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid or revoked app token")
     cfg = _cfg(request)
     try:
