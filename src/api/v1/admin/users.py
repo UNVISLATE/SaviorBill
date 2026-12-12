@@ -55,7 +55,7 @@ from schemas.user import (
 from services.account import account_response, lock_account, release_old_avatar
 from services.audit import audit
 from services.auth import TokenSvc
-from security.sec.pwd import hash_pass
+from security.sec.pwd import hash_pass_async
 from utils.datetime_utils import utc_now
 from utils.pagination import (
     PageParams,
@@ -239,7 +239,12 @@ async def create_user(
         assert_role_assignable(role)
         role_key = role.key or "user"
 
-    acc = await mngr.create(body.login, hash_pass(body.password), body.email, role_key=role_key)
+    acc = await mngr.create(
+        body.login,
+        await hash_pass_async(body.password),
+        body.email,
+        role_key=role_key,
+    )
     if role is not None and role.key is None:
         # Custom-роль без стабильного key: нельзя искать её по key=NULL.
         acc.role_id = role.id

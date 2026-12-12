@@ -26,7 +26,7 @@ from schemas.user import UserReferralItem
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
-from security.sec.pwd import hash_pass, verify_pass, verify_pass_async
+from security.sec.pwd import hash_pass_async, verify_pass_async
 from services.account import account_response, release_old_avatar
 from services.auth import TokenSvc
 from services.twofa import TotpSvc
@@ -218,13 +218,13 @@ async def change_password(
     if await resolve_reset_method(settings) == METHOD_DISABLED:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "password change is disabled")
     if acc.has_pass:
-        if not body.current_password or not verify_pass(
+        if not body.current_password or not await verify_pass_async(
             acc.pass_hash, body.current_password
         ):
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED, "invalid current password"
             )
-    acc.pass_hash = hash_pass(body.new_password)
+    acc.pass_hash = await hash_pass_async(body.new_password)
     acc.last_security_change_at = utc_now()
     await mngr.s.commit()
     # Смена пароля обрывает чужие сессии, но сохраняет текущую активной

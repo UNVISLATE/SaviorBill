@@ -16,7 +16,7 @@ from lifecycle.notifications import EmailEvent, EmailSender
 from models.user import UserModel, UserMngr
 from core.config import AppConfig
 from security.sec.crypt import generate_base_token, generate_numeric_code
-from security.sec.pwd import hash_pass
+from security.sec.pwd import hash_pass_async
 
 # Ключи Valkey: секрет привязан к email + счётчик неверных попыток. Для
 # token-режима дополнительно хранится обратный индекс token -> email (чтобы
@@ -193,7 +193,7 @@ class ResetSvc:
         await self.vk.delete(_RESET_TOKEN_IDX + code)
         from utils.datetime_utils import utc_now
 
-        acc.pass_hash = hash_pass(new_pass)
+        acc.pass_hash = await hash_pass_async(new_pass)
         acc.last_security_change_at = utc_now()
         await self.s.flush()
         return acc

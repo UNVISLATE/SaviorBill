@@ -16,7 +16,7 @@ from lifecycle.notifications import EmailEvent, EmailSender
 from models.user import UserModel, UserMngr
 from schemas.types import normalize_email
 from security.sec.crypt import generate_base_token, generate_numeric_code
-from security.sec.pwd import hash_pass
+from security.sec.pwd import hash_pass_async
 
 _ORDER_TOKEN_PREFIX = "guest:order_token:"
 _CLAIM_PREFIX = "guest:claim:"
@@ -204,6 +204,6 @@ class GuestCheckoutSvc:
             acc.role_id = user_role.id
             acc.role = user_role
 
-        acc.pass_hash = hash_pass(password)
+        acc.pass_hash = await hash_pass_async(password)
         await self.s.flush()
         return acc
