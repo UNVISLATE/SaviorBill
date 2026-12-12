@@ -16,6 +16,11 @@ SLUG_PATTERN = re.compile(r"^[a-z0-9_-]{2,64}$")
 _DOLLAR_TAG_RE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)?\$")
 
 
+def _like_escape(value: str) -> str:
+    """Экранировать ``%``/``_`` для LIKE-префикса настроек плагина."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def split_sql_statements(sql: str) -> list[str]:
     """Разбить SQL-скрипт по top-level `;` (учитывая строки, комментарии и `$tag$...$tag$`).
 
@@ -183,8 +188,8 @@ class PluginMigrator:
 
                 if filename in applied_map:
                     if applied_map[filename] != checksum:
-                        logger.warning(
-                            f"Migration {filename} for plugin '{slug}' was modified after being applied!"
+                        raise RuntimeError(
+                            f"Migration {filename} for plugin '{slug}' was modified after being applied"
                         )
                     continue
 
@@ -253,11 +258,12 @@ class PluginMigrator:
             await session.execute(
                 text(
                     "DELETE FROM public.system_settings "
-                    "WHERE key LIKE :raw_prefix OR key LIKE :sanitized_prefix;"
+                    "WHERE key LIKE :raw_prefix ESCAPE '\\' "
+                    "OR key LIKE :sanitized_prefix ESCAPE '\\';"
                 ),
                 {
-                    "raw_prefix": f"plugin.{raw_slug}.%",
-                    "sanitized_prefix": f"plugin.{sanitized_slug}.%",
+                    "raw_prefix": f"plugin.{_like_escape(raw_slug)}.%",
+                    "sanitized_prefix": f"plugin.{_like_escape(sanitized_slug)}.%",
                 },
             )
             await session.commit()

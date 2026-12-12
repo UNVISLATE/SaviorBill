@@ -29,7 +29,7 @@ class _LockedValkey:
 
 
 @pytest.mark.asyncio
-async def test_load_plugin_waits_for_migration_lock_without_name_error(
+async def test_load_plugin_fails_closed_when_migration_lock_is_busy(
     tmp_path, monkeypatch
 ):
     plugin_dir = tmp_path / "demo"
@@ -48,10 +48,48 @@ async def test_load_plugin_waits_for_migration_lock_without_name_error(
         plugins_dir=tmp_path,
         db_sessionmaker=None,
         vk=_LockedValkey(),
-        config=SimpleNamespace(STORAGE_BACKEND="fs", S3_BUCKET=None),
+        config=SimpleNamespace(
+            STORAGE_BACKEND="fs",
+            S3_BUCKET=None,
+            PLUGIN_MIGRATION_LOCK_TTL_SEC=60,
+            PLUGIN_MIGRATION_WAIT_SEC=1,
+        ),
     )
 
-    await mngr.load_plugin("demo")
+    with pytest.raises(RuntimeError, match="timed out"):
+        await mngr.load_plugin("demo")
 
-    assert mngr.plugin_errors == {}
-    assert mngr.manifests["demo"].slug == "demo"
+    assert mngr.active_plugins == {}
+    assert "demo" not in mngr.manifests
+
+
+@pytest.mark.asyncio
+async def test_load_plugin_fails_closed_when_valkey_is_down(tmp_path):
+    plugin_dir = tmp_path / "demo"
+    plugin_dir.mkdir()
+    (plugin_dir / "manifest.json").write_text(
+        json.dumps({"slug": "demo", "name": "Demo", "version": "1.0.0"}),
+        encoding="utf-8",
+    )
+
+    class _BrokenValkey:
+        async def set(self, *args, **kwargs):
+            raise RuntimeError("valkey down")
+
+    mngr = manager.PluginMngr(
+        app=FastAPI(),
+        plugins_dir=tmp_path,
+        db_sessionmaker=None,
+        vk=_BrokenValkey(),
+        config=SimpleNamespace(
+            STORAGE_BACKEND="fs",
+            S3_BUCKET=None,
+            PLUGIN_MIGRATION_LOCK_TTL_SEC=60,
+            PLUGIN_MIGRATION_WAIT_SEC=1,
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="lock is unavailable"):
+        await mngr.load_plugin("demo")
+
+    assert "demo" not in mngr.manifests

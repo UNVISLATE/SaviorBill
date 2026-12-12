@@ -150,33 +150,56 @@ class PluginMngr:
         if manifest.slug != slug:
             raise ValueError(f"Manifest slug '{manifest.slug}' does not match directory name '{slug}'")
 
-        self.manifests[slug] = manifest
-
-        # 1. Применяем SQL-миграции схемы plugin_{slug} под распределённым локом Valkey
+        # 1. Применяем SQL-миграции схемы plugin_{slug} под распределённым локом Valkey.
+        # Fail closed: плагин нельзя активировать, пока миграции не применены.
         migrations_dir = plugin_dir / "migrations"
         lock_key = f"lock:plugin:migrate:{slug}"
-        got_lock = True
+        lock_ttl = max(
+            60, int(getattr(self.config, "PLUGIN_MIGRATION_LOCK_TTL_SEC", 900))
+        )
         try:
-            got_lock = bool(await self.valkey.set(lock_key, "1", nx=True, ex=60))
-        except Exception:  # noqa: BLE001 — fallback без лока при деградации Valkey
-            got_lock = True
-        if got_lock:
-            try:
-                await self.migrator.apply_migrations(slug, migrations_dir)
-            finally:
-                try:
-                    await self.valkey.delete(lock_key)
-                except Exception:  # noqa: BLE001
-                    pass
-        else:
-            # Другой воркер сейчас применяет миграции этого плагина — дождёмся завершения.
-            for _ in range(150):
+            got_lock = bool(
+                await self.valkey.set(lock_key, "1", nx=True, ex=lock_ttl)
+            )
+        except Exception as exc:  # noqa: BLE001 — без лока миграции не запускаем
+            raise RuntimeError(
+                "plugin migration lock is unavailable; refusing to load plugin"
+            ) from exc
+
+        if not got_lock:
+            wait_sec = max(
+                30, int(getattr(self.config, "PLUGIN_MIGRATION_WAIT_SEC", 120))
+            )
+            deadline = asyncio.get_running_loop().time() + wait_sec
+            while asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.5)
                 try:
                     if not await self.valkey.exists(lock_key):
-                        break
-                except Exception:  # noqa: BLE001
-                    break
-                await asyncio.sleep(0.2)
+                        got_lock = bool(
+                            await self.valkey.set(
+                                lock_key, "1", nx=True, ex=lock_ttl
+                            )
+                        )
+                        if got_lock:
+                            break
+                except Exception as exc:  # noqa: BLE001
+                    raise RuntimeError(
+                        "plugin migration lock check failed; refusing to load plugin"
+                    ) from exc
+            if not got_lock:
+                raise RuntimeError(
+                    "timed out waiting for plugin migration lock"
+                )
+
+        try:
+            await self.migrator.apply_migrations(slug, migrations_dir)
+        finally:
+            try:
+                await self.valkey.delete(lock_key)
+            except Exception:  # noqa: BLE001
+                pass
+
+        self.manifests[slug] = manifest
 
         # Синхронизация UI-статики в S3 (если STORAGE_BACKEND=s3)
         admin_dir = plugin_dir / "admin"

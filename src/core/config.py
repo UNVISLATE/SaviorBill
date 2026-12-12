@@ -166,6 +166,9 @@ class AppConfig(BaseSettings):
     EMAIL_TEMPLATES_DIR: str | None = Field(default=None)
     # Папка плагинов ядра. Если не задана явно - DATA_DIR/plugins.
     PLUGINS_DIR: str | None = Field(default=None)
+    # Fail-closed миграции плагинов: TTL lock'а и максимум ожидания чужого lock'а.
+    PLUGIN_MIGRATION_LOCK_TTL_SEC: int = Field(default=900, ge=60, le=86400)
+    PLUGIN_MIGRATION_WAIT_SEC: int = Field(default=120, ge=30, le=3600)
 
     # LuaWorker (шина Redis Streams)
     LUA_TASK_STREAM: str = Field(default="lua:tasks")
