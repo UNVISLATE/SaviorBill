@@ -149,14 +149,16 @@ class VerifySvc:
             _CODE_DIGITS
         )
 
-    async def request_email(self, acc: UserModel) -> None:
+    async def request_email(self, acc: UserModel, *, force: bool = False) -> None:
         """Сгенерировать код и отправить письмо с кодом подтверждения email.
 
         :arg acc: аккаунт, запросивший подтверждение email.
+        :arg force: отправить код даже если роль уже не guest (смена email
+            администратором/owner не должна блокироваться производным is_verified).
         """
         if not acc.email:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "email not set")
-        if acc.is_verified:
+        if not force and acc.email_verified_at is not None:
             raise HTTPException(status.HTTP_409_CONFLICT, "email already verified")
         if not self.sender.configured:
             # По требованию: отсутствие настроенного SMTP — 404 с пояснением.
@@ -189,7 +191,7 @@ class VerifySvc:
         :arg code: код из письма (длина настраивается через ``mail.code_digits``).
         :return: обновлённый аккаунт (``is_verified=True``).
         """
-        if acc.is_verified:
+        if acc.email_verified_at is not None:
             raise HTTPException(status.HTTP_409_CONFLICT, "email already verified")
 
         key = _VERIFY + str(acc.id)
@@ -212,7 +214,8 @@ class VerifySvc:
         from enums import BaseRole
         from utils.datetime_utils import utc_now
 
-        await UserMngr(self.s).set_role_key(acc, BaseRole.USER)
+        if acc.role is None or acc.role.key == BaseRole.GUEST:
+            await UserMngr(self.s).set_role_key(acc, BaseRole.USER)
         now = utc_now()
         acc.email_verified_at = now
         await AccountEmailHistoryMngr(self.s).mark_verified(acc.id, acc.email, now)

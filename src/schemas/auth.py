@@ -250,6 +250,16 @@ class MePatch(BaseModel):
         max_length=255,
         description="New email; may reset verification",
     )
+    current_password: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Current password (required for email change if set)",
+    )
+    totp_code: str | None = Field(
+        default=None,
+        max_length=16,
+        description="Current TOTP code (required for email change if 2FA enabled)",
+    )
 
 
 class PasswordChange(BaseModel):

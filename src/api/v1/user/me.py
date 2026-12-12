@@ -8,13 +8,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from dependencies.auth import UserMngr, get_acc_mngr, get_current_acc, get_token_svc
 from dependencies.db import get_db_session
+from dependencies.mail import VerifySvc, get_verify_svc
 from dependencies.media import get_media_mngr
 from dependencies.password import METHOD_DISABLED, resolve_reset_method
 from dependencies.rbac import require_perm
+from dependencies.sec import make_secbox
 from dependencies.settings import SystemSettingsMngr, get_settings_mngr
 from dependencies.valkey import get_valkey_client
 from enums import BaseRole
 from models.account_email_history import AccountEmailHistoryMngr
+from models.banned_email_domains import BannedEmailDomainsMngr
 from models.system_media import SystemMediaMngr
 from models.user import UserModel
 from models.user_oauth import UserOauthMngr
@@ -23,9 +26,10 @@ from schemas.user import UserReferralItem
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
-from security.sec.pwd import hash_pass, verify_pass
+from security.sec.pwd import hash_pass, verify_pass, verify_pass_async
 from services.account import account_response, release_old_avatar
 from services.auth import TokenSvc
+from services.twofa import TotpSvc
 from utils.datetime_utils import utc_now
 
 router = APIRouter()
@@ -91,6 +95,30 @@ async def my_referrals(
     ]
 
 
+async def _assert_email_change_allowed(
+    request: Request, body: MePatch, acc: UserModel
+) -> None:
+    if acc.has_pass:
+        if not body.current_password or not await verify_pass_async(
+            acc.pass_hash, body.current_password
+        ):
+            raise HTTPException(
+                status.HTTP_401_UNAUTHORIZED, "invalid current password"
+            )
+    if acc.totp_enabled:
+        if not body.totp_code or not TotpSvc(
+            make_secbox(request.app.state.settings)
+        ).verify_any(acc, body.totp_code):
+            raise HTTPException(
+                status.HTTP_401_UNAUTHORIZED, "invalid 2FA code"
+            )
+    if not acc.has_pass and not acc.totp_enabled:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "set a password or enable 2FA before changing email",
+        )
+
+
 @router.patch(
     "/me",
     response_model=Account,
@@ -102,9 +130,11 @@ async def my_referrals(
     dependencies=[Depends(require_perm("user.profile.edit"))],
 )
 async def patch_me(
+    request: Request,
     body: MePatch,
     acc: UserModel = Depends(get_current_acc),
     mngr: UserMngr = Depends(get_acc_mngr),
+    verify: VerifySvc = Depends(get_verify_svc),
 ) -> Account:
     data = body.model_dump(exclude_unset=True)
     oauth_mngr = UserOauthMngr(mngr.s)
@@ -117,10 +147,21 @@ async def patch_me(
 
     if "email" in data and data["email"] != acc.email:
         new_email = data["email"]
+        await _assert_email_change_allowed(request, body, acc)
         if new_email:
+            if await BannedEmailDomainsMngr(mngr.s).is_banned(new_email):
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST,
+                    "email domain is not allowed",
+                )
             clash = await mngr.by_email(new_email)
             if clash is not None and clash.id != acc.id:
                 raise HTTPException(status.HTTP_409_CONFLICT, "email already taken")
+            if not verify.sender.configured:
+                raise HTTPException(
+                    status.HTTP_503_SERVICE_UNAVAILABLE,
+                    "email sending is not configured; cannot verify a new email",
+                )
         conns = await oauth_mngr.list_for_account(acc.id)
         confirmed = _email_confirmed_by_oauth(new_email, [c.email for c in conns])
         acc.email = new_email
@@ -144,6 +185,8 @@ async def patch_me(
             # Новый email никем не подтверждён — обычный аккаунт снова неверифицирован.
             # Роли владельца и администраторов никогда не сбрасываются до guest.
             await mngr.set_role_key(acc, BaseRole.GUEST)
+        if new_email and not confirmed:
+            await verify.request_email(acc, force=True)
 
     try:
         await mngr.s.commit()
