@@ -361,7 +361,8 @@ class Worker:
     async def _on_failure(self, data: dict) -> None:
         """Учесть попытку; до исчерпания — вернуть задачу в стрим, иначе — в DLQ."""
         token = data.get("token", "unknown")
-        key = f"attempts:media:convert:{token}"
+        op = data.get("op", "convert")
+        key = f"attempts:media:{op}:{token}"
         n = await self.vk.incr(key)
         await self.vk.expire(key, self.cfg.status_ttl)
         if int(n) >= self.cfg.task_max_attempts:
@@ -395,7 +396,10 @@ class Worker:
             maxlen=self.cfg.task_stream_maxlen,
             approximate=True,
         )
-        await self._set_status(token, state="failed", error=reason)
+        if op == "convert":
+            await self._set_status(token, state="failed", error=reason)
+        else:
+            await self._set_op_status(token, op, state="failed", error=reason)
         await self.task_log.record(
             kind="media",
             op=op,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import mimetypes
 import os
+import time
 
 import valkey.asyncio as valkey
 from fastapi import APIRouter, HTTPException, Request, Security, status
@@ -30,6 +31,26 @@ _PERM_LARGE = "media.upload.video"
 # Отдельное право на доступ к preview/thumb ЧУЖОГО медиа — не совпадает с
 # _PERM_LARGE (тот только про лимит размера, см. §2.2 ).
 _PERM_MANAGE_ANY = "admin.media.manage_any"
+
+
+async def _enforce_op_rate(
+    vk: valkey.Valkey, account_id: int, op: str, *, limit: int = 20, window: int = 60
+) -> None:
+    bucket = int(time.time() // window)
+    key = f"media:oprl:{op}:{account_id}:{bucket}"
+    n = await vk.incr(key)
+    if n == 1:
+        await vk.expire(key, window + 1)
+    if int(n) > limit:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            f"too many {op} requests, try again later",
+        )
+
+
+async def _preview_count(vk: valkey.Valkey, token: str) -> int:
+    variants = await vk.hgetall(file_key(token))
+    return sum(1 for name in (variants or {}) if str(name).startswith("preview."))
 
 
 def _variant_from_db(token: str, variant_name: str, variants: dict) -> tuple[str | None, str | None]:
@@ -277,7 +298,13 @@ async def add_preview(
     storage: Storage = request.app.state.storage
     task_log: TaskLog = request.app.state.task_log
 
-    _acc_id, is_large, max_bytes = await _authorize_media_owner(request, token)
+    acc_id, is_large, max_bytes = await _authorize_media_owner(request, token)
+    await _enforce_op_rate(vk, acc_id, "preview")
+    if await _preview_count(vk, token) >= cfg.max_previews:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"media already has the maximum number of previews ({cfg.max_previews})",
+        )
 
     header, body = await sniff_and_rewind(request.stream(), SIGNATURE_READ_BYTES)
     has_body = len(header) > 0
@@ -344,7 +371,8 @@ async def replace_thumb(
     storage: Storage = request.app.state.storage
     task_log: TaskLog = request.app.state.task_log
 
-    _acc_id, is_large, max_bytes = await _authorize_media_owner(request, token)
+    acc_id, is_large, max_bytes = await _authorize_media_owner(request, token)
+    await _enforce_op_rate(vk, acc_id, "thumb")
 
     ip = client_ip(request)
     header, body = await sniff_and_rewind(request.stream(), SIGNATURE_READ_BYTES)

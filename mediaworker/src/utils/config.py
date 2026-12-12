@@ -136,6 +136,7 @@ class Config(BaseSettings):
     MEDIA_TASK_CONCURRENCY_IMAGE: int = Field(default=3)
     MEDIA_TASK_CONCURRENCY_VIDEO: int = Field(default=1)
     MEDIA_TASK_MAX_ATTEMPTS: int = Field(default=5)
+    MEDIA_MAX_PREVIEWS: int = Field(default=20)
     MEDIA_TASK_DLQ: str = Field(default="media:tasks:dead")
     # Reclaim зависших PEL-записей media:tasks: раньше
     # при крахе процесса посреди задачи сообщение навсегда оставалось
@@ -381,6 +382,10 @@ class Config(BaseSettings):
     @property
     def task_max_attempts(self) -> int:
         return self.MEDIA_TASK_MAX_ATTEMPTS
+
+    @property
+    def max_previews(self) -> int:
+        return self.MEDIA_MAX_PREVIEWS
 
     @property
     def task_dlq_stream(self) -> str:

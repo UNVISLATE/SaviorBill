@@ -111,10 +111,21 @@ async def test_preview_add_random_uses_real_main_key_and_s3_download(tmp_path, m
 async def test_add_preview_detects_chunked_body_without_content_length(monkeypatch):
     app = FastAPI()
     app.include_router(media_router)
-    vk = SimpleNamespace(xadd=AsyncMock())
+    vk = SimpleNamespace(
+        xadd=AsyncMock(),
+        incr=AsyncMock(return_value=1),
+        expire=AsyncMock(),
+        hgetall=AsyncMock(return_value={}),
+    )
     storage = SimpleNamespace(save_stream=AsyncMock(return_value=32))
     task_log = SimpleNamespace(record=AsyncMock())
-    app.state.cfg = SimpleNamespace(task_stream="media:tasks", task_stream_maxlen=100, BUS_SIGNING_KEY="", ban_seconds=60)
+    app.state.cfg = SimpleNamespace(
+        task_stream="media:tasks",
+        task_stream_maxlen=100,
+        BUS_SIGNING_KEY="",
+        ban_seconds=60,
+        max_previews=20,
+    )
     app.state.vk = vk
     app.state.storage = storage
     app.state.task_log = task_log
