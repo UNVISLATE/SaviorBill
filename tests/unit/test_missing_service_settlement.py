@@ -1,0 +1,110 @@
+"""Settlement без услуги: balance по умолчанию, review/refund по настройке."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from dependencies.payment import PayMngr
+from enums import PayStatus, PayTarget
+
+pytestmark = pytest.mark.unit
+
+
+def _mngr(policy: str, fallback: str = "balance") -> tuple[PayMngr, SimpleNamespace, SimpleNamespace]:
+    acc = SimpleNamespace(id=1, balance=Decimal("0"))
+    session = AsyncMock()
+    session.get = AsyncMock(return_value=None)
+
+    async def _get(key: str, default: str | None = None) -> str:
+        if key == "billing.settlement.missing_service_policy":
+            return policy
+        if key == "billing.settlement.refund_fallback":
+            return fallback
+        return default or ""
+
+    mngr = PayMngr(
+        session,
+        bus=MagicMock(),
+        box=MagicMock(),
+        fx=SimpleNamespace(settings=SimpleNamespace(get=_get)),
+    )
+    mngr._credited_amount = AsyncMock(return_value=Decimal("100.00"))
+    return mngr, acc, session
+
+
+def _payment(target: str = PayTarget.SERVICE, user_svc_id: int | None = 999) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=1,
+        account_id=1,
+        target=target,
+        user_svc_id=user_svc_id,
+        amount=Decimal("100.00"),
+        base_amount=Decimal("100.00"),
+        currency="RUB",
+        status=PayStatus.PENDING,
+        paid_at=None,
+        external_id=None,
+        private_data={},
+    )
+
+
+@pytest.mark.asyncio
+async def test_missing_service_defaults_to_balance(monkeypatch):
+    mngr, acc, _ = _mngr("balance")
+    monkeypatch.setattr("dependencies.payment.lock_account", AsyncMock(return_value=acc))
+    monkeypatch.setattr("dependencies.payment.audit", AsyncMock())
+    payment = _payment()
+
+    await mngr._settle(payment, {"paid": True})
+
+    assert payment.status == PayStatus.PAID
+    assert acc.balance == Decimal("100.00")
+    assert payment.private_data["settlement_credit"]["reason"] == "service_not_found"
+
+
+@pytest.mark.asyncio
+async def test_missing_service_can_require_review(monkeypatch):
+    mngr, acc, _ = _mngr("review")
+    monkeypatch.setattr("dependencies.payment.lock_account", AsyncMock(return_value=acc))
+    monkeypatch.setattr("dependencies.payment.audit", AsyncMock())
+    payment = _payment()
+
+    await mngr._settle(payment, {"paid": True})
+
+    assert payment.status == PayStatus.REVIEW
+    assert payment.paid_at is None
+    assert acc.balance == Decimal("0")
+    assert payment.private_data["review_reason"] == "service_missing"
+
+
+@pytest.mark.asyncio
+async def test_missing_service_refund_is_queued_for_review(monkeypatch):
+    mngr, acc, _ = _mngr("refund", fallback="review")
+    monkeypatch.setattr("dependencies.payment.lock_account", AsyncMock(return_value=acc))
+    monkeypatch.setattr("dependencies.payment.audit", AsyncMock())
+    payment = _payment()
+
+    await mngr._settle(payment, {"paid": True})
+
+    assert payment.status == PayStatus.REVIEW
+    assert acc.balance == Decimal("0")
+    assert payment.private_data["review_reason"] == "service_missing_refund_required"
+    assert payment.private_data["refund_fallback"] == "review"
+
+
+@pytest.mark.asyncio
+async def test_missing_user_svc_id_for_service_does_not_credit_balance(monkeypatch):
+    mngr, acc, _ = _mngr("balance")
+    monkeypatch.setattr("dependencies.payment.lock_account", AsyncMock(return_value=acc))
+    monkeypatch.setattr("dependencies.payment.audit", AsyncMock())
+    payment = _payment(user_svc_id=None)
+
+    await mngr._settle(payment, {"paid": True})
+
+    assert payment.status == PayStatus.PAID
+    assert acc.balance == Decimal("100.00")
+    assert payment.private_data["settlement_credit"]["reason"] == "user_svc_id_missing"

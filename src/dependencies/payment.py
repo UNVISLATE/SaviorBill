@@ -676,6 +676,104 @@ class PayMngr:
             return await self.s.scalar(stmt)
         return None
 
+    async def _settlement_policy(self, key: str, default: str) -> str:
+        """Прочитать политику settlement из настроек с безопасным default."""
+        settings = getattr(getattr(self, "fx", None), "settings", None)
+        if settings is None:
+            return default
+        value = await settings.get(key, default)
+        normalized = str(value or default).strip().lower()
+        return normalized if normalized in {"balance", "review", "refund"} else default
+
+    async def _handle_missing_service(
+        self,
+        payment: UserPaymentsModel,
+        acc: UserModel | None,
+        credited: Decimal,
+        *,
+        reason: str,
+    ) -> None:
+        """Разрешить подтверждённый платёж без доступной услуги.
+
+        ``refund`` пока переводит платёж в ``REVIEW`` с явным маркером:
+        фактический provider-refund выполняет операционная очередь, чтобы не
+        держать транзакцию и блокировку платежа на время сетевого вызова.
+        """
+        policy = await self._settlement_policy(
+            "billing.settlement.missing_service_policy", "balance"
+        )
+        if policy == "refund":
+            fallback = await self._settlement_policy(
+                "billing.settlement.refund_fallback", "balance"
+            )
+            payment.status = PayStatus.REVIEW
+            payment.paid_at = None
+            payment.private_data = {
+                **(payment.private_data or {}),
+                "review_reason": "service_missing_refund_required",
+                "missing_service_reason": reason,
+                "refund_fallback": fallback,
+            }
+            await audit(
+                self.s,
+                action="payment.missing_service_refund_required",
+                target_type="payment",
+                target_id=payment.id,
+                result="warn",
+                meta={
+                    "reason": reason,
+                    "user_svc_id": payment.user_svc_id,
+                    "amount": str(credited),
+                    "fallback": fallback,
+                },
+            )
+            return
+
+        if policy == "review":
+            payment.status = PayStatus.REVIEW
+            payment.paid_at = None
+            payment.private_data = {
+                **(payment.private_data or {}),
+                "review_reason": "service_missing",
+                "missing_service_reason": reason,
+            }
+            await audit(
+                self.s,
+                action="payment.missing_service_review",
+                target_type="payment",
+                target_id=payment.id,
+                result="warn",
+                meta={
+                    "reason": reason,
+                    "user_svc_id": payment.user_svc_id,
+                    "amount": str(credited),
+                },
+            )
+            return
+
+        if acc is not None:
+            acc.balance += credited
+        payment.private_data = {
+            **(payment.private_data or {}),
+            "settlement_credit": {
+                "amount": str(credited),
+                "reason": reason,
+                "at": utc_now().isoformat(),
+            },
+        }
+        await audit(
+            self.s,
+            action="payment.missing_service_credited",
+            target_type="payment",
+            target_id=payment.id,
+            result="warn",
+            meta={
+                "reason": reason,
+                "user_svc_id": payment.user_svc_id,
+                "amount": str(credited),
+            },
+        )
+
     async def _settle(self, payment: UserPaymentsModel, priv: dict) -> None:
         """Провести успешный платёж: баланс или выдача оплаченной услуги."""
         if priv.get("external_id"):
@@ -760,88 +858,121 @@ class PayMngr:
 
         if payment.target == PayTarget.SERVICE and payment.user_svc_id:
             usvc = await self.s.get(UserServicesModel, payment.user_svc_id)
-            if usvc is not None:
-                service = await self.s.get(ServiceModel, usvc.service_id)
-                usvc.payment_id = payment.id
-                promo_id = (usvc.private_data or {}).get("promocode_id")
-                if promo_id:
-                    ok, reason = await self._redeem_promo(promo_id, payment, usvc)
-                    if not ok:
-                        payment.status = PayStatus.REVIEW
-                        payment.paid_at = None
-                        payment.private_data = {
-                            **(payment.private_data or {}),
-                            "review_reason": reason,
-                        }
-                        return
-                await UserServicesMngr(self.s, self.bus, self.box, dispatcher=self.dispatcher).deliver(
-                    usvc, service, acc
+            if usvc is None:
+                await self._handle_missing_service(
+                    payment, acc, credited, reason="service_not_found"
                 )
-                expires_at = getattr(usvc, "expires_at", None)
-                if usvc.status == UsvcStatus.ACTIVE and expires_at is not None:
-                    await schedule_service_expire(self.s, usvc.id, expires_at)
-                elif usvc.status == UsvcStatus.FAILED:
-                    await schedule_delivery_retry(self.s, usvc.id, utc_now())
-                # При PROVISIONING задача svc_provision_poll уже поставлена внутри deliver().
+                return
+            service = await self.s.get(ServiceModel, usvc.service_id)
+            if service is None:
+                await self._handle_missing_service(
+                    payment, acc, credited, reason="catalog_service_not_found"
+                )
+                return
+            usvc.payment_id = payment.id
+            promo_id = (usvc.private_data or {}).get("promocode_id")
+            if promo_id:
+                ok, reason = await self._redeem_promo(promo_id, payment, usvc)
+                if not ok:
+                    payment.status = PayStatus.REVIEW
+                    payment.paid_at = None
+                    payment.private_data = {
+                        **(payment.private_data or {}),
+                        "review_reason": reason,
+                    }
+                    return
+            await UserServicesMngr(self.s, self.bus, self.box, dispatcher=self.dispatcher).deliver(
+                usvc, service, acc
+            )
+            expires_at = getattr(usvc, "expires_at", None)
+            if usvc.status == UsvcStatus.ACTIVE and expires_at is not None:
+                await schedule_service_expire(self.s, usvc.id, expires_at)
+            elif usvc.status == UsvcStatus.FAILED:
+                await schedule_delivery_retry(self.s, usvc.id, utc_now())
+            # При PROVISIONING задача svc_provision_poll уже поставлена внутри deliver().
         elif payment.target == PayTarget.RENEW and payment.user_svc_id:
             usvc = await self.s.scalar(
                 select(UserServicesModel)
                 .where(UserServicesModel.id == payment.user_svc_id)
                 .with_for_update()
             )
-            if usvc is not None:
-                service = await self.s.get(ServiceModel, usvc.service_id)
-                renew_meta = (payment.private_data or {}).get("renew") or {}
-                promo_id = renew_meta.get("promocode_id")
-                if promo_id:
-                    ok, reason = await self._redeem_promo(promo_id, payment, usvc)
-                    if not ok:
-                        payment.status = PayStatus.REVIEW
-                        payment.paid_at = None
-                        payment.private_data = {
-                            **(payment.private_data or {}),
-                            "review_reason": reason,
-                        }
-                        return
-                period = int(renew_meta.get("period") or getattr(usvc, "duration", 0) or 0)
-                target_config = renew_meta.get("target_config") if renew_meta.get("config_changed") else None
-                if service is not None and period > 0:
-                    await UserServicesMngr(
-                        self.s, self.bus, self.box, dispatcher=self.dispatcher
-                    ).apply_renew(
-                        usvc,
-                        service,
-                        acc,
-                        duration=period,
-                        target_config=target_config if isinstance(target_config, dict) else None,
-                    )
+            if usvc is None:
+                await self._handle_missing_service(
+                    payment, acc, credited, reason="renew_service_not_found"
+                )
+                return
+            service = await self.s.get(ServiceModel, usvc.service_id)
+            if service is None:
+                await self._handle_missing_service(
+                    payment, acc, credited, reason="renew_catalog_service_not_found"
+                )
+                return
+            renew_meta = (payment.private_data or {}).get("renew") or {}
+            promo_id = renew_meta.get("promocode_id")
+            if promo_id:
+                ok, reason = await self._redeem_promo(promo_id, payment, usvc)
+                if not ok:
+                    payment.status = PayStatus.REVIEW
+                    payment.paid_at = None
+                    payment.private_data = {
+                        **(payment.private_data or {}),
+                        "review_reason": reason,
+                    }
+                    return
+            period = int(renew_meta.get("period") or getattr(usvc, "duration", 0) or 0)
+            target_config = renew_meta.get("target_config") if renew_meta.get("config_changed") else None
+            if period > 0:
+                await UserServicesMngr(
+                    self.s, self.bus, self.box, dispatcher=self.dispatcher
+                ).apply_renew(
+                    usvc,
+                    service,
+                    acc,
+                    duration=period,
+                    target_config=target_config if isinstance(target_config, dict) else None,
+                )
         elif payment.target == PayTarget.UPGRADE and payment.user_svc_id:
             usvc = await self.s.scalar(
                 select(UserServicesModel)
                 .where(UserServicesModel.id == payment.user_svc_id)
                 .with_for_update()
             )
-            if usvc is not None:
-                service = await self.s.get(ServiceModel, usvc.service_id)
-                up_meta = (payment.private_data or {}).get("upgrade") or {}
-                promo_id = up_meta.get("promocode_id")
-                if promo_id:
-                    ok, reason = await self._redeem_promo(promo_id, payment, usvc)
-                    if not ok:
-                        payment.status = PayStatus.REVIEW
-                        payment.paid_at = None
-                        payment.private_data = {
-                            **(payment.private_data or {}),
-                            "review_reason": reason,
-                        }
-                        return
-                new_cfg = up_meta.get("new_config")
-                new_price = Decimal(str(up_meta.get("new_price") or usvc.price))
-                if service is not None and isinstance(new_cfg, dict):
-                    await UserServicesMngr(
-                        self.s, self.bus, self.box, dispatcher=self.dispatcher
-                    ).apply_upgrade(usvc, service, acc, new_config=new_cfg, new_price=new_price)
-        else:  # пополнение баланса
+            if usvc is None:
+                await self._handle_missing_service(
+                    payment, acc, credited, reason="upgrade_service_not_found"
+                )
+                return
+            service = await self.s.get(ServiceModel, usvc.service_id)
+            if service is None:
+                await self._handle_missing_service(
+                    payment, acc, credited, reason="upgrade_catalog_service_not_found"
+                )
+                return
+            up_meta = (payment.private_data or {}).get("upgrade") or {}
+            promo_id = up_meta.get("promocode_id")
+            if promo_id:
+                ok, reason = await self._redeem_promo(promo_id, payment, usvc)
+                if not ok:
+                    payment.status = PayStatus.REVIEW
+                    payment.paid_at = None
+                    payment.private_data = {
+                        **(payment.private_data or {}),
+                        "review_reason": reason,
+                    }
+                    return
+            new_cfg = up_meta.get("new_config")
+            new_price = Decimal(str(up_meta.get("new_price") or usvc.price))
+            if isinstance(new_cfg, dict):
+                await UserServicesMngr(
+                    self.s, self.bus, self.box, dispatcher=self.dispatcher
+                ).apply_upgrade(usvc, service, acc, new_config=new_cfg, new_price=new_price)
+        else:
+            if payment.target in (PayTarget.SERVICE, PayTarget.RENEW, PayTarget.UPGRADE):
+                await self._handle_missing_service(
+                    payment, acc, credited, reason="user_svc_id_missing"
+                )
+                return
+            # пополнение баланса
             if acc is not None:
                 acc.balance += credited
 

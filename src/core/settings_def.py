@@ -465,6 +465,23 @@ SETTINGS: tuple[SettingDef, ...] = (
         group="billing",
         desc="Использовать последние сохранённые курсы из БД при сбое внешнего источника (Fail-Open)",
     ),
+    SettingDef(
+        "billing.settlement.missing_service_policy",
+        None,
+        group="billing",
+        default="balance",
+        desc="Что делать с подтверждённым платежом, если услуга не найдена: "
+        "balance (зачислить на баланс), review (ручной разбор) или refund "
+        "(вернуть через провайдера; при недоступности — fallback)",
+    ),
+    SettingDef(
+        "billing.settlement.refund_fallback",
+        None,
+        group="billing",
+        default="balance",
+        desc="Fallback для missing_service_policy=refund, если refund недоступен: "
+        "balance или review",
+    ),
     # Заказы: повтор выдачи и компенсация при окончательном провале
     SettingDef(
         "orders.delivery.max_attempts",
