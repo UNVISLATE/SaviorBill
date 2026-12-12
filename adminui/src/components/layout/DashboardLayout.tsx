@@ -108,7 +108,9 @@ export function DashboardLayout() {
         anyPerm: ["operations.read"],
         badge: operations.visible,
       }
-      const dashboardIndex = groups.findIndex((g) => g.title === "Дашборд")
+      const dashboardIndex = groups.findIndex((g) =>
+        g.items.some((item) => item.url === "/"),
+      )
       groups.splice(dashboardIndex >= 0 ? dashboardIndex + 1 : 0, 0, {
         title: "Операции",
         icon: ClipboardList,
