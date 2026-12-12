@@ -51,6 +51,9 @@ local RESP_MAXLEN = tonumber(env("LUA_RESP_STREAM_MAXLEN", "10000"))
 -- но до XACK), забираем их себе через XCLAIM и исполняем как обычные задачи.
 local RECLAIM_INTERVAL_SEC = tonumber(env("LUA_RECLAIM_INTERVAL_SEC", "30"))
 local RECLAIM_MIN_IDLE_MS = tonumber(env("LUA_RECLAIM_MIN_IDLE_MS", "60000"))
+-- Пока handler жив, reclaim не должен забирать его запись. TTL с запасом
+-- покрывает несколько последовательных HTTP-вызовов скрипта.
+local TASK_LOCK_TTL_SEC = tonumber(env("LUA_TASK_LOCK_TTL_SEC", "1800"))
 -- Лимит попыток исполнения одной задачи (используем родной delivery-count
 -- Redis Streams из XPENDING, отдельный счётчик не нужен) — при превышении
 -- задача не reclaim-ится повторно, а сразу считается провалившейся.
@@ -303,6 +306,14 @@ local function handle(client, entry_id, map)
     return
   end
 
+  local lock_key = "lua:task:lock:" .. entry_id
+  local locked = client:set(lock_key, CONSUMER, "NX", "EX", TASK_LOCK_TTL_SEC)
+  if not locked then
+    -- Другой consumer уже исполняет эту запись; не дублируем side effects.
+    io.stderr:write("[luaworker] task " .. entry_id .. " already in flight\n")
+    return
+  end
+
   local t0 = socket.gettime()
   local ok_dec, payload_tbl = pcall(cjson.decode, map.payload or "{}")
   local ok, result
@@ -333,6 +344,7 @@ local function handle(client, entry_id, map)
 
   emit_response(client, { cid = cid, ok = flag, data = data, traceparent = traceparent })
   client:xack(TASK, GROUP, entry_id)
+  client:del(lock_key)
 end
 
 -- Раз в RECLAIM_INTERVAL_SEC подхватить зависшие записи PEL: консьюмер мог
@@ -349,7 +361,11 @@ local function reclaim_once(client)
   end
   for _, item in ipairs(pending) do
     local id, delivery_count = item[1], tonumber(item[4])
-    if delivery_count and delivery_count > MAX_ATTEMPTS then
+    local lock_key = "lua:task:lock:" .. id
+    local live = client:get(lock_key)
+    if live then
+      -- Запись всё ещё исполняется живым consumer'ом.
+    elseif delivery_count and delivery_count > MAX_ATTEMPTS then
       -- Лимит попыток исчерпан — забираем cid для отчёта, ack без reclaim.
       local cid = ""
       local ok_r, rows = pcall(function() return client:xrange(TASK, id, id) end)
