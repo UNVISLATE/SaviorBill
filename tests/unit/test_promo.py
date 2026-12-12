@@ -131,7 +131,7 @@ def test_per_user_none_means_unlimited():
 # (но ещё не анонсированные) коды от полностью случайных строк.
 # ─────────────────────────────────────────────────────────────────────────────
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 
 def _mngr_with_scalar(result) -> PromoCodesMngr:
@@ -203,4 +203,27 @@ def test_validate_kind_discount_manager_rejects_mismatch():
         PromoCatalogsMngr._validate_kind_discount(PromoKind.SERVICE, DiscountType.PERCENT)
     with pytest.raises(HTTPException):
         PromoCatalogsMngr._validate_kind_discount(PromoKind.DISCOUNT, None)
+
+
+@pytest.mark.asyncio
+async def test_redeem_promo_per_user_limit_uses_sql_func():
+    """`per_user` должен считаться через SQL func, а не падать с NameError."""
+    from dependencies.payment import PayMngr
+
+    promo = SimpleNamespace(id=7, catalog_id=3, used_count=0, max_uses=None)
+    catalog = SimpleNamespace(id=3, per_user=2)
+    session = SimpleNamespace(
+        scalar=AsyncMock(side_effect=[promo, None, None, 1]),
+        get=AsyncMock(return_value=catalog),
+        add=MagicMock(),
+    )
+    mngr = PayMngr(session, bus=MagicMock(), box=MagicMock())
+    payment = SimpleNamespace(id=1, account_id=42)
+    usvc = SimpleNamespace(id=10)
+
+    ok, reason = await mngr._redeem_promo(7, payment, usvc)
+
+    assert ok is True
+    assert reason is None
+    assert promo.used_count == 1
 
