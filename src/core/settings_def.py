@@ -499,6 +499,14 @@ SETTINGS: tuple[SettingDef, ...] = (
         desc="Пауза между повторами выдачи услуги, секунды",
     ),
     SettingDef(
+        "orders.delivery.failure_policy",
+        None,
+        group="orders",
+        default="balance",
+        desc="Что делать после исчерпания retry выдачи не-key услуги: "
+        "balance, review или refund",
+    ),
+    SettingDef(
         "keys.reservation.mode",
         None,
         group="orders",

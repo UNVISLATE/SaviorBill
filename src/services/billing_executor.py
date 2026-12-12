@@ -184,10 +184,13 @@ class BillingExecutor:
             await schedule_payment_recheck(session, pay_id, nxt)
 
     # --- повтор проваленной выдачи услуги ----------------------------------
-    async def _delivery_limits(self, session: AsyncSession) -> tuple[int, int]:
-        settings = SystemSettingsMngr(
+    def _settings_mngr(self, session: AsyncSession) -> SystemSettingsMngr:
+        return SystemSettingsMngr(
             session, self.vk, make_secbox(self.cfg), self.cfg.SETTINGS_CACHE_TTL
         )
+
+    async def _delivery_limits(self, session: AsyncSession) -> tuple[int, int]:
+        settings = self._settings_mngr(session)
         max_attempts = await settings.get_int(
             "orders.delivery.max_attempts", _DELIVERY_MAX_ATTEMPTS
         )
@@ -496,6 +499,43 @@ class BillingExecutor:
         private = usvc.private_data or {}
         if private.get("delivery_credit"):
             return
+
+        service = await session.get(ServiceModel, usvc.service_id)
+        settings = self._settings_mngr(session)
+        policy_key = (
+            "keys.shortage.policy"
+            if service is not None and service.delivery == "key"
+            else "orders.delivery.failure_policy"
+        )
+        policy = str(await settings.get(policy_key, "balance") or "balance").strip().lower()
+        if policy not in {"balance", "review", "refund"}:
+            policy = "balance"
+
+        if policy in {"review", "refund"}:
+            usvc.private_data = {
+                **private,
+                "delivery_credit": {
+                    "amount": "0",
+                    "bonus": "0",
+                    "balance": "0",
+                    "mode": policy,
+                    "reason": "delivery_failed",
+                    "at": utc_now().isoformat(),
+                },
+            }
+            await session.flush()
+            await self._audit_delivery(
+                session,
+                usvc,
+                (
+                    "service.delivery.refund_required"
+                    if policy == "refund"
+                    else "service.delivery.review_required"
+                ),
+                meta={"attempts": usvc.delivery_attempts},
+            )
+            return
+
         acc = await lock_account(session, usvc.account_id)
         if acc is None or usvc.price <= 0:
             return
@@ -517,6 +557,7 @@ class BillingExecutor:
                     if (charged_bonus > 0 or charged_balance > 0)
                     else usvc.price
                 ),
+                "mode": "balance",
                 "at": utc_now().isoformat(),
             },
         }
