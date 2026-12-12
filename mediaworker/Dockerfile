@@ -50,7 +50,10 @@ COPY --from=tests /app/.tests-passed /app/.tests-passed
 
 # gosu не нужен: util-linux (setpriv) уже есть в python:3.12-slim-bookworm.
 RUN groupadd -r -g 10001 app && useradd -r -u 10001 -g app app \
+    && mkdir -p /home/app && chown app:app /home/app \
     && chown -R app:app /app
+
+ENV HOME=/home/app
 
 ENV VALKEY_HOST=valkey \
     VALKEY_PORT=6379 \

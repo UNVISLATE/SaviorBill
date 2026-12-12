@@ -48,7 +48,10 @@ COPY --from=tests /app/.unit-tests-passed /app/.unit-tests-passed
 # gosu не нужен: util-linux (setpriv) уже есть в python:3.12-slim-bookworm.
 # Это убирает apt-слой из runtime-образа и сетевую зависимость от Debian.
 RUN groupadd -r -g 10001 app && useradd -r -u 10001 -g app app \
+    && mkdir -p /home/app && chown app:app /home/app \
     && chown -R app:app /app
+
+ENV HOME=/home/app
 
 EXPOSE 8000
 
