@@ -18,16 +18,9 @@ import { useDataTableQuery } from "@/hooks/use-data-table"
 import { DataTable, type DataTableColumn } from "@/components/data-table/DataTable"
 import { Badge } from "@/components/shadsnui/badge"
 import { Button } from "@/components/shadsnui/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/shadsnui/dialog"
+import { TabbedDialog } from "@/components/common/TabbedDialog"
 import { Input } from "@/components/shadsnui/input"
 import { Textarea } from "@/components/shadsnui/textarea"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/shadsnui/tabs"
 import { toastError, toastSuccess } from "@/lib/toast"
 
 interface AdminTask {
@@ -515,330 +508,386 @@ export function OperationsPage() {
         onOffsetChange={table.setOffset}
       />
 
-      <Dialog open={selected !== null} onOpenChange={(v) => !v && setSelected(null)}>
-        <DialogContent className="sm:max-w-4xl">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              {selected ? TYPE_LABEL[selected.task_type] ?? selected.task_type : "Задача"}
-              {selected && (
-                <Badge variant={SEVERITY_VARIANT[selected.severity] ?? "outline"}>
-                  {selected.severity}
-                </Badge>
-              )}
-              {selected && isEdited(selected) && (
-                <Badge variant="outline" className="text-[10px] text-muted-foreground">
-                  изменено
-                </Badge>
-              )}
-            </DialogTitle>
-          </DialogHeader>
-          {selected && (
-            <Tabs value={tab} onValueChange={setTab}>
-              <TabsList>
-                <TabsTrigger value="general">Общее</TabsTrigger>
-                <TabsTrigger value="payment">Платёж</TabsTrigger>
-                <TabsTrigger value="order">Заказ</TabsTrigger>
-                <TabsTrigger value="tech">Технические детали</TabsTrigger>
-              </TabsList>
+      <TabbedDialog
+        open={selected !== null}
+        onOpenChange={(v) => !v && setSelected(null)}
+        title={
+          selected
+            ? TYPE_LABEL[selected.task_type] ?? selected.task_type
+            : "Задача"
+        }
+        description={
+          selected
+            ? `#${selected.id} · ${fmtDate(selected.created_at)}`
+            : undefined
+        }
+        activeTab={tab}
+        onTabChange={setTab}
+        maxWidth="w-full max-w-4xl sm:max-w-4xl"
+        height="h-[680px] max-h-[90vh]"
+        tabs={
+          selected
+            ? [
+                {
+                  id: "general",
+                  title: "Общее",
+                  icon: HelpCircle,
+                  content: (
+                    <div className="space-y-4">
+                      <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
+                        <div className="flex items-start gap-2">
+                          <HelpCircle className="mt-0.5 size-4 shrink-0 text-amber-500" />
+                          <div>
+                            <p className="text-sm font-medium">{reasonLabel(selected)}</p>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              {reasonHelp(selected) ??
+                                "Причина не распознана; смотрите технические детали и audit."}
+                            </p>
+                            <p className="mt-1 font-mono text-[10px] text-muted-foreground/70">
+                              {reasonOf(selected)}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
 
-              <TabsContent value="general" className="space-y-4">
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
-                  <div className="flex items-start gap-2">
-                    <HelpCircle className="mt-0.5 size-4 shrink-0 text-amber-500" />
-                    <div>
-                      <p className="text-sm font-medium">{reasonLabel(selected)}</p>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {reasonHelp(selected) ??
-                          "Причина не распознана; смотрите технические детали и audit."}
-                      </p>
-                      <p className="mt-1 font-mono text-[10px] text-muted-foreground/70">
-                        {reasonOf(selected)}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid gap-3 rounded-lg border bg-muted/20 p-3 text-sm sm:grid-cols-2">
-                  <div>
-                    <p className="text-xs text-muted-foreground">Клиент</p>
-                    {selected.account_id ? (
-                      <button
-                        type="button"
-                        onClick={() => openUserProfile(selected.account_id as number)}
-                        className="font-mono text-primary hover:underline"
-                      >
-                        {selected.account_login ?? `#${selected.account_id}`}
-                      </button>
-                    ) : (
-                      <p>—</p>
-                    )}
-                  </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground">Услуга</p>
-                    <p className="flex flex-wrap items-center gap-1.5">
-                      <span>{selected.service_name ?? "—"}</span>
-                      {selected.service_id && (
-                        <span className="font-mono text-xs text-muted-foreground">
-                          #{selected.service_id}
-                        </span>
-                      )}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground">Заказ</p>
-                    <p className="flex items-center gap-1.5">
-                      <span className="font-mono text-xs">
-                        {selected.order_id ? `#${selected.order_id}` : "—"}
-                      </span>
-                      {selected.order_status && (
-                        <Badge
-                          variant={STATUS_VARIANT[selected.order_status] ?? "outline"}
-                        >
-                          {selected.order_status}
-                        </Badge>
-                      )}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground">Платёж</p>
-                    <p className="flex items-center gap-1.5">
-                      <span className="font-mono text-xs">
-                        {selected.payment_id ? `#${selected.payment_id}` : "—"}
-                      </span>
-                      {selected.payment_status && (
-                        <Badge
-                          variant={STATUS_VARIANT[selected.payment_status] ?? "outline"}
-                        >
-                          {selected.payment_status}
-                        </Badge>
-                      )}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground">Сумма</p>
-                    <p className="font-mono tabular-nums">{money(selected)}</p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground">Создана</p>
-                    <p>{fmtDate(selected.created_at)}</p>
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <label className="text-xs text-muted-foreground" htmlFor="op-notes">
-                    Заметка
-                  </label>
-                  <Textarea
-                    id="op-notes"
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Что сделано / почему"
-                    rows={3}
-                  />
-                </div>
-
-                {canResolve && (
-                  <div className="space-y-2">
-                    <label
-                      className="text-xs text-muted-foreground"
-                      htmlFor="op-resolution"
-                    >
-                      Результат
-                    </label>
-                    <Input
-                      id="op-resolution"
-                      value={resolution}
-                      onChange={(e) => setResolution(e.target.value)}
-                      placeholder="resolved"
-                    />
-                  </div>
-                )}
-              </TabsContent>
-
-              <TabsContent value="payment" className="space-y-4">
-                {selected.payment_id == null ? (
-                  <p className="text-sm text-muted-foreground">
-                    У этой задачи нет связанного платежа.
-                  </p>
-                ) : (
-                  <>
-                    <div className="grid gap-3 rounded-lg border bg-muted/20 p-3 text-sm sm:grid-cols-2">
-                      <div>
-                        <p className="text-xs text-muted-foreground">Платёж</p>
-                        <p className="flex items-center gap-1.5">
-                          <span className="font-mono">#{selected.payment_id}</span>
-                          {selected.payment_status && (
-                            <Badge
-                              variant={STATUS_VARIANT[selected.payment_status] ?? "outline"}
+                      <div className="grid gap-3 rounded-lg border bg-muted/20 p-3 text-sm sm:grid-cols-2">
+                        <div>
+                          <p className="text-xs text-muted-foreground">Клиент</p>
+                          {selected.account_id ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openUserProfile(selected.account_id as number)
+                              }
+                              className="font-mono text-primary hover:underline"
                             >
-                              {selected.payment_status}
-                            </Badge>
+                              {selected.account_login ?? `#${selected.account_id}`}
+                            </button>
+                          ) : (
+                            <p>—</p>
                           )}
-                        </p>
+                        </div>
+                        <div>
+                          <p className="text-xs text-muted-foreground">Услуга</p>
+                          <p className="flex flex-wrap items-center gap-1.5">
+                            <span>{selected.service_name ?? "—"}</span>
+                            {selected.service_id && (
+                              <span className="font-mono text-xs text-muted-foreground">
+                                #{selected.service_id}
+                              </span>
+                            )}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-xs text-muted-foreground">Заказ</p>
+                          <p className="flex items-center gap-1.5">
+                            <span className="font-mono text-xs">
+                              {selected.order_id ? `#${selected.order_id}` : "—"}
+                            </span>
+                            {selected.order_status && (
+                              <Badge
+                                variant={
+                                  STATUS_VARIANT[selected.order_status] ?? "outline"
+                                }
+                              >
+                                {selected.order_status}
+                              </Badge>
+                            )}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-xs text-muted-foreground">Платёж</p>
+                          <p className="flex items-center gap-1.5">
+                            <span className="font-mono text-xs">
+                              {selected.payment_id ? `#${selected.payment_id}` : "—"}
+                            </span>
+                            {selected.payment_status && (
+                              <Badge
+                                variant={
+                                  STATUS_VARIANT[selected.payment_status] ?? "outline"
+                                }
+                              >
+                                {selected.payment_status}
+                              </Badge>
+                            )}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-xs text-muted-foreground">Сумма</p>
+                          <p className="font-mono tabular-nums">{money(selected)}</p>
+                        </div>
+                        <div>
+                          <p className="text-xs text-muted-foreground">Создана</p>
+                          <p>{fmtDate(selected.created_at)}</p>
+                        </div>
                       </div>
-                      <div>
-                        <p className="text-xs text-muted-foreground">Сумма</p>
-                        <p className="font-mono tabular-nums">{money(selected)}</p>
-                      </div>
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      «Через провайдера» инициирует возврат на исходный способ
-                      оплаты. «На баланс» доступно только для service-платежей
-                      без активной услуги.
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      {canRecheck && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => recheck.mutate(selected.payment_id as number)}
-                          disabled={recheck.isPending}
+
+                      <div className="space-y-2">
+                        <label
+                          className="text-xs text-muted-foreground"
+                          htmlFor="op-notes"
                         >
-                          <RefreshCw
-                            className={
-                              recheck.isPending ? "size-3.5 animate-spin" : "size-3.5"
-                            }
-                          />
-                          Проверить платёж
-                        </Button>
-                      )}
-                      {canRefund && (
-                        <>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => refund.mutate(selected.payment_id as number)}
-                            disabled={refund.isPending}
+                          Заметка
+                        </label>
+                        <Textarea
+                          id="op-notes"
+                          value={notes}
+                          onChange={(e) => setNotes(e.target.value)}
+                          placeholder="Что сделано / почему"
+                          rows={3}
+                        />
+                      </div>
+
+                      {canResolve && (
+                        <div className="space-y-2">
+                          <label
+                            className="text-xs text-muted-foreground"
+                            htmlFor="op-resolution"
                           >
-                            <Undo2 className="size-3.5" />
-                            Через провайдера
-                          </Button>
+                            Результат
+                          </label>
+                          <Input
+                            id="op-resolution"
+                            value={resolution}
+                            onChange={(e) => setResolution(e.target.value)}
+                            placeholder="resolved"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  ),
+                },
+                {
+                  id: "payment",
+                  title: "Платёж",
+                  icon: Wallet,
+                  badge: selected.payment_id ? `#${selected.payment_id}` : undefined,
+                  content: (
+                    <div className="space-y-4">
+                      {selected.payment_id == null ? (
+                        <p className="text-sm text-muted-foreground">
+                          У этой задачи нет связанного платежа.
+                        </p>
+                      ) : (
+                        <>
+                          <div className="grid gap-3 rounded-lg border bg-muted/20 p-3 text-sm sm:grid-cols-2">
+                            <div>
+                              <p className="text-xs text-muted-foreground">Платёж</p>
+                              <p className="flex items-center gap-1.5">
+                                <span className="font-mono">
+                                  #{selected.payment_id}
+                                </span>
+                                {selected.payment_status && (
+                                  <Badge
+                                    variant={
+                                      STATUS_VARIANT[selected.payment_status] ??
+                                      "outline"
+                                    }
+                                  >
+                                    {selected.payment_status}
+                                  </Badge>
+                                )}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-xs text-muted-foreground">Сумма</p>
+                              <p className="font-mono tabular-nums">{money(selected)}</p>
+                            </div>
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            «Через провайдера» инициирует возврат на исходный способ
+                            оплаты. «На баланс» доступно только для service-платежей
+                            без активной услуги.
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            {canRecheck && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() =>
+                                  recheck.mutate(selected.payment_id as number)
+                                }
+                                disabled={recheck.isPending}
+                              >
+                                <RefreshCw
+                                  className={
+                                    recheck.isPending
+                                      ? "size-3.5 animate-spin"
+                                      : "size-3.5"
+                                  }
+                                />
+                                Проверить платёж
+                              </Button>
+                            )}
+                            {canRefund && (
+                              <>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() =>
+                                    refund.mutate(selected.payment_id as number)
+                                  }
+                                  disabled={refund.isPending}
+                                >
+                                  <Undo2 className="size-3.5" />
+                                  Через провайдера
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() =>
+                                    refundToBalance.mutate(
+                                      selected.payment_id as number
+                                    )
+                                  }
+                                  disabled={refundToBalance.isPending}
+                                >
+                                  <Wallet className="size-3.5" />
+                                  На баланс
+                                </Button>
+                              </>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  ),
+                },
+                {
+                  id: "order",
+                  title: "Заказ",
+                  icon: ExternalLink,
+                  badge: selected.order_id ? `#${selected.order_id}` : undefined,
+                  content: (
+                    <div className="space-y-4">
+                      {selected.order_id == null ? (
+                        <p className="text-sm text-muted-foreground">
+                          У этой задачи нет связанного заказа.
+                        </p>
+                      ) : (
+                        <>
+                          <div className="grid gap-3 rounded-lg border bg-muted/20 p-3 text-sm sm:grid-cols-2">
+                            <div>
+                              <p className="text-xs text-muted-foreground">Заказ</p>
+                              <p className="flex items-center gap-1.5">
+                                <span className="font-mono">
+                                  #{selected.order_id}
+                                </span>
+                                {selected.order_status && (
+                                  <Badge
+                                    variant={
+                                      STATUS_VARIANT[selected.order_status] ??
+                                      "outline"
+                                    }
+                                  >
+                                    {selected.order_status}
+                                  </Badge>
+                                )}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-xs text-muted-foreground">Услуга</p>
+                              <p>
+                                {selected.service_name ?? "—"}{" "}
+                                {selected.service_id && (
+                                  <span className="font-mono text-xs text-muted-foreground">
+                                    #{selected.service_id}
+                                  </span>
+                                )}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-xs text-muted-foreground">Стоимость</p>
+                              <p className="font-mono tabular-nums">
+                                {selected.order_price ?? "—"}
+                              </p>
+                            </div>
+                          </div>
                           <Button
                             variant="outline"
                             size="sm"
                             onClick={() =>
-                              refundToBalance.mutate(selected.payment_id as number)
+                              window.open(
+                                `/orders?id=${selected.order_id}`,
+                                "_blank",
+                                "noopener,noreferrer",
+                              )
                             }
-                            disabled={refundToBalance.isPending}
                           >
-                            <Wallet className="size-3.5" />
-                            На баланс
+                            <ExternalLink className="size-3.5" />
+                            Открыть заказ в новой вкладке
                           </Button>
                         </>
                       )}
                     </div>
-                  </>
-                )}
-              </TabsContent>
-
-              <TabsContent value="order" className="space-y-4">
-                {selected.order_id == null ? (
-                  <p className="text-sm text-muted-foreground">
-                    У этой задачи нет связанного заказа.
-                  </p>
-                ) : (
-                  <>
-                    <div className="grid gap-3 rounded-lg border bg-muted/20 p-3 text-sm sm:grid-cols-2">
-                      <div>
-                        <p className="text-xs text-muted-foreground">Заказ</p>
-                        <p className="flex items-center gap-1.5">
-                          <span className="font-mono">#{selected.order_id}</span>
-                          {selected.order_status && (
-                            <Badge
-                              variant={STATUS_VARIANT[selected.order_status] ?? "outline"}
-                            >
-                              {selected.order_status}
-                            </Badge>
-                          )}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-xs text-muted-foreground">Услуга</p>
-                        <p>
-                          {selected.service_name ?? "—"}{" "}
-                          {selected.service_id && (
-                            <span className="font-mono text-xs text-muted-foreground">
-                              #{selected.service_id}
-                            </span>
-                          )}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-xs text-muted-foreground">Стоимость</p>
-                        <p className="font-mono tabular-nums">
-                          {selected.order_price ?? "—"}
-                        </p>
-                      </div>
+                  ),
+                },
+                {
+                  id: "tech",
+                  title: "Технические детали",
+                  icon: HelpCircle,
+                  content: (
+                    <div className="space-y-2">
+                      <p className="text-xs text-muted-foreground">
+                        Payload задачи и техническая причина — для диагностики.
+                      </p>
+                      <pre className="max-h-64 overflow-auto rounded-md border bg-muted/40 p-3 text-[11px]">
+                        {JSON.stringify(selected.payload ?? {}, null, 2)}
+                      </pre>
                     </div>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() =>
-                        window.open(
-                          `/orders?id=${selected.order_id}`,
-                          "_blank",
-                          "noopener,noreferrer",
-                        )
-                      }
-                    >
-                      <ExternalLink className="size-3.5" />
-                      Открыть заказ в новой вкладке
-                    </Button>
-                  </>
-                )}
-              </TabsContent>
-
-              <TabsContent value="tech" className="space-y-2">
-                <p className="text-xs text-muted-foreground">
-                  Payload задачи и техническая причина — для диагностики.
+                  ),
+                },
+              ]
+            : []
+        }
+        footer={
+          <div className="space-y-2">
+            {actionResult && (
+              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-sm">
+                <p className="font-medium">Действие выполнено</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">{actionResult}</p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Задача остаётся открытой, пока вы её не закроете.
                 </p>
-                <pre className="max-h-64 overflow-auto rounded-md border bg-muted/40 p-3 text-[11px]">
-                  {JSON.stringify(selected.payload ?? {}, null, 2)}
-                </pre>
-              </TabsContent>
-            </Tabs>
-          )}
-
-          {actionResult && (
-            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-sm">
-              <p className="font-medium">Действие выполнено</p>
-              <p className="mt-0.5 text-xs text-muted-foreground">{actionResult}</p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Задача остаётся открытой, пока вы её не закроете.
-              </p>
-            </div>
-          )}
-
-          <DialogFooter className="gap-2">
-            <Button
-              variant="outline"
-              onClick={() => selected && ignore.mutate(selected)}
-              disabled={!canResolve || ignore.isPending || selected === null}
-            >
-              <XCircle className="size-3.5" />
-              Игнорировать
-            </Button>
-            {actionResult ? (
-              <>
-                <Button variant="ghost" onClick={() => setSelected(null)}>
-                  Оставить открытой
-                </Button>
-                <Button
-                  onClick={() => selected && resolve.mutate(selected)}
-                  disabled={!canResolve || resolve.isPending}
-                >
-                  <CheckCircle2 className="size-3.5" />
-                  Закрыть задачу
-                </Button>
-              </>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                Сначала выполните действие или закройте задачу из таблицы.
-              </p>
+              </div>
             )}
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => selected && ignore.mutate(selected)}
+                disabled={!canResolve || ignore.isPending || selected === null}
+              >
+                <XCircle className="size-3.5" />
+                Игнорировать
+              </Button>
+              {actionResult ? (
+                <>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setSelected(null)}
+                  >
+                    Оставить открытой
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={() => selected && resolve.mutate(selected)}
+                    disabled={!canResolve || resolve.isPending}
+                  >
+                    <CheckCircle2 className="size-3.5" />
+                    Закрыть задачу
+                  </Button>
+                </>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  Сначала выполните действие или закройте задачу из таблицы.
+                </p>
+              )}
+            </div>
+          </div>
+        }
+      />
     </div>
   )
 }
