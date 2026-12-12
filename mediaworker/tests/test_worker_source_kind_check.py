@@ -31,6 +31,9 @@ class _FakeVk:
     async def hset(self, key, mapping=None, **_kw):  # noqa: ANN001
         self.hset_calls.append((key, mapping or {}))
 
+    async def hdel(self, *_a, **_kw) -> None:
+        pass
+
     async def expire(self, *_a, **_kw) -> None:
         pass
 

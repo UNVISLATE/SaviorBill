@@ -77,6 +77,7 @@ async def test_preview_add_random_uses_real_main_key_and_s3_download(tmp_path, m
     vk = SimpleNamespace(
         hget=AsyncMock(return_value="tok1.mp4"),
         hset=AsyncMock(),
+        hdel=AsyncMock(),
         expire=AsyncMock(),
     )
     storage = SimpleNamespace(
@@ -173,6 +174,7 @@ async def test_convert_gif_skips_duplicate_thumb_and_quota_deletes_file_key(tmp_
     )
     vk = SimpleNamespace(
         hset=AsyncMock(),
+        hdel=AsyncMock(),
         delete=AsyncMock(),
         expire=AsyncMock(),
     )

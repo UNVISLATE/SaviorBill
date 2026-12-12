@@ -95,16 +95,20 @@ class Storage:
         """
         path = self.orig_path(token)
         total = 0
-        with open(path, "wb") as f:
+        f = await asyncio.to_thread(open, path, "wb")
+        try:
             async for chunk in chunks:
                 if not chunk:
                     continue
                 total += len(chunk)
                 if total > max_bytes:
-                    f.close()
-                    self._safe_unlink(path)
                     raise ValueError("upload exceeds allowed size")
-                f.write(chunk)
+                await asyncio.to_thread(f.write, chunk)
+        except BaseException:
+            await asyncio.to_thread(f.close)
+            await asyncio.to_thread(self._safe_unlink, path)
+            raise
+        await asyncio.to_thread(f.close)
         return total
 
     # ---- итоговый файл ----

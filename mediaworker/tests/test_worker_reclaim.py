@@ -61,6 +61,10 @@ class _FakeVk:
     async def hset(self, key, mapping):
         self.status.setdefault(key, {}).update(mapping)
 
+    async def hdel(self, key, *fields):
+        for field in fields:
+            self.status.setdefault(key, {}).pop(field, None)
+
     async def expire(self, *_a, **_kw) -> None:
         pass
 

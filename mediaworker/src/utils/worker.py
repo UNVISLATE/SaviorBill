@@ -102,12 +102,16 @@ class Worker:
 
     async def _set_status(self, token: str, **fields: str) -> None:
         key = status_key(token)
+        if fields.get("state") in ("processing", "ready", "failed"):
+            await self.vk.hdel(key, "error", "percent", "eta_sec")
         await self.vk.hset(key, mapping={k: v for k, v in fields.items() if v})
         await self.vk.expire(key, self.cfg.status_ttl)
 
     async def _set_op_status(self, token: str, op: str, **fields: str) -> None:
         """Статус побочной операции (не трогает статус основного медиа)."""
         key = opstatus_key(token, op)
+        if fields.get("state") in ("processing", "ready", "failed"):
+            await self.vk.hdel(key, "error", "percent", "eta_sec")
         await self.vk.hset(key, mapping={k: v for k, v in fields.items() if v})
         await self.vk.expire(key, self.cfg.status_ttl)
 
