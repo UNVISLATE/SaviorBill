@@ -64,3 +64,12 @@ def test_empty_bus_signing_key_rejected():
     """Без общего секрета шина lua/media не защищена от подделки."""
     with pytest.raises(InsecureDefaultsError, match="BUS_SIGNING_KEY"):
         check_dangerous_defaults(_cfg(BUS_SIGNING_KEY=""))
+
+
+def test_db_pass_file_is_used_by_url_and_safety_check(tmp_path):
+    secret = tmp_path / "db.pass"
+    secret.write_text("file-secret\n", encoding="utf-8")
+    cfg = _cfg(DB_PASS=None, DB_PASS_FILE=str(secret))
+
+    assert cfg.db_url.password == "file-secret"
+    check_dangerous_defaults(cfg)

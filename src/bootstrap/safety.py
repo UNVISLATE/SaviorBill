@@ -29,7 +29,9 @@ def check_dangerous_defaults(cfg: AppConfig) -> None:
             "(spoofing IP) — укажите точный список IP/подсетей reverse-proxy"
         )
 
-    db_pass = (cfg.DB_PASS or "").strip().lower()
+    db_pass = (
+        cfg.DB_PASS or (cfg.db_url.password or "")
+    ).strip().lower()
     if db_pass in _DANGEROUS_DB_PASS:
         problems.append(
             "DB_PASS не задан или равен плейсхолдеру из .env.example "

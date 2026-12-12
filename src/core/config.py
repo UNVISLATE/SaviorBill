@@ -588,11 +588,17 @@ class AppConfig(BaseSettings):
 
     @property
     def db_url(self) -> URL:
-        """URL для подключения к БД."""
+        """URL для подключения к БД (с поддержкой файла пароля)."""
+        password = self.DB_PASS
+        if not password and self.DB_PASS_FILE:
+            try:
+                password = Path(self.DB_PASS_FILE).read_text(encoding="utf-8").strip()
+            except OSError:
+                password = None
         return URL.create(
             drivername=self.DB_DRIVER,
             username=self.DB_USER,
-            password=self.DB_PASS,
+            password=password,
             host=self.DB_HOST,
             port=self.DB_PORT,
             database=self.DB_NAME,
