@@ -121,20 +121,18 @@ func (s *Store) LoadHorizon(ctx context.Context, horizon time.Duration, limit in
 	return items, rows.Err()
 }
 
+const dispatchBatchSQL = `UPDATE scheduled_tasks
+	 SET status = 'dispatched',
+	     locked_until = now() + interval '5 minutes',
+	     updated_at = now()
+	 WHERE id = ANY($1) AND status = 'pending' AND run_at <= now()
+	 RETURNING id, dedup_key, task_kind, ref_id, payload, version, attempts, max_attempts`
+
 func (s *Store) DispatchBatch(ctx context.Context, ids []int64) ([]DispatchedTask, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := s.pool.Query(
-		ctx,
-		`UPDATE scheduled_tasks
-		 SET status = 'dispatched',
-		     locked_until = now() + interval '5 minutes',
-		     updated_at = now()
-		 WHERE id = ANY($1) AND status = 'pending'
-		 RETURNING id, dedup_key, task_kind, ref_id, payload, version, attempts, max_attempts`,
-		ids,
-	)
+	rows, err := s.pool.Query(ctx, dispatchBatchSQL, ids)
 	if err != nil {
 		return nil, err
 	}
