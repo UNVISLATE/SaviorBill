@@ -339,7 +339,11 @@ local function handle(client, entry_id, map)
       end)
     end
   else
-    flag, data = "0", cjson.encode(tostring(result))
+    if type(result) == "table" then
+      flag, data = "0", cjson.encode(result)
+    else
+      flag, data = "0", cjson.encode(tostring(result))
+    end
   end
 
   emit_response(client, { cid = cid, ok = flag, data = data, traceparent = traceparent })

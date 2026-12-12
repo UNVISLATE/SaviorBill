@@ -36,6 +36,10 @@ def _safe_detail(text: str) -> str:
 class LuaError(RuntimeError):
     """LuaWorker вернул ошибку или не ответил вовремя."""
 
+    def __init__(self, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
 
 class LuaBus:
     """Клиент шины задач для LuaWorker."""
@@ -153,7 +157,12 @@ class LuaBus:
                                 meta={**(provenance or {}), "duration_ms": round((time.monotonic() - started) * 1000), "outcome": "success"},
                             )
                         return data if isinstance(data, dict) else {"result": data}
-                    detail = _safe_detail(str(data))
+                    retryable = False
+                    if isinstance(data, dict):
+                        retryable = bool(data.get("retryable"))
+                        detail = _safe_detail(str(data.get("error") or data))
+                    else:
+                        detail = _safe_detail(str(data))
                     if self.task_log:
                         await self.task_log.record(
                             kind="lua",
@@ -161,9 +170,9 @@ class LuaBus:
                             token_or_cid=cid,
                             state="error",
                             detail=detail,
-                            meta={**(provenance or {}), "duration_ms": round((time.monotonic() - started) * 1000), "outcome": "error", "error_class": "lua_error"},
+                            meta={**(provenance or {}), "duration_ms": round((time.monotonic() - started) * 1000), "outcome": "error", "error_class": "lua_error", "retryable": retryable},
                         )
-                    raise LuaError(detail)
+                    raise LuaError(detail, retryable=retryable)
 
     @staticmethod
     def _provenance(payload: dict | None) -> dict | None:
@@ -210,7 +219,7 @@ class LuaBus:
                 return await self._call_once(kind, payload, eff_timeout, label)
             except LuaError as exc:
                 last_exc = exc
-                if attempt >= attempts:
+                if attempt >= attempts or not exc.retryable:
                     break
                 log.warning(
                     "LuaBus: попытка %s/%s для %r не удалась (%s), повтор через %ss",

@@ -213,6 +213,63 @@ async def test_call_raises_lua_error_on_failure():
 
 
 @pytest.mark.asyncio
+async def test_call_does_not_retry_deterministic_error():
+    fake = FakeValkey()
+    bus = LuaBus(
+        fake, "lua:tasks", "lua:results", default_timeout=5, max_retries=2
+    )
+    original_xadd = fake.xadd
+
+    async def capturing_xadd(stream: str, fields: dict, **_kwargs) -> str:
+        entry_id = await original_xadd(stream, fields)
+        if "kind" in fields:
+            resp_id = fake._next_id()
+            fake._stream_entries.setdefault("lua:results", []).append(
+                (resp_id, {"cid": fields["cid"], "ok": "0", "data": json.dumps("bad input")})
+            )
+        return entry_id
+
+    fake.xadd = capturing_xadd
+
+    with pytest.raises(LuaError):
+        await bus.call("eval", {})
+    assert len(fake.added_tasks) == 1
+
+
+@pytest.mark.asyncio
+async def test_call_retries_retryable_error():
+    fake = FakeValkey()
+    bus = LuaBus(
+        fake, "lua:tasks", "lua:results", default_timeout=5, max_retries=2
+    )
+    original_xadd = fake.xadd
+
+    async def capturing_xadd(stream: str, fields: dict, **_kwargs) -> str:
+        entry_id = await original_xadd(stream, fields)
+        if "kind" in fields:
+            resp_id = fake._next_id()
+            fake._stream_entries.setdefault("lua:results", []).append(
+                (
+                    resp_id,
+                    {
+                        "cid": fields["cid"],
+                        "ok": "0",
+                        "data": json.dumps(
+                            {"error": "temporary", "retryable": True}
+                        ),
+                    },
+                )
+            )
+        return entry_id
+
+    fake.xadd = capturing_xadd
+
+    with pytest.raises(LuaError):
+        await bus.call("eval", {})
+    assert len(fake.added_tasks) == 3
+
+
+@pytest.mark.asyncio
 async def test_call_ignores_unrelated_entries():
     """Ответы с чужим cid должны игнорироваться; правильный cid найдётся."""
     fake = FakeValkey()
@@ -390,7 +447,7 @@ async def test_call_retries_then_succeeds():
         nonlocal calls
         calls += 1
         if calls < 3:
-            raise LuaError("временная ошибка воркера")
+            raise LuaError("временная ошибка воркера", retryable=True)
         return {"result": "ok"}
 
     bus._call_once = flaky
@@ -413,7 +470,7 @@ async def test_call_retries_exhausted_raises_last_error():
     async def always_fails(kind, payload, timeout, metric_label):
         nonlocal calls
         calls += 1
-        raise LuaError(f"ошибка #{calls}")
+        raise LuaError(f"ошибка #{calls}", retryable=True)
 
     bus._call_once = always_fails
 
@@ -437,7 +494,7 @@ async def test_call_retry_sleeps_backoff_between_attempts(monkeypatch):
         nonlocal calls
         calls += 1
         if calls == 1:
-            raise LuaError("timeout")
+            raise LuaError("timeout", retryable=True)
         return {"result": "ok"}
 
     bus._call_once = flaky
