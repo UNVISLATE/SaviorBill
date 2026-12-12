@@ -9,19 +9,19 @@
 # runtime копирует «маркер успешных тестов» из стадии tests => обычный build
 # обязан пройти тесты.
 
+FROM mwader/static-ffmpeg:7.1@sha256:a8090df5f5608daef387e1b2e93b98aaacb4d92153ad904e7d715c725724fca4 AS ffmpeg
+
 FROM python:3.12-slim-bookworm AS base
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/app/src
 
-# ffmpeg для конвертации изображений (webp) и видео (webm).
-RUN for i in 1 2 3; do \
-        apt-get update -o Acquire::http::Timeout=30 -o Acquire::Retries=3 --error-on=any && \
-        apt-get install -y --no-install-recommends -o Acquire::http::Timeout=30 -o Acquire::Retries=3 ffmpeg && break; \
-        if [ "$i" = "3" ]; then exit 1; fi; \
-        sleep 5; \
-    done && rm -rf /var/lib/apt/lists/*
+# ffmpeg/ffprobe — статические сборки. Это убирает apt-зависимость от
+# 190+ пакетов Debian и не ломается на медленном/частичном apt-индексе.
+COPY --from=ffmpeg /ffmpeg /usr/local/bin/ffmpeg
+COPY --from=ffmpeg /ffprobe /usr/local/bin/ffprobe
+RUN chmod 0755 /usr/local/bin/ffmpeg /usr/local/bin/ffprobe
 
 WORKDIR /app
 
@@ -48,11 +48,8 @@ FROM base AS runtime
 
 COPY --from=tests /app/.tests-passed /app/.tests-passed
 
-# gosu — уронить привилегии после chown volume'а data/ (см. entrypoint.sh).
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends gosu \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd -r -g 10001 app && useradd -r -u 10001 -g app app \
+# gosu не нужен: util-linux (setpriv) уже есть в python:3.12-slim-bookworm.
+RUN groupadd -r -g 10001 app && useradd -r -u 10001 -g app app \
     && chown -R app:app /app
 
 ENV VALKEY_HOST=valkey \

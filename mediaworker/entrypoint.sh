@@ -7,4 +7,4 @@ set -e
 chown -R app:app /app/data 2>/dev/null || true
 
 # host/port берутся из конфигурации (Config.HOST/PORT) через сам app.py.
-exec gosu app python src/app.py
+exec setpriv --reuid=app --regid=app --clear-groups python src/app.py
