@@ -70,6 +70,12 @@ interface PaymentActionVars {
   taskId?: number
 }
 
+interface ResolveActionVars {
+  task: AdminTask
+  resolution?: string
+  notes?: string
+}
+
 const TYPE_LABEL: Record<string, string> = {
   payment_review: "Платёж: нужно решение",
   payment_refund_required: "Платёж: возврат",
@@ -253,10 +259,10 @@ export function OperationsPage() {
   }
 
   const resolve = useMutation({
-    mutationFn: async (task: AdminTask) =>
+    mutationFn: async ({ task, resolution: res, notes: n }: ResolveActionVars) =>
       api.post(`/v1/admin/operations/${task.id}/resolve`, {
-        resolution: resolution.trim() || "resolved",
-        notes: notes.trim() || null,
+        resolution: (res ?? "resolved").trim() || "resolved",
+        notes: (n ?? "").trim() || null,
       }),
     onSuccess: () => {
       toastSuccess("Задача закрыта")
@@ -487,7 +493,7 @@ export function OperationsPage() {
                 title="Закрыть задачу"
                 onClick={(e) => {
                   e.stopPropagation()
-                  resolve.mutate(task)
+                  resolve.mutate({ task })
                 }}
                 disabled={resolve.isPending}
               >
@@ -948,7 +954,10 @@ export function OperationsPage() {
               )}
               <Button
                 size="sm"
-                onClick={() => selected && resolve.mutate(selected)}
+                onClick={() =>
+                  selected &&
+                  resolve.mutate({ task: selected, resolution, notes })
+                }
                 disabled={!canResolve || resolve.isPending || selected === null}
               >
                 <CheckCircle2 className="size-3.5" />
