@@ -63,6 +63,34 @@ async def test_record_use_turns_reservation_into_use_without_double_count(monkey
 
 
 @pytest.mark.asyncio
+async def test_refund_rollback_releases_use_and_reservation_once_each(monkeypatch):
+    from dependencies.payment import PayMngr
+
+    promo = SimpleNamespace(id=7, used_count=2)
+    use = SimpleNamespace(id=4)
+    reservation = _reservation()
+    session = SimpleNamespace(
+        scalar=AsyncMock(side_effect=[promo, reservation, use]),
+        delete=AsyncMock(),
+        execute=AsyncMock(),
+    )
+    cancel = AsyncMock()
+    monkeypatch.setattr(
+        "dependencies.payment.cancel_promo_reservation_expire", cancel
+    )
+    monkeypatch.setattr("dependencies.payment.audit", AsyncMock())
+    mngr = PayMngr(session, bus=MagicMock(), box=MagicMock())
+    payment = SimpleNamespace(id=1, private_data={})
+    usvc = SimpleNamespace(id=10, private_data={})
+
+    await mngr._rollback_promo(payment, usvc, promo_id=7)
+
+    assert promo.used_count == 0
+    assert session.delete.await_count == 2
+    cancel.assert_awaited_once_with(session, reservation.id)
+
+
+@pytest.mark.asyncio
 async def test_reserve_creates_row_and_holds_quota(monkeypatch):
     promo = SimpleNamespace(id=7, used_count=0, max_uses=5)
     acc = SimpleNamespace(id=42)

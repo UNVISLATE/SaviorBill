@@ -614,13 +614,16 @@ class PayMngr:
         )
         if use is None and reservation is None:
             return
+        released = 0
         if use is not None:
             await self.s.delete(use)
+            released += 1
         if reservation is not None:
             await self.s.delete(reservation)
             await cancel_promo_reservation_expire(self.s, reservation.id)
+            released += 1
         if promo is not None and (promo.used_count or 0) > 0:
-            promo.used_count -= 1
+            promo.used_count = max(0, promo.used_count - released)
         await audit(
             self.s,
             action="payment.refund_promo_reverted",

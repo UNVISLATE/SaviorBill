@@ -294,7 +294,6 @@ class ServiceMngr:
         data["settings"] = await self._snapshot_manifest(
             delivery, lua_script_id, data.get("settings") or {}
         )
-
         # Бэк автоматически подставляет минимальную цену для динамических режимов
         price_type = data.get("price_type", PriceType.FIXED)
         if price_type in (PriceType.CUSTOM, PriceType.TIERED):
@@ -334,7 +333,7 @@ class ServiceMngr:
                     and data["lua_script_id"] != svc.lua_script_id
                 )
             )
-            settings = dict(data.get("settings", svc.settings or {}))
+            settings = dict(data.get("settings") or svc.settings or {})
             if script_changed:
                 settings.pop("manifest", None)
             data["settings"] = await self._snapshot_manifest(
