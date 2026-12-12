@@ -145,16 +145,33 @@ paid -> review (ошибка выдачи/promo)
 - `refund_unconfirmed` — провайдер не подтвердил возврат.
 
 Админ-страница `/operations` (`adminui/src/pages/operations/OperationsPage.tsx`)
-читает `GET /v1/admin/operations` и закрывает задачи через `resolve/ignore`
-(права `operations.read`/`operations.resolve`). Для `ref_type=payment`
-доступны `recheck`/`refund`; для `ref_type=user_service` — переход в заказ.
-Действия заказа: `POST /v1/admin/orders/{id}/action` (`stop`, `start`,
-`freeze`, `unfreeze`) и `POST /v1/admin/orders/{id}/retry` для `failed`/
-`provisioning` (право `orders.action`).
+читает `GET /v1/admin/operations` (Page + контекст клиента/услуги/платежа)
+и `GET /v1/admin/operations/summary` (счётчики для бейджа).
+Задачи закрываются через `resolve/ignore` (`operations.read`/`operations.resolve`).
+Для `ref_type=payment` доступны `recheck`, `refund` (провайдер) и
+`refund-to-balance` (только для service-платежей без активной услуги).
+Для `ref_type=user_service` — переход в заказ. Действия заказа:
+`POST /v1/admin/orders/{id}/action` (`stop`, `start`, `freeze`, `unfreeze`) и
+`POST /v1/admin/orders/{id}/retry` для `failed`/`provisioning` (право
+`orders.action`).
 
 Политики биллинга (`/settings/billing`, `settings.billing.read/edit`):
 `billing.settlement.*`, `orders.delivery.*`, `keys.reservation.*`,
 `keys.shortage.*`.
+
+### Realtime WS
+
+- `/api/ws/v1/events` — админские события; сейчас канал `operations`
+  (`opened/updated/resolved/ignored`, snapshot счётчиков).
+- `/api/ws/v1/tasks/{media|lua}` — хвост журнала тасков, право
+  `system.tasks.tail.read`.
+- `/api/ws/v1/system/stats` — CPU/RSS/heartbeat инстансов.
+- `/api/media/mine` (mediaworker) — статус/прогресс загрузок пользователя.
+- `/api/media/jobs/{job_id}/tail` — realtime-лог ffmpeg, `logs.read`.
+- `/api/media/jobs/{job_id}/progress/tail` — realtime-прогресс ffmpeg.
+
+REST-опрос в админке остаётся fallback'ом на случай разрыва WS/пропущенного
+события; WS даёт мгновенную реакцию, polling — eventual consistency.
 
 ## 9. Планировщик (`scheduled_tasks`)
 
