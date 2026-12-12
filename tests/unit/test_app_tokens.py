@@ -195,6 +195,34 @@ async def test_app_token_rejects_deleted_creator(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_app_token_rejects_creator_without_role(monkeypatch):
+    token = SimpleNamespace(
+        id=1,
+        name="bot",
+        is_revoked=False,
+        expires_at=None,
+        permissions=[],
+        perms_tree={},
+        creator=SimpleNamespace(is_active=True, role=None),
+        check_ip_allowed=lambda ip: True,
+    )
+    monkeypatch.setattr(
+        "dependencies.auth.AppTokensMngr.by_hash",
+        AsyncMock(return_value=token),
+    )
+    mngr = SimpleNamespace(s=AsyncMock())
+
+    with pytest.raises(HTTPException) as exc:
+        await get_current_acc(
+            _app_token_request(),
+            cred=SimpleNamespace(credentials="sbapp_live_test_secret"),
+            mngr=mngr,
+        )
+
+    assert exc.value.status_code == 401
+
+
+@pytest.mark.asyncio
 async def test_app_token_rejects_banned_creator(monkeypatch):
     token = SimpleNamespace(
         id=1,

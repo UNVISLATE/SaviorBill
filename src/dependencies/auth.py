@@ -123,8 +123,10 @@ async def get_current_acc(
                     status.HTTP_401_UNAUTHORIZED,
                     "app token creator no longer exists",
                 )
-            if not creator.is_active or (
-                creator.role is not None and creator.role.key == "guest"
+            if (
+                not creator.is_active
+                or creator.role is None
+                or creator.role.key == "guest"
             ):
                 raise HTTPException(
                     status.HTTP_401_UNAUTHORIZED,
