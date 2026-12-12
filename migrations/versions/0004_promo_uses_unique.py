@@ -15,6 +15,17 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # До unique constraint схлопываем возможные дубли, иначе миграция упадёт
+    # на заполненной БД.
+    op.execute(
+        """
+        DELETE FROM promo_uses a
+        USING promo_uses b
+        WHERE a.id > b.id
+          AND a.promocode_id = b.promocode_id
+          AND a.account_id = b.account_id;
+        """
+    )
     op.create_unique_constraint(
         "uq_promo_uses_code_account",
         "promo_uses",
