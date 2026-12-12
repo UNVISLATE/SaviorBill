@@ -1031,6 +1031,7 @@ class PayMngr:
                     acc,
                     duration=period,
                     target_config=target_config if isinstance(target_config, dict) else None,
+                    price=Decimal(str(renew_meta.get("price") or usvc.price)),
                 )
         elif payment.target == PayTarget.UPGRADE and payment.user_svc_id:
             usvc = await self.s.scalar(

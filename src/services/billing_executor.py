@@ -476,7 +476,9 @@ class BillingExecutor:
                 )
             return
 
-        await mngr.apply_renew(usvc, service, acc, duration=quote.duration)
+        await mngr.apply_renew(
+            usvc, service, acc, duration=quote.duration, price=quote.price
+        )
         usvc.auto_renew_attempts = 0
         usvc.auto_renew_last_error = None
         await self._audit_delivery(

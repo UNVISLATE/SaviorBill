@@ -126,9 +126,12 @@ async def test_apply_renew_shifts_expires_at_and_schedules_expire(monkeypatch):
     acc = SimpleNamespace(id=5)
 
     mngr = UserServicesMngr(_FakeSession(), AsyncMock())
-    await mngr.apply_renew(usvc, svc, acc, duration=86400 * 30)
+    await mngr.apply_renew(
+        usvc, svc, acc, duration=86400 * 30, price=Decimal("150.00")
+    )
 
     assert usvc.expires_at == start_exp + timedelta(days=30)
+    assert usvc.price == Decimal("150.00")
     assert len(scheduled) == 1
     assert scheduled[0] == (10, usvc.expires_at)
 

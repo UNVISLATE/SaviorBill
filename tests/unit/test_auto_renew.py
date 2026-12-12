@@ -66,9 +66,11 @@ async def test_exec_svc_auto_renew_success_and_resets_errors(monkeypatch):
     class _FakeMngr:
         dispatcher = None
 
-        async def apply_renew(self, u, s, a, *, duration):
+        async def apply_renew(self, u, s, a, *, duration, price=None):
             renewed.append((u.id, duration))
             u.expires_at = u.expires_at + timedelta(seconds=duration)
+            if price is not None:
+                u.price = price
 
     cfg = SimpleNamespace(
         BILLING_CONCURRENCY=1,

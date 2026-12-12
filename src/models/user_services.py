@@ -469,6 +469,7 @@ class UserServicesMngr:
         *,
         duration: int,
         target_config: dict | None = None,
+        price: Decimal | None = None,
     ) -> UserServicesModel:
         """Применить оплаченное продление к существующей услуге и перепланировать истечение.
 
@@ -500,6 +501,8 @@ class UserServicesMngr:
         prev_expires = usvc.expires_at
         usvc.expires_at = new_expires
         usvc.duration = duration
+        if price is not None and price >= Decimal("0"):
+            usvc.price = price
 
         if target_config is not None:
             if is_future and old_expires is not None:

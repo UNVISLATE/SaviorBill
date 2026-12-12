@@ -467,6 +467,7 @@ async def renew_user_service(
         acc,
         duration=quote.duration,
         target_config=target_config,
+        price=quote.price,
     )
     if promo is not None:
         await promo_mngr.record_use(promo, acc, usvc.id)

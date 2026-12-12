@@ -331,6 +331,7 @@ async def create_purchase(
         user_svc_id = usvc.id
         renew_meta = {
             "period": quote.duration,
+            "price": str(quote.price),
             "promocode_id": promo_id,
             "config_changed": quote.config_changed,
             "target_config": (
