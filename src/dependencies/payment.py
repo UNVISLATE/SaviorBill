@@ -843,6 +843,7 @@ class PayMngr:
             )
             return
 
+        acc = await lock_account(self.s, payment.account_id) or acc
         if acc is not None:
             acc.balance += credited
         payment.private_data = {
@@ -866,88 +867,13 @@ class PayMngr:
             },
         )
 
-    async def _settle(self, payment: UserPaymentsModel, priv: dict) -> None:
-        """Провести успешный платёж: баланс или выдача оплаченной услуги."""
-        if priv.get("external_id"):
-            payment.external_id = str(priv["external_id"])
-
-        paid_currency = priv.get("paid_currency")
-        if paid_currency and str(paid_currency).strip().upper() != payment.currency.strip().upper():
-            payment.status = PayStatus.REVIEW
-            payment.private_data = {
-                **(payment.private_data or {}),
-                "review_reason": "currency_mismatch",
-                "expected_currency": payment.currency,
-                "paid_currency": str(paid_currency),
-            }
-            await audit(
-                self.s,
-                action="payment.currency_mismatch",
-                target_type="payment",
-                target_id=payment.id,
-                result="warn",
-                meta={"expected": payment.currency, "got": str(paid_currency)},
-            )
-            return
-
-        raw_paid = priv.get("paid_amount")
-        actual_paid: Decimal | None = None
-        if raw_paid is not None and str(raw_paid).strip() != "":
-            try:
-                actual_paid = Decimal(str(raw_paid).strip())
-            except (InvalidOperation, ValueError):
-                payment.status = PayStatus.REVIEW
-                payment.private_data = {
-                    **(payment.private_data or {}),
-                    "review_reason": "invalid_paid_amount",
-                    "raw_paid_amount": str(raw_paid)[:64],
-                }
-                return
-
-        if actual_paid is not None and (
-            not actual_paid.is_finite() or actual_paid <= Decimal("0")
-        ):
-            payment.status = PayStatus.REVIEW
-            payment.private_data = {
-                **(payment.private_data or {}),
-                "review_reason": "invalid_paid_amount",
-                "paid": str(actual_paid),
-            }
-            await audit(
-                self.s,
-                action="payment.invalid_paid_amount",
-                target_type="payment",
-                target_id=payment.id,
-                result="warn",
-                meta={"paid": str(actual_paid), "target": str(payment.target)},
-            )
-            return
-
-        if payment.target in (PayTarget.SERVICE, PayTarget.RENEW, PayTarget.UPGRADE):
-            if actual_paid is not None and actual_paid < payment.amount:
-                payment.status = PayStatus.REVIEW
-                payment.private_data = {
-                    **(payment.private_data or {}),
-                    "review_reason": "underpayment",
-                    "expected": str(payment.amount),
-                    "paid": str(actual_paid),
-                }
-                await audit(
-                    self.s,
-                    action="payment.underpayment",
-                    target_type="payment",
-                    target_id=payment.id,
-                    result="warn",
-                    meta={"expected": str(payment.amount), "paid": str(actual_paid)},
-                )
-                return
-
-        payment.status = PayStatus.PAID
-        payment.paid_at = utc_now()
-
-        acc = await lock_account(self.s, payment.account_id)
-        credited = await self._credited_amount(payment, actual_paid=actual_paid)
-
+    async def _fulfill(
+        self,
+        payment: UserPaymentsModel,
+        acc: UserModel | None,
+        credited: Decimal,
+    ) -> None:
+        """Идемпотентно выдать/продлить/апгрейдить оплаченную услугу."""
         if payment.target == PayTarget.SERVICE and payment.user_svc_id:
             usvc = await self.s.get(UserServicesModel, payment.user_svc_id)
             if usvc is None:
@@ -1067,6 +993,123 @@ class PayMngr:
             # пополнение баланса
             if acc is not None:
                 acc.balance += credited
+
+    async def _settle(self, payment: UserPaymentsModel, priv: dict) -> None:
+        """Провести успешный платёж: баланс или выдача оплаченной услуги."""
+        if priv.get("external_id"):
+            payment.external_id = str(priv["external_id"])
+
+        paid_currency = priv.get("paid_currency")
+        if paid_currency and str(paid_currency).strip().upper() != payment.currency.strip().upper():
+            payment.status = PayStatus.REVIEW
+            payment.private_data = {
+                **(payment.private_data or {}),
+                "review_reason": "currency_mismatch",
+                "expected_currency": payment.currency,
+                "paid_currency": str(paid_currency),
+            }
+            await audit(
+                self.s,
+                action="payment.currency_mismatch",
+                target_type="payment",
+                target_id=payment.id,
+                result="warn",
+                meta={"expected": payment.currency, "got": str(paid_currency)},
+            )
+            return
+
+        raw_paid = priv.get("paid_amount")
+        actual_paid: Decimal | None = None
+        if raw_paid is not None and str(raw_paid).strip() != "":
+            try:
+                actual_paid = Decimal(str(raw_paid).strip())
+            except (InvalidOperation, ValueError):
+                payment.status = PayStatus.REVIEW
+                payment.private_data = {
+                    **(payment.private_data or {}),
+                    "review_reason": "invalid_paid_amount",
+                    "raw_paid_amount": str(raw_paid)[:64],
+                }
+                return
+
+        if actual_paid is not None and (
+            not actual_paid.is_finite() or actual_paid <= Decimal("0")
+        ):
+            payment.status = PayStatus.REVIEW
+            payment.private_data = {
+                **(payment.private_data or {}),
+                "review_reason": "invalid_paid_amount",
+                "paid": str(actual_paid),
+            }
+            await audit(
+                self.s,
+                action="payment.invalid_paid_amount",
+                target_type="payment",
+                target_id=payment.id,
+                result="warn",
+                meta={"paid": str(actual_paid), "target": str(payment.target)},
+            )
+            return
+
+        if payment.target in (PayTarget.SERVICE, PayTarget.RENEW, PayTarget.UPGRADE):
+            if actual_paid is not None and actual_paid < payment.amount:
+                payment.status = PayStatus.REVIEW
+                payment.private_data = {
+                    **(payment.private_data or {}),
+                    "review_reason": "underpayment",
+                    "expected": str(payment.amount),
+                    "paid": str(actual_paid),
+                }
+                await audit(
+                    self.s,
+                    action="payment.underpayment",
+                    target_type="payment",
+                    target_id=payment.id,
+                    result="warn",
+                    meta={"expected": str(payment.amount), "paid": str(actual_paid)},
+                )
+                return
+
+        payment.status = PayStatus.PAID
+        payment.paid_at = utc_now()
+
+        acc = await lock_account(self.s, payment.account_id)
+        credited = await self._credited_amount(payment, actual_paid=actual_paid)
+
+        # Фиксируем подтверждение оплаты до выдачи. Иначе ошибка Lua/выдачи
+        # откатывает PAID, провайдер ретраит вебхук и платёж застревает в pending.
+        await self.s.commit()
+        try:
+            await self._fulfill(payment, acc, credited)
+        except Exception as exc:  # noqa: BLE001 — PAID уже подтверждён провайдером
+            usvc = None
+            if payment.user_svc_id:
+                usvc = await self.s.get(UserServicesModel, payment.user_svc_id)
+            if usvc is not None and usvc.status not in (
+                UsvcStatus.ACTIVE,
+                UsvcStatus.CANCELLED,
+                UsvcStatus.EXPIRED,
+            ):
+                usvc.status = UsvcStatus.FAILED
+                usvc.error = str(exc)[:512]
+                await schedule_delivery_retry(self.s, usvc.id, utc_now())
+            payment.status = PayStatus.REVIEW
+            payment.private_data = {
+                **(payment.private_data or {}),
+                "review_reason": "fulfillment_error",
+                "fulfillment_error": str(exc)[:512],
+            }
+            await audit(
+                self.s,
+                action="payment.fulfillment_error",
+                target_type="payment",
+                target_id=payment.id,
+                result="warn",
+                meta={"target": str(payment.target), "error": str(exc)[:256]},
+            )
+            await self.s.commit()
+            return
+        await self.s.commit()
 
     async def _credited_amount(
         self, payment: UserPaymentsModel, actual_paid: Decimal | None = None
