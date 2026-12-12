@@ -15,7 +15,10 @@
 | `refunded` | `_apply_refund` | админка, аналитика | Провайдер подтвердил возврат. |
 | `failed` | `PayMngr.create` при ошибке провайдера | админка | Счёт не создан/провайдер отказал. |
 | `cancelled` | callback `cancelled` | админка | Платёж отменён провайдером. |
-| `wait` | `BillingExecutor` после max recheck | только админский recheck | Legacy-тупик; в Stage 4 заменяется на `review`/`expired`. |
+
+После `BILLING_PAY_RECHECK_MAX` безрезультатных `check` платёж переходит в
+`review`, создаётся задача `payment_review`. Отдельного статуса `wait` больше
+нет.
 
 ### Переходы
 
@@ -25,7 +28,6 @@ pending -> failed
 pending -> cancelled
 pending -> review
 paid -> review (ошибка выдачи/promo)
-wait -> pending (ручной recheck)
 ```
 
 ### Где используется
@@ -73,8 +75,9 @@ wait -> pending (ручной recheck)
 | `reconfigure` | `apply_renew`/config change | Сменить конфиг. | Система. |
 | `upgrade` | `apply_upgrade`, refund revert | Сменить тариф. | Система после оплаты. |
 
-Legacy: `ServiceModel.actions`/`Order.actions` не заполняются; в Stage 4
-удаляются или заполняются из manifest.
+`ServiceModel.actions`/`Order.actions` удалены: перечень действий больше не
+хранится снимком в услуге. Источник истины для Lua — `lua_scripts.actions`;
+жизненный цикл ядра задаётся `ServiceAction`.
 
 ## 4. Действия платежей (`PayAction`)
 
@@ -99,8 +102,15 @@ Legacy: `ServiceModel.actions`/`Order.actions` не заполняются; в S
 - `PromoKind`: `bonus`, `discount`, `service`.
 - `DiscountType`: `percent`, `fixed`.
 - `PromoCodesModel.used_count`, `max_uses`, `valid_to`, `is_active`.
-- `PromoUseModel` — факт использования; `order_id` связывает с услугой.
-- В Stage 4 планируется резерв `PromoUse` на pending с TTL.
+- `PromoUseModel` — подтверждённый факт использования; `order_id` связывает с услугой.
+- `PromoReservationsModel` — активный резерв pending-заказа:
+  `promocode_id`, `account_id`, `order_id`, `expires_at`.
+- `reserve()` занимает квоту (`used_count += 1`) на время оплаты; повторный
+  checkout того же заказа продлевает TTL, другой заказ того же пользователя
+  получает `409`.
+- Истечение (`promo_expire`) или fail/cancel платежа освобождают резерв;
+  подтверждённая оплата превращает его в `PromoUseModel` без повторного
+  увеличения `used_count`.
 
 ## 7. Ключи
 
