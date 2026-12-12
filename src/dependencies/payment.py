@@ -329,6 +329,14 @@ class PayMngr:
             if priv.get("refunded"):
                 await self._apply_refund(payment, priv)
                 transitioned = True
+            elif (
+                payment.target in (PayTarget.SERVICE, PayTarget.RENEW, PayTarget.UPGRADE)
+                and (payment.private_data or {}).get("fulfilled_payment_id")
+                != payment.id
+            ):
+                # PAID успел закоммититься, а финальный commit выдачи — нет.
+                await self._resume_fulfillment(payment)
+                transitioned = True
             else:
                 return payment  # идемпотентность
         elif priv.get("paid"):
@@ -1068,6 +1076,49 @@ class PayMngr:
             if acc is not None:
                 acc.balance += credited
 
+    async def _resume_fulfillment(self, payment: UserPaymentsModel) -> None:
+        """Повторно выполнить выдачу для PAID-платежа без маркера завершения."""
+        acc = await lock_account(self.s, payment.account_id)
+        credited = (
+            payment.base_amount
+            if payment.base_amount is not None
+            else payment.amount
+        )
+        try:
+            await self._fulfill(payment, acc, credited)
+        except Exception as exc:  # noqa: BLE001 — PAID уже подтверждён провайдером
+            usvc = None
+            if payment.user_svc_id:
+                usvc = await self.s.get(UserServicesModel, payment.user_svc_id)
+            if usvc is not None and usvc.status not in (
+                UsvcStatus.ACTIVE,
+                UsvcStatus.CANCELLED,
+                UsvcStatus.EXPIRED,
+            ):
+                usvc.status = UsvcStatus.FAILED
+                usvc.error = str(exc)[:512]
+                await schedule_delivery_retry(self.s, usvc.id, utc_now())
+            payment.status = PayStatus.REVIEW
+            payment.private_data = {
+                **(payment.private_data or {}),
+                "review_reason": "fulfillment_error",
+                "fulfillment_error": str(exc)[:512],
+            }
+            await audit(
+                self.s,
+                action="payment.fulfillment_error",
+                target_type="payment",
+                target_id=payment.id,
+                result="warn",
+                meta={"target": str(payment.target), "error": str(exc)[:256]},
+            )
+            return
+        if payment.status == PayStatus.PAID:
+            payment.private_data = {
+                **(payment.private_data or {}),
+                "fulfilled_payment_id": payment.id,
+            }
+
     async def _settle(self, payment: UserPaymentsModel, priv: dict) -> None:
         """Провести успешный платёж: баланс или выдача оплаченной услуги."""
         if priv.get("external_id"):
@@ -1197,6 +1248,11 @@ class PayMngr:
             )
             await self.s.commit()
             return
+        if payment.status == PayStatus.PAID:
+            payment.private_data = {
+                **(payment.private_data or {}),
+                "fulfilled_payment_id": payment.id,
+            }
         await self.s.commit()
 
     async def _credited_amount(

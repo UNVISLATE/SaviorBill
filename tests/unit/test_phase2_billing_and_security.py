@@ -186,6 +186,7 @@ async def test_pay_mngr_settle_reads_promocode_id_before_deliver(monkeypatch):
         status=PayStatus.PENDING,
         paid_at=None,
         external_id=None,
+        private_data={},
     )
 
     await mngr._settle(payment, {"paid": True, "paid_amount": ""})

@@ -126,6 +126,33 @@ async def test_fulfillment_error_keeps_payment_paid_and_sets_review(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_resume_fulfillment_marks_paid_payment(monkeypatch):
+    mngr, acc, session = _mngr("balance")
+    usvc = SimpleNamespace(
+        id=10,
+        service_id=2,
+        status="pending",
+        error=None,
+        private_data={},
+        expires_at=None,
+    )
+    service = SimpleNamespace(id=2)
+    session.get = AsyncMock(side_effect=[usvc, service])
+    monkeypatch.setattr("dependencies.payment.lock_account", AsyncMock(return_value=acc))
+    monkeypatch.setattr("dependencies.payment.audit", AsyncMock())
+    deliver = AsyncMock()
+    monkeypatch.setattr("dependencies.payment.UserServicesMngr.deliver", deliver)
+    payment = _payment()
+    payment.status = PayStatus.PAID
+    payment.private_data = {}
+
+    await mngr._resume_fulfillment(payment)
+
+    deliver.assert_awaited_once()
+    assert payment.private_data["fulfilled_payment_id"] == payment.id
+
+
+@pytest.mark.asyncio
 async def test_missing_user_svc_id_for_service_does_not_credit_balance(monkeypatch):
     mngr, acc, _ = _mngr("balance")
     monkeypatch.setattr("dependencies.payment.lock_account", AsyncMock(return_value=acc))
