@@ -171,7 +171,9 @@ paid -> review (ошибка выдачи/promo)
 - `/api/media/jobs/{job_id}/progress/tail` — realtime-прогресс ffmpeg.
 
 REST-опрос в админке остаётся fallback'ом на случай разрыва WS/пропущенного
-события; WS даёт мгновенную реакцию, polling — eventual consistency.
+события; WS даёт мгновенную реакцию, polling — eventual consistency. Пока WS
+подключён, список и счётчики сверяются раз в 60 секунд; при разрыве интервал
+снижается до 15 секунд и возвращается обратно после переподключения.
 
 ## 9. Планировщик (`scheduled_tasks`)
 

@@ -11,8 +11,9 @@ import {
 } from "lucide-react"
 
 import { api } from "@/api/api.ts"
-import { getErrorDetail } from "@/lib/api-error.ts"
+import { getErrorDetail, getErrorStatus } from "@/lib/api-error.ts"
 import { useAuth } from "@/hooks/use-auth"
+import { useOperationsSocketConnected } from "@/hooks/use-admin-operations-feed"
 import { useProfileDialog } from "@/hooks/use-profile-dialog"
 import { useDataTableQuery } from "@/hooks/use-data-table"
 import { DataTable, type DataTableColumn } from "@/components/data-table/DataTable"
@@ -62,6 +63,11 @@ interface OperationsSummary {
   open: number
   in_progress: number
   critical: number
+}
+
+interface PaymentActionVars {
+  paymentId: number
+  taskId?: number
 }
 
 const TYPE_LABEL: Record<string, string> = {
@@ -169,11 +175,13 @@ export function OperationsPage() {
   const { openUserProfile } = useProfileDialog()
   const qc = useQueryClient()
   const table = useDataTableQuery()
+  const wsConnected = useOperationsSocketConnected()
   const [selected, setSelected] = useState<AdminTask | null>(null)
   const [notes, setNotes] = useState("")
   const [resolution, setResolution] = useState("resolved")
   const [tab, setTab] = useState("general")
   const [actionResult, setActionResult] = useState<string | null>(null)
+  const [touched, setTouched] = useState<Set<number>>(() => new Set())
   const canResolve = can("operations.resolve")
   const canRecheck = can("purchases.recheck")
   const canRefund = can("purchases.refund")
@@ -191,15 +199,25 @@ export function OperationsPage() {
           },
         })
       ).data,
-    refetchInterval: 15_000,
+    refetchInterval: wsConnected ? 60_000 : 15_000,
     placeholderData: (prev) => prev,
   })
 
   const { data: summary } = useQuery<OperationsSummary>({
     queryKey: ["admin-operations-summary"],
     queryFn: async () => (await api.get("/v1/admin/operations/summary")).data,
-    refetchInterval: 30_000,
+    refetchInterval: wsConnected ? 60_000 : 15_000,
   })
+
+  const markTouched = (taskId?: number) => {
+    if (taskId == null) return
+    setTouched((prev) => {
+      if (prev.has(taskId)) return prev
+      const next = new Set(prev)
+      next.add(taskId)
+      return next
+    })
+  }
 
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ["admin-operations"] })
@@ -211,8 +229,11 @@ export function OperationsPage() {
     try {
       const { data: fresh } = await api.get<AdminTask>(`/v1/admin/operations/${taskId}`)
       setSelected(fresh)
-    } catch {
-      // Задача могла закрыться параллельно — список обновится по invalidate.
+    } catch (e: unknown) {
+      // 404 — задачу закрыли параллельно; список обновится по invalidate.
+      if (getErrorStatus(e) !== 404) {
+        toastError("Не удалось обновить задачу", getErrorDetail(e))
+      }
     }
   }
 
@@ -246,9 +267,10 @@ export function OperationsPage() {
   })
 
   const recheck = useMutation({
-    mutationFn: async (paymentId: number) =>
+    mutationFn: async ({ paymentId }: PaymentActionVars) =>
       api.post(`/v1/admin/purchases/${paymentId}/recheck`),
-    onSuccess: async () => {
+    onSuccess: async (_data, vars) => {
+      markTouched(vars.taskId)
       toastSuccess("Платёж перепроверен")
       setActionResult("Платёж перепроверен. Проверьте новый статус.")
       invalidate()
@@ -258,9 +280,10 @@ export function OperationsPage() {
   })
 
   const refund = useMutation({
-    mutationFn: async (paymentId: number) =>
+    mutationFn: async ({ paymentId }: PaymentActionVars) =>
       api.post(`/v1/admin/purchases/${paymentId}/refund`),
-    onSuccess: async () => {
+    onSuccess: async (_data, vars) => {
+      markTouched(vars.taskId)
       toastSuccess("Возврат через провайдера инициирован")
       setActionResult("Возврат через провайдера инициирован.")
       invalidate()
@@ -270,9 +293,10 @@ export function OperationsPage() {
   })
 
   const refundToBalance = useMutation({
-    mutationFn: async (paymentId: number) =>
+    mutationFn: async ({ paymentId }: PaymentActionVars) =>
       api.post(`/v1/admin/purchases/${paymentId}/refund-to-balance`),
-    onSuccess: async () => {
+    onSuccess: async (_data, vars) => {
+      markTouched(vars.taskId)
       toastSuccess("Средства зачислены на баланс")
       setActionResult("Средства зачислены на баланс пользователя.")
       invalidate()
@@ -353,7 +377,7 @@ export function OperationsPage() {
                 {task.payment_status ?? task.order_status}
               </Badge>
             )}
-            {isEdited(task) && (
+            {(isEdited(task) || touched.has(task.id)) && (
               <Badge variant="outline" className="text-[10px] text-muted-foreground">
                 изменено
               </Badge>
@@ -414,7 +438,10 @@ export function OperationsPage() {
                 title="Проверить платёж"
                 onClick={(e) => {
                   e.stopPropagation()
-                  recheck.mutate(task.payment_id as number)
+                  recheck.mutate({
+                    paymentId: task.payment_id as number,
+                    taskId: task.id,
+                  })
                 }}
                 disabled={recheck.isPending}
               >
@@ -428,7 +455,10 @@ export function OperationsPage() {
                 title="Вернуть деньги"
                 onClick={(e) => {
                   e.stopPropagation()
-                  refund.mutate(task.payment_id as number)
+                  refund.mutate({
+                    paymentId: task.payment_id as number,
+                    taskId: task.id,
+                  })
                 }}
                 disabled={refund.isPending}
               >
@@ -453,7 +483,16 @@ export function OperationsPage() {
         ),
       },
     ],
-    [openUserProfile, canRecheck, canRefund, canResolve, recheck, refund, resolve],
+    [
+      openUserProfile,
+      canRecheck,
+      canRefund,
+      canResolve,
+      recheck,
+      refund,
+      resolve,
+      touched,
+    ],
   )
 
   return (
@@ -512,9 +551,24 @@ export function OperationsPage() {
         open={selected !== null}
         onOpenChange={(v) => !v && setSelected(null)}
         title={
-          selected
-            ? TYPE_LABEL[selected.task_type] ?? selected.task_type
-            : "Задача"
+          selected ? (
+            <span className="flex flex-wrap items-center gap-2">
+              {TYPE_LABEL[selected.task_type] ?? selected.task_type}
+              <Badge variant={SEVERITY_VARIANT[selected.severity] ?? "outline"}>
+                {selected.severity}
+              </Badge>
+              {(isEdited(selected) || touched.has(selected.id)) && (
+                <Badge
+                  variant="outline"
+                  className="text-[10px] text-muted-foreground"
+                >
+                  изменено
+                </Badge>
+              )}
+            </span>
+          ) : (
+            "Задача"
+          )
         }
         description={
           selected
@@ -542,9 +596,6 @@ export function OperationsPage() {
                             <p className="mt-1 text-xs text-muted-foreground">
                               {reasonHelp(selected) ??
                                 "Причина не распознана; смотрите технические детали и audit."}
-                            </p>
-                            <p className="mt-1 font-mono text-[10px] text-muted-foreground/70">
-                              {reasonOf(selected)}
                             </p>
                           </div>
                         </div>
@@ -705,7 +756,10 @@ export function OperationsPage() {
                                 variant="outline"
                                 size="sm"
                                 onClick={() =>
-                                  recheck.mutate(selected.payment_id as number)
+                                  recheck.mutate({
+                                    paymentId: selected.payment_id as number,
+                                    taskId: selected.id,
+                                  })
                                 }
                                 disabled={recheck.isPending}
                               >
@@ -725,7 +779,10 @@ export function OperationsPage() {
                                   variant="outline"
                                   size="sm"
                                   onClick={() =>
-                                    refund.mutate(selected.payment_id as number)
+                                    refund.mutate({
+                                      paymentId: selected.payment_id as number,
+                                      taskId: selected.id,
+                                    })
                                   }
                                   disabled={refund.isPending}
                                 >
@@ -736,9 +793,10 @@ export function OperationsPage() {
                                   variant="outline"
                                   size="sm"
                                   onClick={() =>
-                                    refundToBalance.mutate(
-                                      selected.payment_id as number
-                                    )
+                                    refundToBalance.mutate({
+                                      paymentId: selected.payment_id as number,
+                                      taskId: selected.id,
+                                    })
                                   }
                                   disabled={refundToBalance.isPending}
                                 >
@@ -831,6 +889,9 @@ export function OperationsPage() {
                       <p className="text-xs text-muted-foreground">
                         Payload задачи и техническая причина — для диагностики.
                       </p>
+                      <p className="font-mono text-[11px] text-muted-foreground">
+                        reason: {reasonOf(selected)}
+                      </p>
                       <pre className="max-h-64 overflow-auto rounded-md border bg-muted/40 p-3 text-[11px]">
                         {JSON.stringify(selected.payload ?? {}, null, 2)}
                       </pre>
@@ -861,29 +922,23 @@ export function OperationsPage() {
                 <XCircle className="size-3.5" />
                 Игнорировать
               </Button>
-              {actionResult ? (
-                <>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setSelected(null)}
-                  >
-                    Оставить открытой
-                  </Button>
-                  <Button
-                    size="sm"
-                    onClick={() => selected && resolve.mutate(selected)}
-                    disabled={!canResolve || resolve.isPending}
-                  >
-                    <CheckCircle2 className="size-3.5" />
-                    Закрыть задачу
-                  </Button>
-                </>
-              ) : (
-                <p className="text-xs text-muted-foreground">
-                  Сначала выполните действие или закройте задачу из таблицы.
-                </p>
+              {actionResult && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setSelected(null)}
+                >
+                  Оставить открытой
+                </Button>
               )}
+              <Button
+                size="sm"
+                onClick={() => selected && resolve.mutate(selected)}
+                disabled={!canResolve || resolve.isPending || selected === null}
+              >
+                <CheckCircle2 className="size-3.5" />
+                Закрыть задачу
+              </Button>
             </div>
           </div>
         }
