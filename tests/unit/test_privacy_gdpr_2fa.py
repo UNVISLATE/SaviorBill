@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import HTTPException
 
-from api.v1.user.gdpr import _cooldown_remaining_sec
+from api.v1.user.gdpr import GdprDeleteRequest, _cooldown_remaining_sec, gdpr_delete
 from api.v1.user.twofa import twofa_disable, twofa_email_reset_request
 from schemas.auth import TwoFADisable
 from security.owner_guard import assert_can_reset_twofa, is_staff_account
@@ -104,6 +104,34 @@ async def test_twofa_email_reset_disabled_by_default():
             acc=acc, mngr=mngr, settings=settings, vk=vk, sender=sender
         )
     assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_gdpr_delete_requires_password_or_2fa():
+    acc = SimpleNamespace(
+        id=1,
+        email="user@example.com",
+        totp_enabled=False,
+        has_pass=False,
+        pass_hash=None,
+        role=SimpleNamespace(key="user", is_protected=False),
+    )
+    settings = SimpleNamespace(get_bool=AsyncMock(return_value=True))
+    mngr = SimpleNamespace(s=AsyncMock())
+    tokens = SimpleNamespace(revoke_all_sessions=AsyncMock())
+
+    with pytest.raises(HTTPException) as exc:
+        await gdpr_delete(
+            request=SimpleNamespace(),
+            body=GdprDeleteRequest(confirm=True),
+            acc=acc,
+            mngr=mngr,
+            settings=settings,
+            tokens=tokens,
+        )
+
+    assert exc.value.status_code == 403
+    tokens.revoke_all_sessions.assert_not_awaited()
 
 
 def test_gdpr_cooldown_remaining_sec():

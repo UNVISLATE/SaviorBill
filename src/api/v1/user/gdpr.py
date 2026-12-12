@@ -18,13 +18,15 @@ from dependencies.rbac import require_perm
 from dependencies.sec import make_secbox
 from dependencies.settings import SystemSettingsMngr, get_settings_mngr
 from dependencies.valkey import get_valkey_client
+from enums import BaseRole
 from models.account_email_history import AccountEmailHistoryMngr
+from models.app_tokens import AppTokensMngr
 from models.user import UserMngr, UserModel
 from models.user_oauth import UserOauthModel
 from models.user_payments import UserPaymentsModel
 from models.user_services import UserServicesModel
 from security.owner_guard import assert_account_deletable
-from security.sec.pwd import verify_pass
+from security.sec.pwd import verify_pass_async
 from services.audit import audit
 from services.auth import TokenSvc
 from services.twofa import TotpSvc
@@ -273,8 +275,13 @@ async def gdpr_delete(
         ):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid 2FA code")
     elif acc.has_pass:
-        if not body.password or not verify_pass(acc.pass_hash, body.password):
+        if not body.password or not await verify_pass_async(acc.pass_hash, body.password):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid password")
+    else:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "set a password or enable 2FA before account erasure",
+        )
 
     # Анонимизация ПДн с сохранением целостности финансовых/бухгалтерских записей.
     acc.login = f"deleted_{acc.id}_{secrets.token_hex(4)}"
@@ -284,9 +291,10 @@ async def gdpr_delete(
     acc.totp_secret = None
     acc.totp_enabled = False
     acc.totp_recovery = []
-    acc.is_active = False
+    await mngr.set_role_key(acc, BaseRole.BANNED)
 
     await mngr.s.execute(delete(UserOauthModel).where(UserOauthModel.account_id == acc.id))
+    await AppTokensMngr(mngr.s).revoke_all_for_account(acc.id, acc.id)
     from models.account_email_history import AccountEmailHistoryModel
 
     await mngr.s.execute(
