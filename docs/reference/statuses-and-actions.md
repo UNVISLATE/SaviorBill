@@ -145,12 +145,16 @@ paid -> review (ошибка выдачи/promo)
 - `refund_unconfirmed` — провайдер не подтвердил возврат.
 
 Админ-страница `/operations` (`adminui/src/pages/operations/OperationsPage.tsx`)
-читает `GET /v1/admin/operations` (Page + контекст клиента/услуги/платежа)
+читает `GET /v1/admin/operations` (Page + контекст клиента/услуги/платежа:
+провайдер, назначение, даты создания/оплаты, базовая сумма и external id)
 и `GET /v1/admin/operations/summary` (счётчики для бейджа).
+Диалог задачи использует общий `TabbedDialog`: «Общее», «Платёж», «Заказ».
+Причина показывается тегом с tooltip, raw `payload.reason` и JSON — в
+раскрывающемся блоке технических данных внутри «Общего».
 Задачи закрываются через `resolve/ignore` (`operations.read`/`operations.resolve`).
-Для `ref_type=payment` доступны `recheck`, `refund` (провайдер) и
-`refund-to-balance` (только для service-платежей без активной услуги).
-Для `ref_type=user_service` — переход в заказ. Действия заказа:
+Для `ref_type=payment` доступны `recheck` и единое меню возврата:
+`refund` (провайдер) или `refund-to-balance` (только для service-платежей без
+активной услуги). Для `ref_type=user_service` — переход в заказ. Действия заказа:
 `POST /v1/admin/orders/{id}/action` (`stop`, `start`, `freeze`, `unfreeze`) и
 `POST /v1/admin/orders/{id}/retry` для `failed`/`provisioning` (право
 `orders.action`).
