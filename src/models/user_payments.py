@@ -1,4 +1,4 @@
-"""Платёж пользователя (UserPaymentsModel) + менеджер (UserPaymentsMngr)."""
+"""Платёж пользователя (UserPaymentsModel)."""
 
 from __future__ import annotations
 
@@ -13,9 +13,7 @@ from sqlalchemy import (
     JSON,
     Numeric,
     String,
-    select,
 )
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from models import Base
@@ -97,57 +95,4 @@ class UserPaymentsModel(Base):
         return pub.get("pay_url") or pub.get("payment_url") or pub.get("url")
 
 
-class UserPaymentsMngr:
-    """Базовый data-access для платежей пользователей."""
-
-    def __init__(self, session: AsyncSession) -> None:
-        self.s = session
-
-    async def by_id(self, payment_id: int) -> UserPaymentsModel | None:
-        return await self.s.get(UserPaymentsModel, payment_id)
-
-    async def by_external_id(
-        self, provider: str, external_id: str
-    ) -> UserPaymentsModel | None:
-        return await self.s.scalar(
-            select(UserPaymentsModel).where(
-                UserPaymentsModel.provider == provider,
-                UserPaymentsModel.external_id == external_id,
-            )
-        )
-
-    async def list_for_account(
-        self, account_id: int, limit: int = 50
-    ) -> list[UserPaymentsModel]:
-        rows = await self.s.scalars(
-            select(UserPaymentsModel)
-            .where(UserPaymentsModel.account_id == account_id)
-            .order_by(UserPaymentsModel.id.desc())
-            .limit(limit)
-        )
-        return list(rows)
-
-    async def create(
-        self,
-        account_id: int,
-        provider: str,
-        amount: Decimal,
-        *,
-        currency: str = "RUB",
-        target: str = PayTarget.BALANCE,
-        user_svc_id: int | None = None,
-    ) -> UserPaymentsModel:
-        payment = UserPaymentsModel(
-            account_id=account_id,
-            provider=provider,
-            amount=amount,
-            currency=currency,
-            target=target,
-            user_svc_id=user_svc_id,
-        )
-        self.s.add(payment)
-        await self.s.flush()
-        return payment
-
-
-__all__ = ["UserPaymentsModel", "UserPaymentsMngr"]
+__all__ = ["UserPaymentsModel"]

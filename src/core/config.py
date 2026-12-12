@@ -140,9 +140,6 @@ class AppConfig(BaseSettings):
 
     # Бэкенд секретов (file|aws|gcp|azure|vault)
     SECRETS_BACKEND: str = Field(default="file")
-    # Совместимость для старых конфигураций. При внешнем SECRETS_BACKEND
-    # ENV fallback всё равно запрещён; file backend штатно принимает ENV.
-    SECRETS_ALLOW_ENV_FALLBACK: bool = Field(default=False)
     SECRETS_PREFIX: str = Field(default="saviorbill/")
     # Облачные координаты (нужны только для соответствующего бэкенда).
     SECRETS_AWS_REGION: str | None = Field(default=None)

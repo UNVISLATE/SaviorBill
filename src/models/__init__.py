@@ -16,7 +16,7 @@ from .service_attachment import ServiceAttachmentModel, ServiceAttachmentMngr
 from .service_keys import ServiceKeysModel, ServiceKeysMngr
 from .user_services import UserServicesModel, UserServicesMngr
 from .payment_providers import PaymentProvidersModel, PaymentProvidersMngr
-from .user_payments import UserPaymentsModel, UserPaymentsMngr
+from .user_payments import UserPaymentsModel
 from .promo_codes import PromoCodesModel, PromoCodesMngr
 from .promo_catalogs import PromoCatalogsModel, PromoCatalogsMngr
 from .promo_use import PromoUseModel
@@ -60,7 +60,6 @@ __all__ = [
     "PaymentProvidersModel",
     "PaymentProvidersMngr",
     "UserPaymentsModel",
-    "UserPaymentsMngr",
     "PromoCodesModel",
     "PromoCodesMngr",
     "PromoCatalogsModel",
