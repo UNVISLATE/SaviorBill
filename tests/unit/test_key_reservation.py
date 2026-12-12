@@ -110,10 +110,12 @@ async def test_create_pending_key_order_reserves_when_ttl_mode(monkeypatch):
     usvc = await mngr.create(
         SimpleNamespace(id=1),
         service,
+        params={"steam_login": "player"},
         charge=False,
         deliver=False,
     )
 
+    assert usvc.order_params == {"steam_login": "player"}
     reserve.assert_awaited_once_with(3, usvc.id, 600)
 
 

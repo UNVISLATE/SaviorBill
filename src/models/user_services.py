@@ -94,6 +94,11 @@ class UserServicesModel(Base):
     order_config: Mapped[dict] = mapped_column(
         JSON, default=dict, server_default="{}", nullable=False
     )
+    # Параметры заказа, которые нужны Lua-скрипту при отложенной выдаче
+    # (provider-paid заказ перезагружается из БД в _settle).
+    order_params: Mapped[dict] = mapped_column(
+        JSON, default=dict, server_default="{}", nullable=False
+    )
     # Отложенная смена тарифа/параметров на следующий период.
     pending_order_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     pending_apply_at: Mapped[datetime | None] = mapped_column(
@@ -295,14 +300,15 @@ class UserServicesMngr:
             discount=discount,
             duration=duration,
             order_config=order_config,
+            order_params=merged,
             actions=list(service.actions or []),
             private_data={
                 "charged_bonus": str(charged_bonus),
                 "charged_balance": str(charged_balance),
             } if charge else {},
         )
-        # Кастом-параметры заказа передаём в доставку транзитно (не храним в БД).
-        usvc.order_params = merged
+        # effective_settings нужен только в момент создания; order_params
+        # сохраняются в БД для отложенной provider-paid выдачи.
         usvc.effective_settings = resolved.effective_settings
         self.s.add(usvc)
         await self.s.flush()
