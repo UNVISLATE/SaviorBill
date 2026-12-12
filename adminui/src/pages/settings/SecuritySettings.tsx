@@ -48,7 +48,6 @@ interface CatalogPublicSettings {
   enabled: boolean
   limit_max_guest?: number
   limit_max_auth?: number
-  limit_max?: number
   limit_step: number
   cache_ttl_sec: number
 }
@@ -166,7 +165,7 @@ export function SecuritySettings() {
       void qc.invalidateQueries({ queryKey: ["system-cache-stats"] })
       setCatalogDraft(null)
       if (data) {
-        const gMax = data.catalog_public.limit_max_guest ?? data.catalog_public.limit_max ?? 20
+        const gMax = data.catalog_public.limit_max_guest ?? 20
         const aMax = data.catalog_public.limit_max_auth ?? 100
         toastSuccess(
           `Параметры каталога обновлены (кэш: ${data.catalog_public.enabled ? "вкл" : "выкл"}, гости: ${gMax}, клиенты: ${aMax})`
@@ -189,7 +188,6 @@ export function SecuritySettings() {
     enabled: true,
     limit_max_guest: 20,
     limit_max_auth: 100,
-    limit_max: 20,
     limit_step: 10,
     cache_ttl_sec: 3600,
   }
@@ -336,13 +334,12 @@ export function SecuritySettings() {
                 type="number"
                 min={1}
                 max={200}
-                value={curCatalog.limit_max_guest ?? curCatalog.limit_max ?? 20}
+                value={curCatalog.limit_max_guest ?? 20}
                 onChange={(e) => {
                   const val = Number(e.target.value)
                   setCatalogDraft({
                     ...curCatalog,
                     limit_max_guest: val,
-                    limit_max: val,
                   })
                 }}
                 disabled={!canEdit}

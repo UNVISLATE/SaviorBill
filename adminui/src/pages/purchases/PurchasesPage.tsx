@@ -63,9 +63,11 @@ interface Page<T> {
 const STATUS_VARIANT: Record<string, "default" | "outline" | "destructive" | "secondary"> = {
   pending: "secondary",
   paid: "default",
+  review: "destructive",
+  refunding: "secondary",
   failed: "destructive",
   refunded: "outline",
-  wait: "destructive",
+  cancelled: "outline",
 }
 
 function PaymentDetailDialog({ payment, onOpenChange }: { payment: Payment; onOpenChange: (v: boolean) => void }) {

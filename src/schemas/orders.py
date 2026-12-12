@@ -70,10 +70,6 @@ class Order(BaseModel):
         default=None,
         description="Product display type",
     )
-    actions: list = Field(
-        default_factory=list,
-        description="Supported service actions",
-    )
     custom_actions: list[dict] = Field(
         default_factory=list,
         description="Custom service actions from catalog service settings",

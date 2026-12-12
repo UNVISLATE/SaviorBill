@@ -178,7 +178,28 @@ class BillingExecutor:
             self.cfg.BILLING_ATTEMPTS_KEY, str(pay_id), 1
         )
         if attempts_n >= self.cfg.BILLING_PAY_RECHECK_MAX:
-            payment.status = PayStatus.WAIT
+            payment.status = PayStatus.REVIEW
+            payment.private_data = {
+                **(payment.private_data or {}),
+                "review_reason": "recheck_exhausted",
+            }
+            await audit(
+                session,
+                action="payment.recheck_exhausted",
+                target_type="payment",
+                target_id=str(payment.id),
+                result="warn",
+                meta={"attempts": attempts_n},
+            )
+            from models.admin_tasks import AdminTasksMngr
+
+            await AdminTasksMngr(session).open(
+                task_type="payment_review",
+                ref_type="payment",
+                ref_id=payment.id,
+                payload={"reason": "recheck_exhausted"},
+                required_perm="purchases.review",
+            )
             await self.vk.hdel(self.cfg.BILLING_ATTEMPTS_KEY, str(pay_id))
         else:
             nxt = utc_now() + timedelta(seconds=self.cfg.BILLING_PAY_RECHECK_INTERVAL)

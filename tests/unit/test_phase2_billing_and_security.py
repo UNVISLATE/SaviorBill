@@ -56,7 +56,6 @@ async def test_create_service_with_full_discount_succeeds(monkeypatch):
         pricing_config=None,
         duration=3600,
         params={},
-        actions=[],
         settings={},
         delivery=Delivery.KEY,
     )

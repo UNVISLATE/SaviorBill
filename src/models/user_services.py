@@ -83,10 +83,6 @@ class UserServicesModel(Base):
     )
     # Длительность в секундах на момент выдачи (снимок service.duration).
     duration: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # Снимок поддерживаемых действий услуги (для фронтенда).
-    actions: Mapped[list] = mapped_column(
-        JSON, default=list, server_default="[]", nullable=False
-    )
     # Снимок выбора клиента при заказе (tier, components, form).
     order_config: Mapped[dict] = mapped_column(
         JSON, default=dict, server_default="{}", nullable=False
@@ -294,7 +290,6 @@ class UserServicesMngr:
             duration=duration,
             order_config=order_config,
             order_params=merged,
-            actions=list(service.actions or []),
             private_data={
                 "charged_bonus": str(charged_bonus),
                 "charged_balance": str(charged_balance),

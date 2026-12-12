@@ -31,7 +31,6 @@ class PayStatus:
     REVIEW = "review"
     FAILED = "failed"
     REFUNDED = "refunded"
-    WAIT = "wait"
     CANCELLED = "cancelled"
 
 

@@ -181,7 +181,6 @@ def test_f05_service_ctx_has_idempotency_key():
         status=UsvcStatus.ACTIVE,
         price=Decimal("100.00"),
         discount=Decimal("0"),
-        actions=[],
         public_data={},
         private_data={},
     )

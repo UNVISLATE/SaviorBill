@@ -38,14 +38,13 @@ async def test_services_json_columns_default_when_omitted(engine):
             text(
                 "INSERT INTO services (slug,name,price,currency,delivery,is_active) "
                 "VALUES (:slug,'Bare svc','1.00','RUB','key',true) "
-                "RETURNING params, settings, actions"
+                "RETURNING params, settings"
             ),
             {"slug": slug},
         )
-        params, settings, actions = row.one()
+        params, settings = row.one()
     assert params == {}
     assert settings == {}
-    assert actions == []
 
 
 async def test_promo_catalog_conditions_defaults_when_omitted(engine):

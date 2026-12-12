@@ -759,13 +759,6 @@ SETTINGS: tuple[SettingDef, ...] = (
     ),
     # Публичный каталог и пагинация
     SettingDef(
-        "catalog.public.limit_max",
-        None,
-        type="int",
-        group="catalog",
-        desc="Максимальный размер страницы (limit) для публичных неавторизованных запросов (legacy)",
-    ),
-    SettingDef(
         "catalog.limit_max_guest",
         None,
         type="int",

@@ -109,11 +109,6 @@ class ServiceModel(Base):
         JSON, default=dict, server_default="{}", nullable=False
     )
 
-    # Поддерживаемые действия ЖЦ (наследуются выданной услугой и отдаются фронту):
-    # ["create","renew","stop","delete","freeze"] — см. ServiceAction.
-    actions: Mapped[list] = mapped_column(
-        JSON, default=list, server_default="[]", nullable=False
-    )
     # Срок действия услуги в секундах (NULL — бессрочная). Используется billing-loop
     # для планирования истечения, если lua-шаблон сам не вернул expires_at.
     duration: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -266,6 +261,23 @@ class ServiceMngr:
             ]
         return []
 
+    async def _snapshot_manifest(
+        self, delivery: str, lua_script_id: int | None, settings: dict
+    ) -> dict:
+        """Зафиксировать манифест Lua-скрипта в настройках услуги.
+
+        Манифест — часть контракта скрипта, но услуга должна оставаться
+        самодостаточной: при откате/удалении скрипта форма заказа не должна
+        внезапно исчезнуть. Поэтому на сохранении услуги храним снимок.
+        """
+        if delivery != Delivery.LUA or not lua_script_id:
+            return settings
+        script = await self.s.get(SystemScriptsModel, lua_script_id)
+        manifest = (script.settings or {}).get("manifest") if script else None
+        if isinstance(manifest, dict) and "manifest" not in settings:
+            return {**settings, "manifest": manifest}
+        return settings
+
     async def create(self, data: dict) -> ServiceModel:
         if await self.s.scalar(
             select(ServiceModel).where(ServiceModel.slug == data["slug"])
@@ -276,8 +288,12 @@ class ServiceMngr:
         lua_script_id = data.get("lua_script_id")
         await self._validate_lua_script(delivery, lua_script_id)
         if "pricing_config" in data and isinstance(data["pricing_config"], dict):
-            # Манифест не хранится в pricing_config услуги — он резолвится динамически из скрипта/плагина
+            # Манифест не хранится в pricing_config услуги — источник истины
+            # скрипт, а в settings услуги лежит снимок для runtime.
             data["pricing_config"].pop("manifest", None)
+        data["settings"] = await self._snapshot_manifest(
+            delivery, lua_script_id, data.get("settings") or {}
+        )
 
         # Бэк автоматически подставляет минимальную цену для динамических режимов
         price_type = data.get("price_type", PriceType.FIXED)
@@ -310,6 +326,22 @@ class ServiceMngr:
             target_pt = data.get("price_type", svc.price_type)
             from schemas.service import validate_pricing_config
             data["pricing_config"] = validate_pricing_config(target_pt, data["pricing_config"])
+        if "settings" in data or "delivery" in data or "lua_script_id" in data:
+            script_changed = (
+                ("delivery" in data and data["delivery"] != svc.delivery)
+                or (
+                    "lua_script_id" in data
+                    and data["lua_script_id"] != svc.lua_script_id
+                )
+            )
+            settings = dict(data.get("settings", svc.settings or {}))
+            if script_changed:
+                settings.pop("manifest", None)
+            data["settings"] = await self._snapshot_manifest(
+                data.get("delivery", svc.delivery),
+                data.get("lua_script_id", svc.lua_script_id),
+                settings,
+            )
 
         warnings: list[str] = []
         if data.get("is_active") is False and svc.is_active:

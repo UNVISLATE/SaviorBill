@@ -207,41 +207,32 @@ def test_tiered_pricing_validation_and_resolution():
         pricing_config={
             "tiers": [
                 {
-                    "code": "1m",
-                    "title": "1 Месяц",
-                    "subtiers": [
-                        {
-                            "code": "1m_basic",
-                            "title": "1 Месяц (Basic)",
-                            "price": "199.00",
-                            "duration_days": 30,
-                            "settings_override": {"speed_limit_mbps": 50, "devices": 2},
-                        },
-                        {
-                            "code": "1m_ultra",
-                            "title": "1 Месяц (Ultra)",
-                            "price": "399.00",
-                            "duration_days": 30,
-                            "settings_override": {"speed_limit_mbps": 1000, "devices": 10},
-                        },
-                    ],
+                    "code": "1m_basic",
+                    "title": "1 Месяц (Basic)",
+                    "price": "199.00",
+                    "duration_seconds": 30 * 86400,
+                    "group": "1m",
+                    "settings_override": {"speed_limit_mbps": 50, "devices": 2},
                 },
                 {
-                    "code": "1y",
-                    "title": "1 Год",
-                    "subtiers": [
-                        {
-                            "code": "1y_ultra",
-                            "title": "1 Год (Ultra VIP)",
-                            "price": "2990.00",
-                            "duration_days": 365,
-                            "settings_override": {
-                                "speed_limit_mbps": 1000,
-                                "devices": 25,
-                                "vip_support": True,
-                            },
-                        }
-                    ],
+                    "code": "1m_ultra",
+                    "title": "1 Месяц (Ultra)",
+                    "price": "399.00",
+                    "duration_seconds": 30 * 86400,
+                    "group": "1m",
+                    "settings_override": {"speed_limit_mbps": 1000, "devices": 10},
+                },
+                {
+                    "code": "1y_ultra",
+                    "title": "1 Год (Ultra VIP)",
+                    "price": "2990.00",
+                    "duration_seconds": 365 * 86400,
+                    "group": "1y",
+                    "settings_override": {
+                        "speed_limit_mbps": 1000,
+                        "devices": 25,
+                        "vip_support": True,
+                    },
                 },
             ]
         },
@@ -273,7 +264,7 @@ def test_tiered_pricing_validation_and_resolution():
     }
     assert resolved.order_config["group"]["code"] == "1m"
     assert resolved.order_config["tier"]["code"] == "1m_ultra"
-    assert resolved.order_config["tier"]["duration_days"] == 30
+    assert resolved.order_config["tier"]["duration_seconds"] == 30 * 86400
 
 
 def test_configurable_pricing_validation_and_resolution():
@@ -390,7 +381,6 @@ def test_lua_context_order_and_form_isolation():
         price=Decimal("750.00"),
         discount=Decimal("0.00"),
         duration=None,
-        actions=[],
         public_data={},
         private_data={},
         order_config={

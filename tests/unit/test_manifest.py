@@ -282,7 +282,8 @@ def test_resolve_service_order_with_manifest_integration():
         price=Decimal("500.00"),
         currency="RUB",
         price_type=PriceType.FIXED,
-        pricing_config={"manifest": manifest_dict},
+        pricing_config={},
+        settings={"manifest": manifest_dict},
     )
 
     # 1. Ошибка: отсутствует обязательное поле hostname

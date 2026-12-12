@@ -39,7 +39,6 @@ class CustomPricingConfig(BaseModel):
         default=None, ge=0, le=100, description="Maximum loss below nominal, percent"
     )
     form: list[CustomFormField] = Field(default_factory=list, description="Client form fields")
-    manifest: dict | None = Field(default=None, description="SDUI manifest (client_order_form, layout)")
 
     @model_validator(mode="after")
     def _check_bounds(self) -> "CustomPricingConfig":
@@ -54,7 +53,6 @@ class TierPlan(BaseModel):
     code: str = Field(min_length=1, max_length=64, description="Unique plan code")
     title: str = Field(min_length=1, max_length=128, description="Plan title")
     price: Decimal = Field(ge=0, description="Price for this plan")
-    duration_days: int | None = Field(default=None, ge=1, description="Duration in days (legacy)")
     duration_seconds: int | None = Field(default=None, ge=1, description="Duration in seconds (null = no expiry / service duration)")
     group: str | None = Field(default=None, max_length=64, description="Optional category or group name")
     settings_override: dict = Field(default_factory=dict, description="Override for ctx.service.settings")
@@ -63,20 +61,11 @@ class TierPlan(BaseModel):
 TierSubtier = TierPlan
 
 
-class TierGroup(BaseModel):
-    """Legacy/structured group of plans (e.g. 1 Month, 1 Year)."""
-
-    code: str = Field(min_length=1, max_length=64, description="Tier group code")
-    title: str = Field(min_length=1, max_length=128, description="Tier group title")
-    subtiers: list[TierPlan] = Field(default_factory=list, description="Subtiers")
-
-
 class TieredPricingConfig(BaseModel):
     """Configuration for tiered subscription/pricing services."""
 
-    tiers: list[TierPlan | TierGroup] = Field(default_factory=list, description="List of plans or plan groups")
+    tiers: list[TierPlan] = Field(default_factory=list, description="List of plans")
     form: list[CustomFormField] = Field(default_factory=list, description="Client form fields")
-    manifest: dict | None = Field(default=None, description="SDUI manifest (client_order_form, layout)")
 
 
 class ComponentOption(BaseModel):
@@ -108,13 +97,14 @@ class ConfigurablePricingConfig(BaseModel):
 
     components: list[ConfigurableComponent] = Field(default_factory=list, description="Components")
     form: list[CustomFormField] = Field(default_factory=list, description="Client form fields")
-    manifest: dict | None = Field(default=None, description="SDUI manifest (client_order_form, layout)")
 
 
 def validate_pricing_config(price_type: str, config: dict | None) -> dict:
     """Validate pricing_config according to price_type and return dumped json dict."""
     if config is None:
         config = {}
+    config = dict(config)
+    config.pop("manifest", None)
     if price_type == PriceType.FIXED:
         return config
     elif price_type == PriceType.CUSTOM:
@@ -363,8 +353,8 @@ class ServicePatch(BaseModel):
 __all__ = [
     "CustomFormField",
     "CustomPricingConfig",
+    "TierPlan",
     "TierSubtier",
-    "TierGroup",
     "TieredPricingConfig",
     "ComponentOption",
     "ConfigurableComponent",

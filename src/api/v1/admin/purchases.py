@@ -273,9 +273,6 @@ async def recheck_payment(
     pay = await session.get(UserPaymentsModel, payment_id)
     if pay is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "payment not found")
-    # Ручной recheck сбрасывает "тупиковый" wait обратно в pending для сверки.
-    if pay.status == PayStatus.WAIT:
-        pay.status = PayStatus.PENDING
     pay = await svc.recheck(pay)
     await session.commit()
     return PaymentAdmin.from_model(pay)

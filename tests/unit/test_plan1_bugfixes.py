@@ -64,7 +64,7 @@ async def test_delivery_retry_skips_refund_when_delivery_credit_already_set() ->
         expires_at=None,
     )
     acc = SimpleNamespace(id=7, balance=Decimal("100.00"), bonus_balance=Decimal("0.00"))
-    service = SimpleNamespace(id=3, delivery_type="lua", delivery_config={}, duration_days=30)
+    service = SimpleNamespace(id=3, delivery_type="lua", delivery_config={}, duration_seconds=30 * 86400)
 
     session = MagicMock()
     session.get = AsyncMock(side_effect=[usvc, service])

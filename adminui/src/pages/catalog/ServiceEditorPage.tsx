@@ -196,7 +196,7 @@ function InfoTip({ content }: { content: React.ReactNode }) {
   )
 }
 
-function parseDurationSeconds(sec: number | null | undefined, days: number | null | undefined): { val: string; unit: DurationUnit } {
+function parseDurationSeconds(sec: number | null | undefined): { val: string; unit: DurationUnit } {
   if (sec !== null && sec !== undefined && sec > 0) {
     if (sec % (30 * 86400) === 0) {
       return { val: String(sec / (30 * 86400)), unit: "months" }
@@ -212,13 +212,10 @@ function parseDurationSeconds(sec: number | null | undefined, days: number | nul
     }
     return { val: String(sec), unit: "days" }
   }
-  if (days !== null && days !== undefined && days > 0) {
-    return { val: String(days), unit: "days" }
-  }
   return { val: "", unit: "days" }
 }
 
-function toDurationSeconds(valStr: string, unit: DurationUnit): { seconds?: number; days?: number } {
+function toDurationSeconds(valStr: string, unit: DurationUnit): { seconds?: number } {
   const v = valStr.trim()
   if (!v) return {}
   const n = parseInt(v, 10)
@@ -226,9 +223,9 @@ function toDurationSeconds(valStr: string, unit: DurationUnit): { seconds?: numb
 
   if (unit === "minutes") return { seconds: n * 60 }
   if (unit === "hours") return { seconds: n * 3600 }
-  if (unit === "days") return { seconds: n * 86400, days: n }
-  if (unit === "months") return { seconds: n * 30 * 86400, days: n * 30 }
-  return { seconds: n * 86400, days: n }
+  if (unit === "days") return { seconds: n * 86400 }
+  if (unit === "months") return { seconds: n * 30 * 86400 }
+  return { seconds: n * 86400 }
 }
 
 function normalizeJson(str?: string | null): string {
@@ -545,38 +542,18 @@ export function ServiceEditorPage() {
         const flat: FlatTierPlan[] = []
         for (const item of rawTiers) {
           const t = item as Record<string, unknown>
-          if (Array.isArray(t.subtiers)) {
-            const grpTitle = String(t.title || "")
-            for (const sub of t.subtiers as Record<string, unknown>[]) {
-              const dur = parseDurationSeconds(
-                sub.duration_seconds !== undefined ? Number(sub.duration_seconds) : undefined,
-                sub.duration_days !== undefined ? Number(sub.duration_days) : undefined
-              )
-              flat.push({
-                code: String(sub.code || ""),
-                title: String(sub.title || ""),
-                price: String(sub.price || "0"),
-                durationValue: dur.val,
-                durationUnit: dur.unit,
-                group: grpTitle || undefined,
-                settings_override: (sub.settings_override as Record<string, unknown>) || undefined,
-              })
-            }
-          } else {
-            const dur = parseDurationSeconds(
-              t.duration_seconds !== undefined ? Number(t.duration_seconds) : undefined,
-              t.duration_days !== undefined ? Number(t.duration_days) : undefined
-            )
-            flat.push({
-              code: String(t.code || ""),
-              title: String(t.title || ""),
-              price: String(t.price || "0"),
-              durationValue: dur.val,
-              durationUnit: dur.unit,
-              group: t.group ? String(t.group) : undefined,
-              settings_override: (t.settings_override as Record<string, unknown>) || undefined,
-            })
-          }
+          const dur = parseDurationSeconds(
+            t.duration_seconds !== undefined ? Number(t.duration_seconds) : undefined
+          )
+          flat.push({
+            code: String(t.code || ""),
+            title: String(t.title || ""),
+            price: String(t.price || "0"),
+            durationValue: dur.val,
+            durationUnit: dur.unit,
+            group: t.group ? String(t.group) : undefined,
+            settings_override: (t.settings_override as Record<string, unknown>) || undefined,
+          })
         }
         loadedTiers = flat
       } else if (pType === "configurable") {
@@ -972,7 +949,6 @@ export function ServiceEditorPage() {
             code: tp.code,
             title: tp.title,
             price: tp.price,
-            duration_days: dur.days,
             duration_seconds: dur.seconds,
             group: tp.group || undefined,
             settings_override: tp.settings_override,
@@ -1001,12 +977,6 @@ export function ServiceEditorPage() {
 
       const finalPricingConfig: Record<string, unknown> = {
         ...pricingConfig,
-      }
-      const initialManifest = (service?.pricing_config as Record<string, unknown> | undefined)?.manifest
-      if (selectedScriptManifest) {
-        finalPricingConfig.manifest = selectedScriptManifest
-      } else if (initialManifest) {
-        finalPricingConfig.manifest = initialManifest
       }
 
       const effectivePrice =

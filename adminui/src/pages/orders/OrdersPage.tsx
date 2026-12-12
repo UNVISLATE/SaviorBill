@@ -21,7 +21,7 @@ import { Switch } from "@/components/shadsnui/switch"
 import { toastError, toastSuccess } from "@/lib/toast"
 
 interface OrderConfigItem {
-  tier?: { title?: string; duration_days?: number }
+  tier?: { title?: string; duration_seconds?: number }
   group?: { title?: string }
   components?: Record<string, { value?: unknown; unit?: string; label?: string }>
   form?: Record<string, unknown>
@@ -151,11 +151,11 @@ function OrderDetailDialog({ order, onOpenChange }: { order: Order; onOpenChange
                       <Badge variant="outline" className="font-mono text-xs">
                         {cfg.group?.title || ""} {cfg.tier.title || ""}
                       </Badge>
-                      {cfg.tier.duration_days && (
+                      {cfg.tier.duration_seconds ? (
                         <span className="text-[11px] text-muted-foreground font-mono">
-                          ({cfg.tier.duration_days} дн.)
+                          ({Math.round(cfg.tier.duration_seconds / 86400)} дн.)
                         </span>
-                      )}
+                      ) : null}
                     </div>
                   )}
 

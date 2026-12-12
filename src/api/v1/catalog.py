@@ -100,10 +100,7 @@ async def list_services(
     step = int(step_raw) if step_raw and step_raw.isdigit() else 10
 
     if acc is None:
-        guest_raw = await settings.get(
-            "catalog.limit_max_guest",
-            await settings.get("catalog.public.limit_max", "20"),
-        )
+        guest_raw = await settings.get("catalog.limit_max_guest", "20")
         max_limit = int(guest_raw) if guest_raw and guest_raw.isdigit() else 20
     else:
         auth_raw = await settings.get("catalog.limit_max_auth", "100")

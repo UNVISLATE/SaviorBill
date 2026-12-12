@@ -76,7 +76,6 @@ async def test_create_pending_key_order_reserves_when_ttl_mode(monkeypatch):
         pricing_config=None,
         duration=3600,
         params={},
-        actions=[],
         settings={},
         delivery=Delivery.KEY,
     )

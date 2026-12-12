@@ -55,11 +55,11 @@ def validate_order_form(
     service: Any = None,
 ) -> dict[str, Any]:
     """Валидация формы заказа покупателя по манифесту SBUI или списку полей."""
-    manifest_data = pricing_config.get("manifest")
-    if not manifest_data and service is not None:
-        lua_script = getattr(service, "lua_script", None)
-        if lua_script and getattr(lua_script, "settings", None) and isinstance(lua_script.settings, dict):
-            manifest_data = lua_script.settings.get("manifest")
+    manifest_data = None
+    if service is not None:
+        service_settings = getattr(service, "settings", None)
+        if isinstance(service_settings, dict):
+            manifest_data = service_settings.get("manifest")
 
     if manifest_data and isinstance(manifest_data, dict):
         client_order_form = manifest_data.get("client_order_form")
@@ -228,26 +228,16 @@ def resolve_service_order(
         matched_plan: dict | None = None
         matched_group: dict | None = None
         for item in pricing_config.get("tiers", []):
-            if isinstance(item, dict) and "subtiers" in item:
-                # Grouped structure
-                for subtier in item.get("subtiers", []):
-                    if isinstance(subtier, dict) and subtier.get("code") == tier_code:
-                        matched_plan = subtier
-                        matched_group = {
-                            "code": item.get("code"),
-                            "title": item.get("title"),
-                        }
-                        break
-            elif isinstance(item, dict):
-                # Flat plan structure
-                if item.get("code") == tier_code:
-                    matched_plan = item
-                    if item.get("group"):
-                        matched_group = {
-                            "code": item.get("group"),
-                            "title": item.get("group"),
-                        }
-                    break
+            if not isinstance(item, dict):
+                continue
+            if item.get("code") == tier_code:
+                matched_plan = item
+                if item.get("group"):
+                    matched_group = {
+                        "code": item.get("group"),
+                        "title": item.get("group"),
+                    }
+                break
             if matched_plan is not None:
                 break
 
@@ -263,11 +253,8 @@ def resolve_service_order(
                 status.HTTP_400_BAD_REQUEST, "tier price cannot be negative"
             )
         duration_seconds = matched_plan.get("duration_seconds")
-        duration_days = matched_plan.get("duration_days")
         if duration_seconds is not None:
             duration_sec = int(duration_seconds)
-        elif duration_days is not None:
-            duration_sec = int(duration_days) * 86400
         else:
             duration_sec = service.duration
         settings_override = matched_plan.get("settings_override") or {}
@@ -276,7 +263,6 @@ def resolve_service_order(
         tier_dict: dict[str, Any] = {
             "code": matched_plan.get("code"),
             "title": matched_plan.get("title"),
-            "duration_days": duration_days,
             "duration_seconds": duration_seconds,
         }
         order_config: dict[str, Any] = {"tier": tier_dict}

@@ -49,7 +49,6 @@ class CatalogPublicSettings(BaseModel):
     enabled: bool = Field(default=True, description="Включить кэширование каталога в Valkey")
     limit_max_guest: int = Field(default=20, ge=1, le=200, description="Макс. limit для неавторизованных (по умолч. 20)")
     limit_max_auth: int = Field(default=100, ge=1, le=200, description="Макс. limit для авторизованных (по умолч. 100)")
-    limit_max: int | None = Field(default=None, description="Legacy alias for limit_max_guest")
     limit_step: int = Field(default=10, description="Квантование: строго 5 или 10")
     cache_ttl_sec: int = Field(default=3600, ge=10, le=86400)
 
@@ -120,7 +119,7 @@ async def get_security_settings(
     cache_enabled_raw = await settings.get("catalog.cache.enabled", "1")
     cache_enabled = cache_enabled_raw.strip().lower() in ("1", "true", "yes", "on")
     step_val = int(await settings.get("catalog.public.limit_step", "10"))
-    guest_limit_val = int(await settings.get("catalog.limit_max_guest", await settings.get("catalog.public.limit_max", "20")))
+    guest_limit_val = int(await settings.get("catalog.limit_max_guest", "20"))
     auth_limit_val = int(await settings.get("catalog.limit_max_auth", "100"))
     ttl_val = int(await settings.get("cache.catalog.ttl_sec", "3600"))
 
@@ -128,7 +127,6 @@ async def get_security_settings(
         enabled=cache_enabled,
         limit_max_guest=guest_limit_val,
         limit_max_auth=auth_limit_val,
-        limit_max=guest_limit_val,
         limit_step=step_val if step_val in (5, 10) else 10,
         cache_ttl_sec=ttl_val,
     )
@@ -183,7 +181,7 @@ async def update_security_settings(
                 "insufficient permissions: settings.security.catalog.edit",
             )
         step = 5 if patch.catalog_public.limit_step == 5 else 10
-        raw_guest = patch.catalog_public.limit_max if patch.catalog_public.limit_max_guest is None else patch.catalog_public.limit_max_guest
+        raw_guest = patch.catalog_public.limit_max_guest
         if raw_guest is None:
             raw_guest = 20
         raw_auth = patch.catalog_public.limit_max_auth if patch.catalog_public.limit_max_auth is not None else 100
@@ -193,7 +191,6 @@ async def update_security_settings(
         await settings.set("catalog.cache.enabled", "1" if patch.catalog_public.enabled else "0")
         await settings.set("catalog.public.limit_step", str(step))
         await settings.set("catalog.limit_max_guest", str(snapped_guest))
-        await settings.set("catalog.public.limit_max", str(snapped_guest))
         await settings.set("catalog.limit_max_auth", str(snapped_auth))
         await settings.set("cache.catalog.ttl_sec", str(patch.catalog_public.cache_ttl_sec))
         # Немедленная инвалидация кэша каталога
