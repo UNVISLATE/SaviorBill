@@ -39,6 +39,7 @@ _BASE_PERMS: dict[str, dict] = {
         "triggers": True,
         "media": True,
         "promo": True,
+        "operations": True,
         "audit": True,
         "settings": True,
         "analytics": {"basic": {"read": True}},
@@ -81,6 +82,7 @@ _BASE_PERMS: dict[str, dict] = {
         "orders": True,
         "purchases": True,
         "promo": True,
+        "operations": True,
         "triggers": {"read": True},
         "media": {"upload": {"image": True}},
         # См. комментарий в "admin" выше — тот же самый self-service доступ.
@@ -160,6 +162,13 @@ async def create_base_roles(
         # флаг не редактируется через API, его источник истины — этот список.
         if role.is_protected != (key in _PROTECTED_KEYS):
             role.is_protected = key in _PROTECTED_KEYS
+            await session.flush()
+        if (
+            key in ("admin", "manager")
+            and isinstance(role.perms, dict)
+            and "operations" not in role.perms
+        ):
+            role.perms = {**role.perms, "operations": True}
             await session.flush()
         out[key] = role
     return out

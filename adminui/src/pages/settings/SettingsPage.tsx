@@ -20,6 +20,7 @@ import { SettingsBranding } from "./SettingsBranding"
 import { CurrencySettings } from "./CurrencySettings"
 import { SmtpSettings } from "./SmtpSettings"
 import { SecuritySettings } from "./SecuritySettings"
+import { BillingSettings } from "./BillingSettings"
 import { RawSettingsEditor } from "./RawSettingsEditor"
 import { BannedDomainsSettings } from "./BannedDomainsSettings"
 import { AppTokensSettings } from "./AppTokensSettings"
@@ -130,6 +131,15 @@ const SETTINGS_TABS: SettingsTabDef[] = [
       "settings.ratelimits",
       "settings.raw.read",
     ],
+  },
+  {
+    path: "billing",
+    title: "Биллинг",
+    to: "/settings/billing",
+    icon: <Coins className="size-4" />,
+    element: <BillingSettings />,
+    group: "Биллинг",
+    anyPerm: ["settings.billing.read", "settings.billing.edit"],
   },
   {
     path: "domains",
