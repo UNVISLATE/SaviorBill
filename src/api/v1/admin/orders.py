@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,7 +20,12 @@ from models.user import UserModel
 from models.user_services import UserServicesModel
 from schemas.orders import OrderAdmin, OrderGrant
 from schemas.page import Page
-from services.scheduler_outbox import schedule_service_expire
+from services.audit import audit
+from services.scheduler_outbox import (
+    schedule_provision_poll,
+    schedule_service_expire,
+)
+from utils.datetime_utils import utc_now
 from utils.pagination import (
     PageParams,
     apply_sort,
@@ -37,6 +45,10 @@ _ORDER_SORT_FIELDS = {
     "price",
     "delivered_at",
 }
+
+
+class OrderAdminAction(BaseModel):
+    action: Literal["stop", "start", "freeze", "unfreeze", "delete"]
 
 
 @router.get(
@@ -83,6 +95,98 @@ async def get_order(
     usvc = await session.get(UserServicesModel, order_id)
     if usvc is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "order not found")
+    return OrderAdmin.from_model(usvc)
+
+
+@router.post(
+    "/{order_id}/action",
+    response_model=OrderAdmin,
+    dependencies=[Depends(require_perm("orders.action"))],
+    summary="Run lifecycle action on a user service",
+)
+async def admin_order_action(
+    order_id: int,
+    body: OrderAdminAction,
+    request: Request,
+    session: AsyncSession = Depends(get_db_session),
+    svc_mngr: ServiceMngr = Depends(get_service_mngr),
+    usvc_mngr: UserServicesMngr = Depends(get_usersvc_mngr),
+) -> OrderAdmin:
+    usvc = await session.scalar(
+        select(UserServicesModel)
+        .where(UserServicesModel.id == order_id)
+        .with_for_update()
+    )
+    if usvc is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "order not found")
+    service = await svc_mngr.by_id(usvc.service_id)
+    if service is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "service not found")
+    acc = await session.get(UserModel, usvc.account_id)
+    if acc is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "user not found")
+
+    await usvc_mngr.run_action(usvc, service, acc, body.action)
+    await audit(
+        session,
+        action="order.admin_action",
+        target_type="user_service",
+        target_id=str(usvc.id),
+        ip=request.client.host if request.client else None,
+        meta={"service_id": service.id, "action": body.action},
+    )
+    await session.commit()
+    return OrderAdmin.from_model(usvc)
+
+
+@router.post(
+    "/{order_id}/retry",
+    response_model=OrderAdmin,
+    dependencies=[Depends(require_perm("orders.action"))],
+    summary="Retry delivery or provisioning poll",
+)
+async def admin_order_retry(
+    order_id: int,
+    request: Request,
+    session: AsyncSession = Depends(get_db_session),
+    svc_mngr: ServiceMngr = Depends(get_service_mngr),
+    usvc_mngr: UserServicesMngr = Depends(get_usersvc_mngr),
+) -> OrderAdmin:
+    usvc = await session.scalar(
+        select(UserServicesModel)
+        .where(UserServicesModel.id == order_id)
+        .with_for_update()
+    )
+    if usvc is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "order not found")
+    service = await svc_mngr.by_id(usvc.service_id)
+    if service is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "service not found")
+    acc = await session.get(UserModel, usvc.account_id)
+    if acc is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "user not found")
+
+    if usvc.status == UsvcStatus.PROVISIONING:
+        await schedule_provision_poll(session, usvc.id, utc_now())
+        result = "provision_poll"
+    elif usvc.status == UsvcStatus.FAILED:
+        await usvc_mngr.deliver(usvc, service, acc)
+        result = f"delivery:{usvc.status}"
+    else:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "retry is only possible for failed or provisioning services",
+        )
+
+    await audit(
+        session,
+        action="order.admin_retry",
+        target_type="user_service",
+        target_id=str(usvc.id),
+        ip=request.client.host if request.client else None,
+        meta={"service_id": service.id, "result": result},
+    )
+    await session.commit()
     return OrderAdmin.from_model(usvc)
 
 

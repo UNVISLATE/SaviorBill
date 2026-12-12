@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react"
 import { useSearchParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { FileText, PackageCheck, Plus, Sparkles, UserRound } from "lucide-react"
+import { FileText, PackageCheck, Pause, Play, Plus, RefreshCw, Snowflake, Sparkles, UserRound } from "lucide-react"
 
 import { api } from "@/api/api.ts"
 import { getErrorDetail } from "@/lib/api-error.ts"
@@ -68,6 +68,31 @@ function OrderDetailDialog({ order, onOpenChange }: { order: Order; onOpenChange
   const [activeTab, setActiveTab] = useState<string>("info")
   const { openUserProfile } = useProfileDialog()
   const { symbol } = useInstanceCurrency()
+  const { can } = useAuth()
+  const qc = useQueryClient()
+
+  const action = useMutation({
+    mutationFn: async (name: "stop" | "start" | "freeze" | "unfreeze") =>
+      api.post(`/v1/admin/orders/${order.id}/action`, { action: name }),
+    onSuccess: () => {
+      toastSuccess("Действие выполнено")
+      void qc.invalidateQueries({ queryKey: ["admin-orders"] })
+      onOpenChange(false)
+    },
+    onError: (e: unknown) => toastError("Не удалось выполнить действие", getErrorDetail(e)),
+  })
+
+  const retry = useMutation({
+    mutationFn: async () => api.post(`/v1/admin/orders/${order.id}/retry`),
+    onSuccess: () => {
+      toastSuccess("Повтор выдачи запланирован")
+      void qc.invalidateQueries({ queryKey: ["admin-orders"] })
+      onOpenChange(false)
+    },
+    onError: (e: unknown) => toastError("Не удалось повторить выдачу", getErrorDetail(e)),
+  })
+
+  const canAct = can("orders.action")
 
   const tabs = [
     { id: "info", title: "Детали заказа", icon: FileText },
@@ -202,6 +227,56 @@ function OrderDetailDialog({ order, onOpenChange }: { order: Order; onOpenChange
           {order.error && (
             <div className="rounded-xl border border-destructive/50 bg-destructive/10 p-4 text-xs text-destructive">
               <span className="font-semibold">Ошибка выдачи:</span> {order.error}
+            </div>
+          )}
+
+          {canAct && ["failed", "provisioning", "active", "stopped", "frozen"].includes(order.status) && (
+            <div className="rounded-xl border border-border/80 bg-card/60 p-4 space-y-3">
+              <span className="text-xs text-muted-foreground font-medium block">Действия</span>
+              <div className="flex flex-wrap gap-2">
+                {order.status === "failed" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => retry.mutate()}
+                    disabled={retry.isPending}
+                  >
+                    <RefreshCw className={retry.isPending ? "size-3.5 animate-spin" : "size-3.5"} />
+                    Повторить выдачу
+                  </Button>
+                )}
+                {order.status === "provisioning" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => retry.mutate()}
+                    disabled={retry.isPending}
+                  >
+                    <RefreshCw className={retry.isPending ? "size-3.5 animate-spin" : "size-3.5"} />
+                    Проверить создание
+                  </Button>
+                )}
+                {order.status === "active" && (
+                  <>
+                    <Button size="sm" variant="outline" onClick={() => action.mutate("stop")} disabled={action.isPending}>
+                      <Pause className="size-3.5" /> Остановить
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={() => action.mutate("freeze")} disabled={action.isPending}>
+                      <Snowflake className="size-3.5" /> Заморозить
+                    </Button>
+                  </>
+                )}
+                {order.status === "stopped" && (
+                  <Button size="sm" variant="outline" onClick={() => action.mutate("start")} disabled={action.isPending}>
+                    <Play className="size-3.5" /> Запустить
+                  </Button>
+                )}
+                {order.status === "frozen" && (
+                  <Button size="sm" variant="outline" onClick={() => action.mutate("unfreeze")} disabled={action.isPending}>
+                    <Play className="size-3.5" /> Разморозить
+                  </Button>
+                )}
+              </div>
             </div>
           )}
         </div>
