@@ -113,3 +113,27 @@ async def test_async_totp_rejects_replay():
 
     assert await svc.verify_code_async(acc, code, vk) is True
     assert await svc.verify_code_async(acc, code, vk) is False
+
+
+@pytest.mark.asyncio
+async def test_async_totp_replay_uses_matched_step():
+    import time
+
+    class _Vk:
+        def __init__(self):
+            self.seen = set()
+
+        async def set(self, key, value, ex=None, nx=False):
+            if key in self.seen:
+                return False
+            self.seen.add(key)
+            return True
+
+    acc, svc = _acc(), TotpSvc(_Box())
+    secret, _ = svc.start_enrollment(acc)
+    svc.enable(acc, pyotp.TOTP(secret).now())
+    vk = _Vk()
+    previous = pyotp.TOTP(secret).at(int(time.time()) - 30)
+
+    assert await svc.verify_code_async(acc, previous, vk) is True
+    assert await svc.verify_code_async(acc, previous, vk) is False

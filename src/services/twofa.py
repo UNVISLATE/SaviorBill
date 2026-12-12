@@ -52,20 +52,31 @@ class TotpSvc:
             return None
         return self.box.open(acc.totp_secret)
 
-    def verify_code(self, acc: UserModel, code: str) -> bool:
-        """Проверить код авторизатора (с окном ±1 шаг на расхождение часов)."""
+    def _match_step(self, acc: UserModel, code: str) -> int | None:
+        """Вернуть совпавший 30-секундный шаг TOTP или ``None``."""
         secret = self._secret(acc)
         if not secret or not code:
-            return False
-        return pyotp.TOTP(secret).verify(code.strip().replace(" ", ""), valid_window=1)
+            return None
+        clean = code.strip().replace(" ", "")
+        totp = pyotp.TOTP(secret)
+        now_step = int(time.time() // 30)
+        for offset in (-1, 0, 1):
+            step = now_step + offset
+            if hmac.compare_digest(totp.at(step * 30), clean):
+                return step
+        return None
+
+    def verify_code(self, acc: UserModel, code: str) -> bool:
+        """Проверить код авторизатора (с окном ±1 шаг на расхождение часов)."""
+        return self._match_step(acc, code) is not None
 
     async def verify_code_async(self, acc: UserModel, code: str, vk) -> bool:  # noqa: ANN001
-        """Проверить TOTP и погасить текущий 30-секундный шаг в Valkey."""
-        if not self.verify_code(acc, code):
+        """Проверить TOTP и погасить именно совпавший шаг в Valkey."""
+        step = self._match_step(acc, code)
+        if step is None:
             return False
         if vk is None:
             return True
-        step = int(time.time() // 30)
         acquired = await vk.set(
             f"2fa:totp_used:{acc.id}:{step}", "1", ex=60, nx=True
         )
