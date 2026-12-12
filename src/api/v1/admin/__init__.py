@@ -13,6 +13,7 @@ from .lua import router as lua_router
 from .me import router as me_router
 from .media import router as media_router
 from .oauth import router as oauth_router
+from .operations import router as operations_router
 from .orders import router as orders_router
 from .promo import router as promo_router
 from .purchases import router as purchases_router
@@ -40,6 +41,7 @@ router.include_router(servicekeys_router, prefix="/services", tags=["admin: serv
 router.include_router(global_servicekeys_router, prefix="/service-keys", tags=["admin: service keys"])
 router.include_router(catalogs_router, prefix="/catalogs", tags=["admin: catalogs"])
 router.include_router(orders_router, prefix="/orders", tags=["admin: orders"])
+router.include_router(operations_router, prefix="/operations", tags=["admin: operations"])
 router.include_router(purchases_router, prefix="/purchases", tags=["admin: purchases"])
 router.include_router(promo_router, prefix="/promo", tags=["admin: promo"])
 router.include_router(oauth_router, prefix="/oauth", tags=["admin: oauth"])

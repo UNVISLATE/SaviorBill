@@ -534,6 +534,26 @@ class BillingExecutor:
                 ),
                 meta={"attempts": usvc.delivery_attempts},
             )
+            from models.admin_tasks import AdminTasksMngr
+
+            await AdminTasksMngr(session).open(
+                task_type=(
+                    "delivery_refund_required"
+                    if policy == "refund"
+                    else "delivery_review"
+                ),
+                ref_type="user_service",
+                ref_id=usvc.id,
+                severity="critical",
+                required_perm=(
+                    "purchases.refund" if policy == "refund" else "orders.create"
+                ),
+                payload={
+                    "service_id": usvc.service_id,
+                    "price": str(usvc.price),
+                    "attempts": usvc.delivery_attempts,
+                },
+            )
             return
 
         acc = await lock_account(session, usvc.account_id)

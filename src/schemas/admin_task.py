@@ -1,0 +1,60 @@
+"""Контракты операционной очереди админки."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from pydantic import BaseModel, Field
+
+
+class AdminTask(BaseModel):
+    """Операционная задача."""
+
+    id: int
+    created_at: datetime
+    updated_at: datetime
+    task_type: str
+    status: str
+    severity: str
+    ref_type: str | None = None
+    ref_id: int | None = None
+    payload: dict = Field(default_factory=dict)
+    required_perm: str | None = None
+    last_error: str | None = None
+    resolved_by: int | None = None
+    resolved_at: datetime | None = None
+    resolution: str | None = None
+    notes: str | None = None
+
+    @classmethod
+    def from_model(cls, m) -> "AdminTask":  # noqa: ANN001
+        return cls(
+            id=m.id,
+            created_at=m.created_at,
+            updated_at=m.updated_at,
+            task_type=m.task_type,
+            status=m.status,
+            severity=m.severity,
+            ref_type=m.ref_type,
+            ref_id=m.ref_id,
+            payload=m.payload or {},
+            required_perm=m.required_perm,
+            last_error=m.last_error,
+            resolved_by=m.resolved_by,
+            resolved_at=m.resolved_at,
+            resolution=m.resolution,
+            notes=m.notes,
+        )
+
+
+class AdminTaskResolve(BaseModel):
+    """Закрыть задачу с результатом."""
+
+    resolution: str = Field(min_length=1, max_length=64)
+    notes: str | None = Field(default=None, max_length=4000)
+
+
+class AdminTaskIgnore(BaseModel):
+    """Проигнорировать задачу."""
+
+    notes: str | None = Field(default=None, max_length=4000)

@@ -33,6 +33,7 @@ from .fx_sources import FxSourcesModel, FxSourcesMngr
 from .app_tokens import AppTokenModel, AppTokensMngr
 from .scheduled_tasks import ScheduledTaskModel
 from .system_plugins import SystemPluginModel
+from .admin_tasks import AdminTaskModel, AdminTasksMngr
 
 __all__ = [
     "Base",
@@ -87,4 +88,6 @@ __all__ = [
     "AppTokensMngr",
     "ScheduledTaskModel",
     "SystemPluginModel",
+    "AdminTaskModel",
+    "AdminTasksMngr",
 ]

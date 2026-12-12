@@ -470,6 +470,16 @@ class PayMngr:
                 result="warn",
                 meta={"provider": payment.provider},
             )
+            from models.admin_tasks import AdminTasksMngr
+
+            await AdminTasksMngr(self.s).open(
+                task_type="payment_refunding",
+                ref_type="payment",
+                ref_id=payment.id,
+                severity="critical",
+                required_perm="purchases.refund",
+                payload={"provider": payment.provider},
+            )
             raise
 
         priv = res.get("private") or {}
@@ -819,6 +829,20 @@ class PayMngr:
                     "fallback": fallback,
                 },
             )
+            from models.admin_tasks import AdminTasksMngr
+
+            await AdminTasksMngr(self.s).open(
+                task_type="payment_refund_required",
+                ref_type="payment",
+                ref_id=payment.id,
+                severity="critical",
+                required_perm="purchases.refund",
+                payload={
+                    "reason": reason,
+                    "amount": str(credited),
+                    "fallback": fallback,
+                },
+            )
             return
 
         if policy == "review":
@@ -840,6 +864,16 @@ class PayMngr:
                     "user_svc_id": payment.user_svc_id,
                     "amount": str(credited),
                 },
+            )
+            from models.admin_tasks import AdminTasksMngr
+
+            await AdminTasksMngr(self.s).open(
+                task_type="payment_review",
+                ref_type="payment",
+                ref_id=payment.id,
+                severity="critical",
+                required_perm="purchases.refund",
+                payload={"reason": reason, "amount": str(credited)},
             )
             return
 
@@ -1106,6 +1140,20 @@ class PayMngr:
                 target_id=payment.id,
                 result="warn",
                 meta={"target": str(payment.target), "error": str(exc)[:256]},
+            )
+            from models.admin_tasks import AdminTasksMngr
+
+            await AdminTasksMngr(self.s).open(
+                task_type="payment_fulfillment_error",
+                ref_type="payment",
+                ref_id=payment.id,
+                severity="critical",
+                required_perm="purchases.refund",
+                last_error=str(exc)[:512],
+                payload={
+                    "target": str(payment.target),
+                    "user_svc_id": payment.user_svc_id,
+                },
             )
             await self.s.commit()
             return

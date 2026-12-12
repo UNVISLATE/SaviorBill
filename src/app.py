@@ -51,6 +51,7 @@ TAGS_META = [
     {"name": "admin: services", "description": "Catalog service management."},
     {"name": "admin: catalogs", "description": "Service catalog management."},
     {"name": "admin: orders", "description": "Issued services and manual delivery."},
+    {"name": "admin: operations", "description": "Operational review queue."},
     {"name": "admin: purchases", "description": "Payments and providers."},
     {"name": "admin: promo", "description": "Promo catalogs and code issuance."},
     {"name": "admin: oauth", "description": "OAuth provider management."},
