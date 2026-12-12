@@ -135,6 +135,18 @@ paid -> review (ошибка выдачи/promo)
 `payment_fulfillment_error`, `payment_refunding`, `delivery_review`,
 `delivery_refund_required`, `plugin_migration_failed` (план).
 
+Админ-страница `/operations` (`adminui/src/pages/operations/OperationsPage.tsx`)
+читает `GET /v1/admin/operations` и закрывает задачи через `resolve/ignore`
+(права `operations.read`/`operations.resolve`). Для `ref_type=payment`
+доступны `recheck`/`refund`; для `ref_type=user_service` — переход в заказ.
+Действия заказа: `POST /v1/admin/orders/{id}/action` (`stop`, `start`,
+`freeze`, `unfreeze`) и `POST /v1/admin/orders/{id}/retry` для `failed`/
+`provisioning` (право `orders.action`).
+
+Политики биллинга (`/settings/billing`, `settings.billing.read/edit`):
+`billing.settlement.*`, `orders.delivery.*`, `keys.reservation.*`,
+`keys.shortage.*`.
+
 ## 9. Планировщик (`scheduled_tasks`)
 
 - `pending` — ждёт `run_at`.

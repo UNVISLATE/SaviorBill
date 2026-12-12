@@ -48,7 +48,7 @@ _ORDER_SORT_FIELDS = {
 
 
 class OrderAdminAction(BaseModel):
-    action: Literal["stop", "start", "freeze", "unfreeze", "delete"]
+    action: Literal["stop", "start", "freeze", "unfreeze"]
 
 
 @router.get(
