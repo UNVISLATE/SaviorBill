@@ -258,7 +258,7 @@ class TestGuestClaimFlow:
 
 class TestOAuthAutoUpgradeGuest:
     @pytest.mark.asyncio
-    async def test_oauth_verified_email_auto_upgrades_guest_to_user(self) -> None:
+    async def test_oauth_verified_email_requires_guest_confirmation(self) -> None:
         from dependencies.oauth import OAuthSvc
         from schemas.oauth import OAuthUser
 
@@ -274,8 +274,6 @@ class TestOAuthAutoUpgradeGuest:
             None,        # UserOauthModel lookup (not yet linked)
             guest_user,  # UserModel lookup by email
         ])
-
-        user_role = Role(id=2, key=BaseRole.USER, name="User")
 
         svc = OAuthSvc(
             session=session,
@@ -296,14 +294,13 @@ class TestOAuthAutoUpgradeGuest:
             raw={},
         )
 
-        with patch("models.user.UserMngr.role_by_key", AsyncMock(return_value=user_role)):
-            acc, pending = await svc.link_account("google", oauth_user)
+        acc, pending = await svc.link_account("google", oauth_user)
 
-        assert pending is None
-        assert acc is not None
-        assert acc.id == 15
-        assert acc.role.key == BaseRole.USER
-        assert acc.role_id == user_role.id
+        assert acc is None
+        assert pending is not None
+        assert pending.pending_token
+        assert await vk.get("oauth:pendinglink:" + pending.pending_token) is not None
+        assert guest_user.role.key == BaseRole.GUEST
 
 
 class TestPublicPurchasesEndpoint:
