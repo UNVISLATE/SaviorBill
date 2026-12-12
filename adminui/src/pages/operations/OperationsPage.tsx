@@ -944,17 +944,21 @@ export function OperationsPage() {
                                 : "—"}
                             </p>
                           </div>
-                          {selected.payment_base_amount && (
-                            <div>
-                              <p className="text-xs text-muted-foreground">
-                                Базовая сумма
-                              </p>
-                              <p className="font-mono tabular-nums">
-                                {selected.payment_base_amount}{" "}
-                                {selected.payment_base_currency ?? ""}
-                              </p>
-                            </div>
-                          )}
+                          {selected.payment_base_amount &&
+                            (selected.payment_base_amount !==
+                              selected.payment_amount ||
+                              selected.payment_base_currency !==
+                                selected.payment_currency) && (
+                              <div>
+                                <p className="text-xs text-muted-foreground">
+                                  Базовая сумма
+                                </p>
+                                <p className="font-mono tabular-nums">
+                                  {selected.payment_base_amount}{" "}
+                                  {selected.payment_base_currency ?? ""}
+                                </p>
+                              </div>
+                            )}
                           {selected.payment_external_id && (
                             <div className="sm:col-span-2">
                               <p className="text-xs text-muted-foreground">
