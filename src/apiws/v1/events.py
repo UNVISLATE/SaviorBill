@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -11,12 +12,20 @@ from models.admin_tasks import AdminTasksMngr
 from models.user import UserModel
 from security.rbac import has_perm
 
-from ..authctx import authorize_ws, watch_session
+from ..authctx import authenticate_ws, watch_session
 
 router = APIRouter()
 
-_CHANNEL = "admin:operations"
-_REQUIRED_PERM = "operations.read"
+_OPERATIONS_CHANNEL = "admin:operations"
+_TASK_CHANNELS = {
+    "tasks:media": "media",
+    "tasks:lua": "lua",
+}
+_CHANNEL_PERM = {
+    "operations": "operations.read",
+    "tasks:media": "system.tasks.tail.read",
+    "tasks:lua": "system.tasks.tail.read",
+}
 
 
 def _visible(acc: UserModel, required: str | None) -> bool:
@@ -25,6 +34,13 @@ def _visible(acc: UserModel, required: str | None) -> bool:
     if acc.role is not None and acc.role.key == "owner":
         return True
     return has_perm(acc.role.perms if acc.role else None, required)
+
+
+def _requested_channels(ws: WebSocket) -> list[str]:
+    raw = ws.query_params.get("channels")
+    if not raw:
+        return ["operations"]
+    return [part.strip() for part in raw.split(",") if part.strip()]
 
 
 async def _summary(ws: WebSocket, acc: UserModel) -> dict[str, int]:
@@ -43,35 +59,103 @@ async def _summary(ws: WebSocket, acc: UserModel) -> dict[str, int]:
     }
 
 
+async def _send_task_backlog(ws: WebSocket, channel: str) -> None:
+    kind = _TASK_CHANNELS[channel]
+    items = await ws.app.state.task_log.tail(kind, 100)
+    await ws.send_json(
+        {
+            "type": "tasks",
+            "channel": channel,
+            "action": "backlog",
+            "items": items,
+        }
+    )
+
+
 @router.websocket("/events")
 async def admin_events(ws: WebSocket) -> None:
     await ws.accept()
-    result = await authorize_ws(ws, _REQUIRED_PERM)
+    result = await authenticate_ws(ws)
     if result is None:
         return
     acc, exp = result
 
-    await ws.send_json({"type": "ready"})
-    await ws.send_json(await _summary(ws, acc))
+    requested = _requested_channels(ws)
+    unknown = [channel for channel in requested if channel not in _CHANNEL_PERM]
+    channels = [channel for channel in requested if channel in _CHANNEL_PERM]
+    if unknown:
+        await ws.send_json(
+            {
+                "type": "error",
+                "detail": f"unknown channels: {', '.join(unknown)}",
+            }
+        )
+    if not channels:
+        await ws.close(code=4400)
+        return
+
+    required_perms = tuple({_CHANNEL_PERM[channel] for channel in channels})
+    if not all(_visible(acc, perm) for perm in required_perms):
+        await ws.close(code=4401)
+        return
+
+    await ws.send_json({"type": "ready", "channels": channels})
+    if "operations" in channels:
+        await ws.send_json(await _summary(ws, acc))
+    for channel in channels:
+        if channel in _TASK_CHANNELS:
+            await _send_task_backlog(ws, channel)
 
     watchdog = asyncio.create_task(
-        watch_session(ws, acc.id, exp, _REQUIRED_PERM)
+        watch_session(ws, acc.id, exp, required_perms)
     )
     pubsub = ws.app.state.valkey.pubsub()
+    pubsub_channels = []
+    if "operations" in channels:
+        pubsub_channels.append(_OPERATIONS_CHANNEL)
+    pubsub_channels.extend(
+        f"tasklog:events:{_TASK_CHANNELS[channel]}"
+        for channel in channels
+        if channel in _TASK_CHANNELS
+    )
     try:
-        await pubsub.subscribe(_CHANNEL)
+        await pubsub.subscribe(*pubsub_channels)
         async for msg in pubsub.listen():
             if msg["type"] != "message":
                 continue
+            raw_channel = msg.get("channel")
+            channel = (
+                raw_channel.decode()
+                if isinstance(raw_channel, bytes)
+                else str(raw_channel)
+            )
             try:
-                await ws.send_text(msg["data"])
-            except WebSocketDisconnect:
+                if channel == _OPERATIONS_CHANNEL:
+                    await ws.send_text(msg["data"])
+                else:
+                    kind = channel.rsplit(":", 1)[-1]
+                    event_channel = f"tasks:{kind}"
+                    if event_channel not in _TASK_CHANNELS:
+                        continue
+                    try:
+                        item = json.loads(msg["data"])
+                    except (TypeError, ValueError):
+                        continue
+                    await ws.send_json(
+                        {
+                            "type": "tasks",
+                            "channel": event_channel,
+                            "action": "event",
+                            "item": item,
+                        }
+                    )
+            except (WebSocketDisconnect, RuntimeError):
                 break
     finally:
         watchdog.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await watchdog
-        await pubsub.unsubscribe(_CHANNEL)
+        await pubsub.unsubscribe(*pubsub_channels)
         await pubsub.aclose()
 
 

@@ -1,7 +1,6 @@
 import { useState } from "react"
-import { useQuery } from "@tanstack/react-query"
 
-import { api } from "@/api/api.ts"
+import { useTaskLogFeed } from "@/hooks/use-task-log-feed"
 import { Badge } from "@/components/shadsnui/badge"
 import {
   Select,
@@ -17,17 +16,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/shadsnui/table"
-
-interface TaskLogEntry {
-  kind: string
-  op: string
-  token_or_cid: string
-  state: string
-  detail: string | null
-  owner_id: number | null
-  ts: number
-  meta?: Record<string, unknown> | null
-}
 
 function formatTimeMs(ts: number | string | Date | null | undefined): string {
   if (!ts) return "—"
@@ -69,34 +57,20 @@ type TaskService = "all" | "media" | "lua"
 
 export function SystemTasks() {
   const [service, setService] = useState<TaskService>("all")
+  const { items, connected, isLoading, isError } = useTaskLogFeed()
 
-  const { data, isLoading } = useQuery({
-    queryKey: ["system-tasks-live", service],
-    queryFn: async () => {
-      const limit = 100
-      if (service === "all") {
-        const [media, lua] = await Promise.all([
-          api.get<TaskLogEntry[]>("/v1/admin/tasks/media", { params: { limit } }),
-          api.get<TaskLogEntry[]>("/v1/admin/tasks/lua", { params: { limit } }),
-        ])
-        return [...media.data, ...lua.data]
-          .sort((a, b) => b.ts - a.ts)
-          .slice(0, limit)
-      }
-      return (
-        await api.get<TaskLogEntry[]>(`/v1/admin/tasks/${service}`, {
-          params: { limit },
-        })
-      ).data
-    },
-    refetchInterval: 4000,
-  })
+  const data = items.filter(
+    (entry) => service === "all" || entry.kind === service,
+  )
 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <div>
+        <div className="flex items-center gap-2">
           <h2 className="text-lg font-semibold tracking-tight">Оперативный буфер событий</h2>
+          <Badge variant={connected ? "default" : "outline"}>
+            {connected ? "live" : "polling"}
+          </Badge>
         </div>
         <Select value={service} onValueChange={(v) => setService(v as TaskService)}>
           <SelectTrigger size="sm" className="w-40">
@@ -138,7 +112,14 @@ export function SystemTasks() {
                 </TableCell>
               </TableRow>
             )}
-            {!isLoading && (data?.length ?? 0) === 0 && (
+            {!isLoading && isError && (
+              <TableRow>
+                <TableCell colSpan={8} className="py-8 text-center text-sm text-destructive">
+                  Не удалось загрузить журнал задач.
+                </TableCell>
+              </TableRow>
+            )}
+            {!isLoading && !isError && data.length === 0 && (
               <TableRow>
                 <TableCell colSpan={8} className="py-8 text-center text-sm text-muted-foreground">
                   Нет активных задач в буфере.

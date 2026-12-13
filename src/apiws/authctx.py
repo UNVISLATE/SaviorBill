@@ -179,7 +179,10 @@ async def authorize_ws(ws: WebSocket, required_perm: str) -> tuple[UserModel, in
 
 
 async def watch_session(
-    ws: WebSocket, acc_id: int, exp: int, required_perm: str
+    ws: WebSocket,
+    acc_id: int,
+    exp: int,
+    required_perm: str | tuple[str, ...],
 ) -> None:
     """Фоновая задача: пока соединение живо, периодически перепроверять, что
     токен ещё не истёк и право не отозвано.
@@ -202,7 +205,12 @@ async def watch_session(
                 await ws.close(code=4401)
                 return
             perms = acc.role.perms if acc.role else None
-            if not has_perm(perms, required_perm):
+            required = (
+                (required_perm,)
+                if isinstance(required_perm, str)
+                else required_perm
+            )
+            if not all(has_perm(perms, perm) for perm in required):
                 await ws.close(code=4401)
                 return
     except (WebSocketDisconnect, RuntimeError):
