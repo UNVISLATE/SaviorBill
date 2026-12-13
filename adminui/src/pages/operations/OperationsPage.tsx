@@ -1102,7 +1102,7 @@ export function OperationsPage() {
         }
         footer={
           selected ? (
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex w-full items-center justify-between gap-2">
               <div className="flex items-center gap-1">
                 {isActiveTask(selected) &&
                   selected.payment_id != null &&
@@ -1159,7 +1159,7 @@ export function OperationsPage() {
               </div>
               {isActiveTask(selected) ? (
                 <div className="flex items-center gap-2">
-                  <ActionTextButton
+                  <ActionIconButton
                     label="Игнорировать"
                     icon={Ban}
                     onClick={() => ignore.mutate(selected)}
