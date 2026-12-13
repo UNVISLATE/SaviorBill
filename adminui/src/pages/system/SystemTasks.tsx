@@ -8,7 +8,6 @@ import {
   SelectContent,
   SelectItem,
   SelectTrigger,
-  SelectValue,
 } from "@/components/shadsnui/select"
 import {
   Table,
@@ -66,13 +65,30 @@ const STATE_VARIANT: Record<string, "outline" | "secondary" | "destructive" | "d
   timeout: "destructive",
 }
 
+type TaskService = "all" | "media" | "lua"
+
 export function SystemTasks() {
-  const [service, setService] = useState<"media" | "lua">("media")
+  const [service, setService] = useState<TaskService>("all")
 
   const { data, isLoading } = useQuery({
     queryKey: ["system-tasks-live", service],
-    queryFn: async () =>
-      (await api.get<TaskLogEntry[]>(`/v1/admin/tasks/${service}`, { params: { limit: 100 } })).data,
+    queryFn: async () => {
+      const limit = 100
+      if (service === "all") {
+        const [media, lua] = await Promise.all([
+          api.get<TaskLogEntry[]>("/v1/admin/tasks/media", { params: { limit } }),
+          api.get<TaskLogEntry[]>("/v1/admin/tasks/lua", { params: { limit } }),
+        ])
+        return [...media.data, ...lua.data]
+          .sort((a, b) => b.ts - a.ts)
+          .slice(0, limit)
+      }
+      return (
+        await api.get<TaskLogEntry[]>(`/v1/admin/tasks/${service}`, {
+          params: { limit },
+        })
+      ).data
+    },
     refetchInterval: 4000,
   })
 
@@ -82,11 +98,18 @@ export function SystemTasks() {
         <div>
           <h2 className="text-lg font-semibold tracking-tight">Оперативный буфер событий</h2>
         </div>
-        <Select value={service} onValueChange={(v) => setService(v as "media" | "lua")}>
+        <Select value={service} onValueChange={(v) => setService(v as TaskService)}>
           <SelectTrigger size="sm" className="w-40">
-            <SelectValue />
+            <span>
+              {service === "all"
+                ? "Все"
+                : service === "media"
+                  ? "Mediaworker"
+                  : "Lua"}
+            </span>
           </SelectTrigger>
           <SelectContent>
+            <SelectItem value="all">Все</SelectItem>
             <SelectItem value="media">Mediaworker</SelectItem>
             <SelectItem value="lua">Lua</SelectItem>
           </SelectContent>
@@ -98,6 +121,7 @@ export function SystemTasks() {
           <TableHeader>
             <TableRow>
               <TableHead>Время</TableHead>
+              <TableHead>Источник</TableHead>
               <TableHead>Операция</TableHead>
               <TableHead>Токен/CID</TableHead>
               <TableHead>Статус</TableHead>
@@ -109,14 +133,14 @@ export function SystemTasks() {
           <TableBody>
             {isLoading && (
               <TableRow>
-                <TableCell colSpan={7} className="py-8 text-center text-sm text-muted-foreground">
+                <TableCell colSpan={8} className="py-8 text-center text-sm text-muted-foreground">
                   Загрузка…
                 </TableCell>
               </TableRow>
             )}
             {!isLoading && (data?.length ?? 0) === 0 && (
               <TableRow>
-                <TableCell colSpan={7} className="py-8 text-center text-sm text-muted-foreground">
+                <TableCell colSpan={8} className="py-8 text-center text-sm text-muted-foreground">
                   Нет активных задач в буфере.
                 </TableCell>
               </TableRow>
@@ -126,6 +150,9 @@ export function SystemTasks() {
               return (
                 <TableRow key={i}>
                   <TableCell className="font-mono text-xs whitespace-nowrap">{formatTimeMs(e.ts)}</TableCell>
+                  <TableCell>
+                    <Badge variant="outline">{e.kind}</Badge>
+                  </TableCell>
                   <TableCell className="font-medium text-xs">{e.op}</TableCell>
                   <TableCell className="max-w-[160px] truncate font-mono text-xs">{e.token_or_cid}</TableCell>
                   <TableCell>
