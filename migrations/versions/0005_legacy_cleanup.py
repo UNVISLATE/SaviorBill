@@ -1,8 +1,13 @@
-"""archive and backfill legacy pricing, settings and statuses
+"""archive legacy pricing/actions, drop service action snapshots, grant operations
 
-Revision ID: 0014_legacy_backfill
-Revises: 0013_promo_reservations
-Create Date: 2026-12-12 17:00:00.000000
+Revision ID: 0005_legacy_cleanup
+Revises: 0004_release_schema
+Create Date: 2026-12-13 05:30:01.000000
+
+Pre-release squash of 0014-0016. 0014 archived and 0015 immediately dropped
+the same service action snapshots, so the retention window never existed.
+0016 duplicated the operations grant already performed by
+bootstrap.init.role.create_base_roles on every startup.
 """
 
 from __future__ import annotations
@@ -13,8 +18,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0014_legacy_backfill"
-down_revision = "0013_promo_reservations"
+revision = "0005_legacy_cleanup"
+down_revision = "0004_release_schema"
 branch_labels = None
 depends_on = None
 
@@ -143,6 +148,34 @@ def _migrate_service_pricing(bind) -> int:
     return changed
 
 
+def _grant_operations() -> None:
+    bind = op.get_bind()
+
+    def parse(value):
+        if isinstance(value, dict):
+            return value
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+            except json.JSONDecodeError:
+                return None
+            return parsed if isinstance(parsed, dict) else None
+        return None
+
+    for key in ("admin", "manager"):
+        raw = bind.execute(
+            sa.text("SELECT perms FROM roles WHERE key=:k"), {"k": key}
+        ).scalar()
+        perms = parse(raw)
+        if perms is None or "operations" in perms:
+            continue
+        perms = {**perms, "operations": True}
+        bind.execute(
+            sa.text("UPDATE roles SET perms=CAST(:p AS JSON) WHERE key=:k"),
+            {"k": key, "p": json.dumps(perms, ensure_ascii=False)},
+        )
+
+
 def upgrade() -> None:
     bind = op.get_bind()
 
@@ -234,10 +267,19 @@ def upgrade() -> None:
     )
 
     _migrate_service_pricing(bind)
+    op.drop_column("user_services", "actions")
+    op.drop_column("services", "actions")
+    _grant_operations()
 
 
 def downgrade() -> None:
-    # Archive and bootstrap marker are intentionally kept: downgrading must not
-    # destroy the only copy of legacy actions/pricing/statuses. A later cleanup
-    # migration can drop them after the retention window.
-    pass
+    # Archive, pricing backfill and permission grant are intentionally kept:
+    # downgrading must not destroy the only copy of legacy actions/pricing.
+    op.add_column(
+        "services",
+        sa.Column("actions", sa.JSON(), server_default="[]", nullable=False),
+    )
+    op.add_column(
+        "user_services",
+        sa.Column("actions", sa.JSON(), server_default="[]", nullable=False),
+    )
