@@ -11,6 +11,36 @@ from lifecycle.delivery import known_delivery_kinds
 from schemas.media import Attachment
 from schemas.promo import PromoQuote
 
+_CLIENT_MANIFEST_KEYS = (
+    "version",
+    "name",
+    "slug",
+    "description",
+    "author",
+    "client_order_form",
+    "layout",
+    "view_layout",
+    "view_manifest",
+    "view_form",
+    "client_view_form",
+    "service_view",
+    "view_trigger_label",
+    "hide_key",
+    "custom_actions",
+)
+
+
+def public_manifest(raw: object) -> dict | None:
+    """Вернуть клиентскую часть манифеста Lua-скрипта.
+
+    :arg raw: снимок манифеста из ``services.settings``.
+    :return: только поля, которые нужны витрине, либо ``None``.
+    """
+    if not isinstance(raw, dict):
+        return None
+    out = {key: raw[key] for key in _CLIENT_MANIFEST_KEYS if key in raw}
+    return out or None
+
 
 class CustomFormField(BaseModel):
     """Field configuration for client order forms (e.g. Steam login)."""
@@ -145,6 +175,10 @@ class Service(BaseModel):
     currency: str
     price_type: str = PriceType.FIXED
     pricing_config: dict = Field(default_factory=dict)
+    manifest: dict | None = Field(
+        default=None,
+        description="Client-facing Lua manifest snapshot (order form and view layouts)",
+    )
     delivery: str
     attachments: list[Attachment] = Field(
         default_factory=list, description="Product media attachments"
@@ -173,6 +207,7 @@ class Service(BaseModel):
         ``out_of_stock`` не заполняется здесь (требует отдельного запроса к
         пулу ключей) — прокидывается роутером через :meth:`with_stock`.
         """
+        settings = getattr(m, "settings", {}) or {}
         return cls(
             id=m.id,
             slug=m.slug,
@@ -183,6 +218,9 @@ class Service(BaseModel):
             currency=m.currency,
             price_type=getattr(m, "price_type", PriceType.FIXED),
             pricing_config=getattr(m, "pricing_config", {}) or {},
+            manifest=public_manifest(
+                settings.get("manifest") if isinstance(settings, dict) else None
+            ),
             delivery=m.delivery,
             attachments=[Attachment.from_model(a) for a in m.attachments],
             is_active=m.is_active,
@@ -229,6 +267,11 @@ class ServiceAdmin(Service):
             currency=m.currency,
             price_type=getattr(m, "price_type", PriceType.FIXED),
             pricing_config=getattr(m, "pricing_config", {}) or {},
+            manifest=public_manifest(
+                (m.settings or {}).get("manifest")
+                if isinstance(m.settings, dict)
+                else None
+            ),
             delivery=m.delivery,
             attachments=[Attachment.from_model(a) for a in m.attachments],
             is_active=m.is_active,
@@ -360,6 +403,7 @@ __all__ = [
     "ConfigurableComponent",
     "ConfigurablePricingConfig",
     "validate_pricing_config",
+    "public_manifest",
     "Service",
     "ServiceAdmin",
     "ServiceCreate",

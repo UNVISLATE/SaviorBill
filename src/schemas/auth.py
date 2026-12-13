@@ -189,6 +189,10 @@ class Account(BaseModel):
         default=False,
         description="Whether 2FA (TOTP) is enabled for this account",
     )
+    has_pass: bool = Field(
+        default=False,
+        description="Whether the account has a password set",
+    )
 
     @classmethod
     def from_account(
@@ -232,6 +236,7 @@ class Account(BaseModel):
             referral_count=referral_count,
             oauth_providers=list(oauth_providers or []),
             totp_enabled=bool(getattr(acc, "totp_enabled", False)),
+            has_pass=bool(getattr(acc, "has_pass", False)),
         )
 
 

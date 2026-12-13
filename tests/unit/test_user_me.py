@@ -197,6 +197,8 @@ def _account_row(**overrides) -> SimpleNamespace:
         last_login=datetime(2026, 6, 1),
         balance=Decimal("10.50"),
         bonus_balance=Decimal("2.00"),
+        has_pass=True,
+        totp_enabled=False,
         avatar_media_id=None,
         avatar_media=None,
     )
@@ -214,6 +216,7 @@ class TestAccountSchema:
         assert acc.avatar_media_id == 7
         assert acc.avatar_url == "/api/media/tok7"
         assert acc.oauth_providers == ["google", "yandex"]
+        assert acc.has_pass is True
 
     def test_from_account_no_avatar(self) -> None:
         row = _account_row()

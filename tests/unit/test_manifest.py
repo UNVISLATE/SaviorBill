@@ -303,3 +303,76 @@ def test_resolve_service_order_with_manifest_integration():
     }
     assert "injected_field" not in resolved.order_config["form"]
 
+
+def test_public_service_exposes_only_client_manifest():
+    """Публичный Service отдаёт клиентские поля манифеста и скрывает админские."""
+    from types import SimpleNamespace
+
+    from schemas.service import Service
+
+    raw_manifest = {
+        "name": "Cloud VPS",
+        "slug": "cloud-vps",
+        "client_order_form": [{"id": "os", "type": "text", "label": "OS"}],
+        "layout": {"type": "root"},
+        "view_layout": {"type": "root"},
+        "view_trigger_label": "Открыть",
+        "hide_key": True,
+        "settings_form": [{"id": "api_key", "label": "API key"}],
+        "prefill": {"name": "hidden"},
+        "media_download": [{"url": "https://example.test/logo.png"}],
+    }
+    service = SimpleNamespace(
+        id=1,
+        slug="cloud-vps",
+        name="Cloud VPS",
+        description=None,
+        catalog_id=None,
+        price=Decimal("10.00"),
+        currency="RUB",
+        price_type="fixed",
+        pricing_config={},
+        delivery="lua",
+        attachments=[],
+        is_active=True,
+        settings={"manifest": raw_manifest, "is_recommended": True},
+    )
+
+    out = Service.from_model(service)
+
+    assert out.manifest is not None
+    assert out.manifest["client_order_form"] == raw_manifest["client_order_form"]
+    assert out.manifest["layout"] == raw_manifest["layout"]
+    assert out.manifest["view_layout"] == raw_manifest["view_layout"]
+    assert out.manifest["view_trigger_label"] == "Открыть"
+    assert out.manifest["hide_key"] is True
+    assert "settings_form" not in out.manifest
+    assert "prefill" not in out.manifest
+    assert "media_download" not in out.manifest
+    assert out.is_recommended is True
+
+
+def test_public_service_without_manifest_returns_none():
+    """Услуга без снимка манифеста не получает поле manifest."""
+    from types import SimpleNamespace
+
+    from schemas.service import Service
+
+    service = SimpleNamespace(
+        id=2,
+        slug="key-service",
+        name="Key service",
+        description=None,
+        catalog_id=None,
+        price=Decimal("100.00"),
+        currency="RUB",
+        price_type="fixed",
+        pricing_config={},
+        delivery="key",
+        attachments=[],
+        is_active=True,
+        settings={},
+    )
+
+    assert Service.from_model(service).manifest is None
+
