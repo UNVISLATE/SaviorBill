@@ -144,13 +144,15 @@ paid -> review (ошибка выдачи/promo)
 - `key_shortage` / `delivery_retry_exhausted` — исчерпаны попытки выдачи.
 - `refund_unconfirmed` — провайдер не подтвердил возврат.
 
-Админ-страница `/operations` (`adminui/src/pages/operations/OperationsPage.tsx`)
+Админ-страница «Очередь» `/operations`
+(`adminui/src/pages/operations/OperationsPage.tsx`)
 читает `GET /v1/admin/operations` (Page + контекст клиента/услуги/платежа:
 провайдер, назначение, даты создания/оплаты, базовая сумма и external id)
 и `GET /v1/admin/operations/summary` (счётчики для бейджа).
 Диалог задачи использует общий `TabbedDialog`: «Общее», «Платёж», «Заказ».
-Причина показывается тегом с tooltip, raw `payload.reason` и JSON — в
-раскрывающемся блоке технических данных внутри «Общего».
+Причина показывается полным текстом с иконкой `?` и tooltip; raw
+`payload.reason` и JSON — в постоянно видимом блоке технических данных внутри
+«Общего».
 Задачи закрываются через `resolve/ignore` (`operations.read`/`operations.resolve`).
 Для `ref_type=payment` доступны `recheck` и единое меню возврата:
 `refund` (провайдер) или `refund-to-balance` (только для service-платежей без
@@ -158,6 +160,17 @@ paid -> review (ошибка выдачи/promo)
 `POST /v1/admin/orders/{id}/action` (`stop`, `start`, `freeze`, `unfreeze`) и
 `POST /v1/admin/orders/{id}/retry` для `failed`/`provisioning` (право
 `orders.action`).
+
+### Хранение очереди
+
+Задачи лежат в PostgreSQL, таблица `public.admin_tasks`. При закрытии запись
+не удаляется: `resolve` ставит `status=resolved`, `resolution`, `notes`,
+`resolved_by`, `resolved_at`; `ignore` — `status=ignored`. Список по умолчанию
+отдаёт только `open`/`in_progress`; закрытые можно получить через параметр
+`?status=open,in_progress,resolved,ignored` или включить чекбоксом
+«Показать закрытые» в интерфейсе.
+Зелёный «решено» после действия в UI — отдельная локальная метка: задача ещё
+не закрыта, пока администратор не нажмёт «Закрыть».
 
 Политики биллинга (`/settings/billing`, `settings.billing.read/edit`):
 `billing.settlement.*`, `orders.delivery.*`, `keys.reservation.*`,
