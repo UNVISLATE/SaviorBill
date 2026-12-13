@@ -12,6 +12,7 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config import AppConfig
 from dependencies.db import get_db_session
 from lua.deps import get_lua_bus_configured
 from dependencies.sec import make_secbox
@@ -56,6 +57,7 @@ class PayMngr:
         box: SecBox,
         dispatcher: TriggerDispatcher | None = None,
         fx: FxRates | None = None,
+        cfg: AppConfig | None = None,
     ) -> None:
         self.s = session
         self.bus = bus
@@ -63,6 +65,10 @@ class PayMngr:
         self.runner = LuaRunner(bus)
         self.dispatcher = dispatcher
         self.fx = fx
+        self.cfg = cfg
+
+    def _recheck_after_seconds(self) -> int:
+        return self.cfg.BILLING_PAY_RECHECK_AFTER if self.cfg else 900
 
     # --- доступ к провайдеру/секретам/скрипту ----------------------------
     async def _provider(
@@ -282,7 +288,7 @@ class PayMngr:
 
         if payment.status == PayStatus.PENDING:
             await schedule_payment_recheck(
-                self.s, payment.id, utc_now() + timedelta(seconds=900)
+                self.s, payment.id, utc_now() + timedelta(seconds=self._recheck_after_seconds())
             )
         await self.s.flush()
         return payment
@@ -453,7 +459,7 @@ class PayMngr:
         payment.lua_script_version = script_version
         if payment.status == PayStatus.PENDING:
             await schedule_payment_recheck(
-                self.s, payment.id, utc_now() + timedelta(seconds=900)
+                self.s, payment.id, utc_now() + timedelta(seconds=self._recheck_after_seconds())
             )
         await self.s.flush()
         return payment
@@ -583,7 +589,7 @@ class PayMngr:
         payment.lua_script_version = script_version
         if payment.status == PayStatus.PENDING:
             await schedule_payment_recheck(
-                self.s, payment.id, utc_now() + timedelta(seconds=900)
+                self.s, payment.id, utc_now() + timedelta(seconds=self._recheck_after_seconds())
             )
         await self.s.flush()
         return payment
@@ -1677,7 +1683,7 @@ async def get_pay_mngr(
     cfg = request.app.state.settings
     secbox = make_secbox(cfg)
     fx = FxRates(settings, request.app.state.valkey, bus=bus, session=session, box=secbox)
-    return PayMngr(session, bus, secbox, dispatcher, fx)
+    return PayMngr(session, bus, secbox, dispatcher, fx, cfg=cfg)
 
 
 def get_pay_providers_mngr(

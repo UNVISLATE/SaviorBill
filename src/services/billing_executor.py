@@ -104,6 +104,7 @@ class BillingExecutor:
             box,
             dispatcher,
             FxRates(settings, self.vk, bus=bus, session=session, box=box),
+            cfg=self.cfg,
         )
 
     async def _usvc_mngr(self, session: AsyncSession) -> UserServicesMngr:
@@ -153,6 +154,39 @@ class BillingExecutor:
         except Exception:  # noqa: BLE001 — аудит не должен ломать задачу
             log.exception("billing-executor: Failed to record expiration audit")
 
+    async def _queue_recheck_review(
+        self,
+        session: AsyncSession,
+        payment: UserPaymentsModel,
+        *,
+        reason: str,
+        attempts: int,
+        severity: str = "warning",
+    ) -> None:
+        payment.status = PayStatus.REVIEW
+        payment.private_data = {
+            **(payment.private_data or {}),
+            "review_reason": reason,
+        }
+        await audit(
+            session,
+            action=f"payment.{reason}",
+            target_type="payment",
+            target_id=str(payment.id),
+            result="warn",
+            meta={"attempts": attempts, "provider": payment.provider},
+        )
+        from models.admin_tasks import AdminTasksMngr
+
+        await AdminTasksMngr(session, vk=self.vk).open(
+            task_type="payment_review",
+            ref_type="payment",
+            ref_id=payment.id,
+            severity=severity,
+            payload={"reason": reason},
+            required_perm="purchases.review",
+        )
+
     # --- перепроверка платежа ----------------------------------------------
     async def exec_pay_recheck(self, session: AsyncSession, pay_id: int) -> None:
         payment = await session.get(UserPaymentsModel, pay_id)
@@ -161,32 +195,26 @@ class BillingExecutor:
             return
         mngr = await self._pay_mngr(session)
         if not await mngr.supports_action(payment.provider, PayAction.CHECK):
-            payment.status = PayStatus.REVIEW
-            payment.private_data = {
-                **(payment.private_data or {}),
-                "review_reason": "check_unsupported",
-            }
-            await audit(
+            await self._queue_recheck_review(
                 session,
-                action="payment.check_unsupported",
-                target_type="payment",
-                target_id=str(payment.id),
-                result="warn",
-                meta={"provider": payment.provider},
-            )
-            from models.admin_tasks import AdminTasksMngr
-
-            await AdminTasksMngr(session, vk=self.vk).open(
-                task_type="payment_review",
-                ref_type="payment",
-                ref_id=payment.id,
+                payment,
+                reason="check_unsupported",
+                attempts=0,
                 severity="critical",
-                payload={"reason": "check_unsupported"},
-                required_perm="purchases.review",
             )
             await self.vk.hdel(self.cfg.BILLING_ATTEMPTS_KEY, str(pay_id))
             return
-        payment = await mngr.recheck(payment)
+        try:
+            payment = await mngr.recheck(payment)
+        except Exception as exc:  # noqa: BLE001 — ошибка провайдера уходит в очередь
+            log.exception(
+                "billing-executor: payment recheck failed pay_id=%s", pay_id
+            )
+            payment.private_data = {
+                **(payment.private_data or {}),
+                "check_result": "error",
+                "check_error": str(exc)[:512],
+            }
         if payment.status != PayStatus.PENDING:
             await self.vk.hdel(self.cfg.BILLING_ATTEMPTS_KEY, str(pay_id))
             if (
@@ -216,27 +244,17 @@ class BillingExecutor:
                 )
                 await self.vk.hdel(self.cfg.BILLING_ATTEMPTS_KEY, str(pay_id))
                 return
-            payment.status = PayStatus.REVIEW
-            payment.private_data = {
-                **(payment.private_data or {}),
-                "review_reason": "recheck_exhausted",
-            }
-            await audit(
-                session,
-                action="payment.recheck_exhausted",
-                target_type="payment",
-                target_id=str(payment.id),
-                result="warn",
-                meta={"attempts": attempts_n},
+            reason = (
+                "check_error"
+                if (payment.private_data or {}).get("check_result") == "error"
+                else "recheck_exhausted"
             )
-            from models.admin_tasks import AdminTasksMngr
-
-            await AdminTasksMngr(session, vk=self.vk).open(
-                task_type="payment_review",
-                ref_type="payment",
-                ref_id=payment.id,
-                payload={"reason": "recheck_exhausted"},
-                required_perm="purchases.review",
+            await self._queue_recheck_review(
+                session,
+                payment,
+                reason=reason,
+                attempts=attempts_n,
+                severity="critical" if reason == "check_error" else "warning",
             )
             await self.vk.hdel(self.cfg.BILLING_ATTEMPTS_KEY, str(pay_id))
         else:

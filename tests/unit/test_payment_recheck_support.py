@@ -26,6 +26,16 @@ def _mngr(script: SimpleNamespace | None) -> PayMngr:
     return mngr
 
 
+def test_recheck_delay_uses_config() -> None:
+    mngr = PayMngr(
+        session=AsyncMock(),
+        bus=MagicMock(),
+        box=MagicMock(),
+        cfg=SimpleNamespace(BILLING_PAY_RECHECK_AFTER=42),
+    )
+    assert mngr._recheck_after_seconds() == 42
+
+
 @pytest.mark.asyncio
 async def test_supports_action_when_check_is_declared() -> None:
     mngr = _mngr(
@@ -92,6 +102,50 @@ async def test_recheck_without_check_action_routes_to_review(monkeypatch) -> Non
     assert payment.private_data["review_reason"] == "check_unsupported"
     assert opened["kwargs"]["payload"] == {"reason": "check_unsupported"}
     vk.hdel.assert_awaited_once_with("billing:pay_attempts", str(payment.id))
+
+
+@pytest.mark.asyncio
+async def test_recheck_error_routes_to_review(monkeypatch) -> None:
+    vk = AsyncMock()
+    vk.hincrby = AsyncMock(return_value=5)
+    cfg = SimpleNamespace(
+        BILLING_ATTEMPTS_KEY="billing:pay_attempts",
+        BILLING_PAY_RECHECK_MAX=5,
+        BILLING_PAY_RECHECK_INTERVAL=300,
+    )
+    executor = BillingExecutor(vk=vk, cfg=cfg)
+
+    payment = SimpleNamespace(
+        id=44,
+        provider="demo",
+        status=PayStatus.PENDING,
+        private_data={},
+    )
+    session = AsyncMock()
+    session.get = AsyncMock(return_value=payment)
+    fake_mngr = SimpleNamespace(
+        supports_action=AsyncMock(return_value=True),
+        recheck=AsyncMock(side_effect=RuntimeError("provider timeout")),
+    )
+    executor._pay_mngr = AsyncMock(return_value=fake_mngr)  # type: ignore[method-assign]
+
+    opened: dict = {}
+
+    class FakeTasksMngr:
+        def __init__(self, session, vk=None):
+            opened["called"] = True
+
+        async def open(self, **kwargs):
+            opened["kwargs"] = kwargs
+
+    monkeypatch.setattr(admin_tasks_module, "AdminTasksMngr", FakeTasksMngr)
+    monkeypatch.setattr(billing_executor_module, "audit", AsyncMock())
+
+    await executor.exec_pay_recheck(session, payment.id)
+
+    assert payment.status == PayStatus.REVIEW
+    assert payment.private_data["review_reason"] == "check_error"
+    assert opened["kwargs"]["payload"] == {"reason": "check_error"}
 
 
 @pytest.mark.asyncio
