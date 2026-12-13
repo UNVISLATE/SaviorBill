@@ -26,6 +26,7 @@ from models.user_payments import UserPaymentsModel
 from schemas.payment_provider import PayProviderCreate, PayProvider, PayProviderPatch
 from schemas.payments import PaymentAdmin
 from schemas.page import Page
+from services.payment_capabilities import check_available_by_provider
 from utils.pagination import (
     PageParams,
     apply_sort,
@@ -78,6 +79,7 @@ async def list_payments(
         q=q,
         search_fields=("provider", "external_id"),
     )
+    await _set_check_available(session, items)
     return Page(
         items=items, total=total, limit=pp.limit, offset=pp.offset, has_more=has_more
     )
@@ -102,6 +104,24 @@ async def _require_media(mngr: SystemMediaMngr, media_id: int) -> None:
     """Проверить, что медиа для иконки провайдера существует."""
     if await mngr.by_id(media_id) is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "media not found")
+
+
+async def _set_check_available(
+    session: AsyncSession, items: list[PaymentAdmin]
+) -> None:
+    flags = await check_available_by_provider(
+        session, (item.provider for item in items)
+    )
+    for item in items:
+        item.check_available = flags.get(item.provider, False)
+
+
+async def _payment_admin(
+    session: AsyncSession, payment: UserPaymentsModel
+) -> PaymentAdmin:
+    item = PaymentAdmin.from_model(payment)
+    await _set_check_available(session, [item])
+    return item
 
 
 # --- провайдеры ----------------------------------------------------------
@@ -261,7 +281,7 @@ async def get_payment(
     pay = await session.get(UserPaymentsModel, payment_id)
     if pay is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "payment not found")
-    return PaymentAdmin.from_model(pay)
+    return await _payment_admin(session, pay)
 
 
 @router.post(
@@ -291,7 +311,7 @@ async def recheck_payment(
             actor_id=acc.id,
         )
     await session.commit()
-    return PaymentAdmin.from_model(pay)
+    return await _payment_admin(session, pay)
 
 
 @router.post(
@@ -327,14 +347,15 @@ async def refund_payment(
         await session.commit()
 
     pay = await svc.refund(pay, allow_review=True)
-    await AdminTasksMngr(session, vk=vk).mark_handled(
-        ref_type="payment",
-        ref_id=pay.id,
-        action="refund",
-        actor_id=acc.id,
-    )
+    if pay.status in (PayStatus.REFUNDED, PayStatus.REFUNDING):
+        await AdminTasksMngr(session, vk=vk).mark_handled(
+            ref_type="payment",
+            ref_id=pay.id,
+            action="refund",
+            actor_id=acc.id,
+        )
     await session.commit()
-    return PaymentAdmin.from_model(pay)
+    return await _payment_admin(session, pay)
 
 
 @router.post(
@@ -363,7 +384,7 @@ async def refund_to_balance(
         actor_id=acc.id,
     )
     await session.commit()
-    return PaymentAdmin.from_model(pay)
+    return await _payment_admin(session, pay)
 
 
 __all__ = ["router"]

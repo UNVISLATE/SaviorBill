@@ -68,7 +68,9 @@ class PayMngr:
         self.cfg = cfg
 
     def _recheck_after_seconds(self) -> int:
-        return self.cfg.BILLING_PAY_RECHECK_AFTER if self.cfg else 900
+        if self.cfg is None:
+            raise RuntimeError("PayMngr requires config for payment rechecks")
+        return self.cfg.BILLING_PAY_RECHECK_AFTER
 
     # --- доступ к провайдеру/секретам/скрипту ----------------------------
     async def _provider(
@@ -472,9 +474,25 @@ class PayMngr:
             "close_reason": "unpaid_after_rechecks",
         }
         await self._release_promo_reservation(payment)
+        await self._cancel_unpaid_order(payment)
         await self._fire_payment_trigger(payment, TriggerEvent.PAYMENT_CANCELLED)
         await self.s.flush()
         return payment
+
+    async def _cancel_unpaid_order(self, payment: UserPaymentsModel) -> None:
+        """Отменить незавершённый заказ и освободить его резерв ключа."""
+        if payment.target != PayTarget.SERVICE or payment.user_svc_id is None:
+            return
+        usvc = await self.s.get(
+            UserServicesModel, payment.user_svc_id, with_for_update=True
+        )
+        if usvc is None or usvc.status not in (UsvcStatus.PENDING, UsvcStatus.FAILED):
+            return
+        usvc.status = UsvcStatus.CANCELLED
+        usvc.error = "payment_unpaid"
+        from models.service_keys import ServiceKeysMngr
+
+        await ServiceKeysMngr(self.s, self.box).release_for_order(usvc.id)
 
     async def claim_refund(
         self, payment_id: int, *, allow_review: bool = False

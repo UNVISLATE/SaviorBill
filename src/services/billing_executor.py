@@ -154,6 +154,16 @@ class BillingExecutor:
         except Exception:  # noqa: BLE001 — аудит не должен ломать задачу
             log.exception("billing-executor: Failed to record expiration audit")
 
+    @staticmethod
+    def _mark_check_error(
+        payment: UserPaymentsModel, exc: Exception
+    ) -> None:
+        payment.private_data = {
+            **(payment.private_data or {}),
+            "check_result": "error",
+            "check_error": str(exc)[:512],
+        }
+
     async def _queue_recheck_review(
         self,
         session: AsyncSession,
@@ -194,7 +204,26 @@ class BillingExecutor:
             await self.vk.hdel(self.cfg.BILLING_ATTEMPTS_KEY, str(pay_id))
             return
         mngr = await self._pay_mngr(session)
-        if not await mngr.supports_action(payment.provider, PayAction.CHECK):
+        try:
+            check_supported = await mngr.supports_action(
+                payment.provider, PayAction.CHECK
+            )
+        except Exception as exc:  # noqa: BLE001 - ошибка конфигурации уходит в очередь
+            log.exception(
+                "billing-executor: payment check capability failed pay_id=%s",
+                pay_id,
+            )
+            self._mark_check_error(payment, exc)
+            await self._queue_recheck_review(
+                session,
+                payment,
+                reason="check_error",
+                attempts=0,
+                severity="critical",
+            )
+            await self.vk.hdel(self.cfg.BILLING_ATTEMPTS_KEY, str(pay_id))
+            return
+        if not check_supported:
             await self._queue_recheck_review(
                 session,
                 payment,
@@ -206,15 +235,11 @@ class BillingExecutor:
             return
         try:
             payment = await mngr.recheck(payment)
-        except Exception as exc:  # noqa: BLE001 — ошибка провайдера уходит в очередь
+        except Exception as exc:  # noqa: BLE001 - ошибка провайдера уходит в очередь
             log.exception(
                 "billing-executor: payment recheck failed pay_id=%s", pay_id
             )
-            payment.private_data = {
-                **(payment.private_data or {}),
-                "check_result": "error",
-                "check_error": str(exc)[:512],
-            }
+            self._mark_check_error(payment, exc)
         if payment.status != PayStatus.PENDING:
             await self.vk.hdel(self.cfg.BILLING_ATTEMPTS_KEY, str(pay_id))
             if (

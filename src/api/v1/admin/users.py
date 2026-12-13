@@ -55,6 +55,7 @@ from schemas.user import (
 from services.account import account_response, lock_account, release_old_avatar
 from services.audit import audit
 from services.auth import TokenSvc
+from services.payment_capabilities import check_available_by_provider
 from security.sec.pwd import hash_pass_async
 from utils.datetime_utils import utc_now
 from utils.pagination import (
@@ -636,6 +637,11 @@ async def user_payments(
     items, total, has_more = await paginate(
         session, stmt, PaymentAdmin.from_model, limit=pp.limit, offset=pp.offset
     )
+    flags = await check_available_by_provider(
+        session, (item.provider for item in items)
+    )
+    for item in items:
+        item.check_available = flags.get(item.provider, False)
     return Page(
         items=items, total=total, limit=pp.limit, offset=pp.offset, has_more=has_more
     )

@@ -34,6 +34,7 @@ interface Payment {
   public_data: Record<string, unknown>
   private_data: Record<string, unknown>
   payment_url: string | null
+  check_available: boolean
   created_at: string
 }
 
@@ -179,7 +180,7 @@ function PaymentDetailDialog({ payment, onOpenChange }: { payment: Payment; onOp
               <ExternalLink className="mr-1.5 size-4" /> Перейти к оплате
             </a>
           )}
-          {canRecheck && payment.status === "pending" && (
+          {canRecheck && payment.status === "pending" && payment.check_available && (
             <Button variant="outline" disabled={recheck.isPending} onClick={() => recheck.mutate()}>
               <RefreshCw className="size-4" /> Проверить статус
             </Button>

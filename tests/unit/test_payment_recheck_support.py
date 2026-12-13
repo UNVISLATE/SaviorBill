@@ -10,7 +10,7 @@ import pytest
 import models.admin_tasks as admin_tasks_module
 import services.billing_executor as billing_executor_module
 from dependencies.payment import PayMngr
-from enums import PayStatus
+from enums import PayStatus, PayTarget, UsvcStatus
 from services.billing_executor import BillingExecutor
 
 pytestmark = pytest.mark.unit
@@ -34,6 +34,12 @@ def test_recheck_delay_uses_config() -> None:
         cfg=SimpleNamespace(BILLING_PAY_RECHECK_AFTER=42),
     )
     assert mngr._recheck_after_seconds() == 42
+
+
+def test_recheck_delay_requires_config() -> None:
+    mngr = PayMngr(session=AsyncMock(), bus=MagicMock(), box=MagicMock())
+    with pytest.raises(RuntimeError):
+        mngr._recheck_after_seconds()
 
 
 @pytest.mark.asyncio
@@ -101,6 +107,46 @@ async def test_recheck_without_check_action_routes_to_review(monkeypatch) -> Non
     assert payment.status == PayStatus.REVIEW
     assert payment.private_data["review_reason"] == "check_unsupported"
     assert opened["kwargs"]["payload"] == {"reason": "check_unsupported"}
+    vk.hdel.assert_awaited_once_with("billing:pay_attempts", str(payment.id))
+
+
+@pytest.mark.asyncio
+async def test_capability_error_routes_to_review(monkeypatch) -> None:
+    vk = AsyncMock()
+    cfg = SimpleNamespace(BILLING_ATTEMPTS_KEY="billing:pay_attempts")
+    executor = BillingExecutor(vk=vk, cfg=cfg)
+
+    payment = SimpleNamespace(
+        id=45,
+        provider="missing",
+        status=PayStatus.PENDING,
+        private_data={},
+    )
+    session = AsyncMock()
+    session.get = AsyncMock(return_value=payment)
+    fake_mngr = SimpleNamespace(
+        supports_action=AsyncMock(side_effect=RuntimeError("provider gone"))
+    )
+    executor._pay_mngr = AsyncMock(return_value=fake_mngr)  # type: ignore[method-assign]
+
+    opened: dict = {}
+
+    class FakeTasksMngr:
+        def __init__(self, session, vk=None):
+            pass
+
+        async def open(self, **kwargs):
+            opened["kwargs"] = kwargs
+
+    monkeypatch.setattr(admin_tasks_module, "AdminTasksMngr", FakeTasksMngr)
+    monkeypatch.setattr(billing_executor_module, "audit", AsyncMock())
+
+    await executor.exec_pay_recheck(session, payment.id)
+
+    assert payment.status == PayStatus.REVIEW
+    assert payment.private_data["review_reason"] == "check_error"
+    assert payment.private_data["check_error"] == "provider gone"
+    assert opened["kwargs"]["payload"] == {"reason": "check_error"}
     vk.hdel.assert_awaited_once_with("billing:pay_attempts", str(payment.id))
 
 
@@ -199,3 +245,49 @@ async def test_recheck_unpaid_cancels_without_review(monkeypatch) -> None:
     fake_mngr.cancel_unpaid.assert_awaited_once_with(payment)
     assert "kwargs" not in opened
     vk.hdel.assert_awaited_once_with("billing:pay_attempts", str(payment.id))
+
+
+@pytest.mark.asyncio
+async def test_cancel_unpaid_cancels_pending_order_and_releases_keys(
+    monkeypatch,
+) -> None:
+    payment = SimpleNamespace(
+        id=46,
+        account_id=1,
+        target=PayTarget.SERVICE,
+        user_svc_id=7,
+        status=PayStatus.PENDING,
+        private_data={},
+    )
+    usvc = SimpleNamespace(
+        id=7,
+        service_id=3,
+        status=UsvcStatus.PENDING,
+        error=None,
+        private_data={},
+    )
+    session = AsyncMock()
+    session.get = AsyncMock(side_effect=[usvc, usvc])
+    session.flush = AsyncMock()
+
+    released: dict = {}
+
+    class FakeKeysMngr:
+        def __init__(self, session, box):
+            pass
+
+        async def release_for_order(self, order_id):
+            released["order_id"] = order_id
+            return 1
+
+    import models.service_keys as service_keys_module
+
+    monkeypatch.setattr(service_keys_module, "ServiceKeysMngr", FakeKeysMngr)
+    mngr = PayMngr(session, bus=MagicMock(), box=MagicMock())
+
+    await mngr.cancel_unpaid(payment)
+
+    assert payment.status == PayStatus.CANCELLED
+    assert usvc.status == UsvcStatus.CANCELLED
+    assert usvc.error == "payment_unpaid"
+    assert released == {"order_id": 7}

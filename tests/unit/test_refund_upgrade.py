@@ -145,3 +145,51 @@ async def test_admin_refund_retries_refunding_without_new_claim():
     assert result.id == 90
     svc.claim_refund.assert_not_awaited()
     svc.refund.assert_awaited_once_with(payment, allow_review=True)
+
+
+@pytest.mark.asyncio
+async def test_admin_refund_rejected_does_not_mark_handled(monkeypatch):
+    from datetime import datetime, timezone
+
+    payment = UserPaymentsModel(
+        id=91,
+        account_id=1,
+        provider="testprov",
+        amount=Decimal("100.00"),
+        currency="RUB",
+        target=PayTarget.SERVICE,
+        user_svc_id=10,
+        status=PayStatus.PAID,
+        public_data={},
+        private_data={},
+        created_at=datetime.now(timezone.utc),
+    )
+    session = AsyncMock()
+    session.get = AsyncMock(return_value=payment)
+    session.commit = AsyncMock()
+    svc = SimpleNamespace(
+        claim_refund=AsyncMock(return_value=payment),
+        refund=AsyncMock(return_value=payment),
+    )
+    marked: list[dict] = []
+
+    class FakeTasksMngr:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def mark_handled(self, **kwargs):
+            marked.append(kwargs)
+
+    monkeypatch.setattr("api.v1.admin.purchases.AdminTasksMngr", FakeTasksMngr)
+
+    result = await refund_payment(
+        91,
+        session=session,
+        svc=svc,
+        acc=SimpleNamespace(id=1),
+        vk=AsyncMock(),
+    )
+
+    assert result.id == 91
+    assert result.status == PayStatus.PAID
+    assert marked == []

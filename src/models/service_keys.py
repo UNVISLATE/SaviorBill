@@ -156,6 +156,21 @@ class ServiceKeysMngr:
         await self.s.flush()
         return True
 
+    async def release_for_order(self, order_id: int) -> int:
+        """Снять soft-резерв ключей, привязанный к заказу."""
+        rows = list(
+            await self.s.scalars(
+                select(ServiceKeysModel)
+                .where(ServiceKeysModel.reserved_order_id == order_id)
+                .with_for_update()
+            )
+        )
+        for key in rows:
+            key.reserved_order_id = None
+            key.reserved_until = None
+        await self.s.flush()
+        return len(rows)
+
     async def create(self, service_id: int, value: str) -> ServiceKeysModel:
         """Создать один ключ (значение шифруется перед сохранением)."""
         key = ServiceKeysModel(service_id=service_id, value=self.box.seal(value))

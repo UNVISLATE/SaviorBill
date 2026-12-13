@@ -137,6 +137,7 @@ class PaymentAdmin(Payment):
     account_id: int
     external_id: str | None = None
     private_data: dict
+    check_available: bool = False
 
 
 class Balance(BaseModel):
