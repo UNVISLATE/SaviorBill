@@ -426,6 +426,7 @@ async def test_billing_executor_pay_mngr_passes_deps(monkeypatch):
         LUA_TASK_STREAM_MAXLEN=100,
         BUS_SIGNING_KEY="",
         instance_id="test-1",
+        BILLING_PAY_RECHECK_AFTER=900,
     )
     executor = BillingExecutor(AsyncMock(), cfg)
     session = AsyncMock()
@@ -434,6 +435,10 @@ async def test_billing_executor_pay_mngr_passes_deps(monkeypatch):
     executor._bus = AsyncMock(return_value="bus-obj")
     executor._dispatcher = AsyncMock(return_value="disp-obj")
     monkeypatch.setattr("services.billing_executor.make_secbox", lambda _c: "box-obj")
+    monkeypatch.setattr(
+        "models.system_settings.SystemSettingsMngr.get_int",
+        AsyncMock(return_value=900),
+    )
     pm = await executor._pay_mngr(session)
     assert pm.fx.bus == "bus-obj"
     assert pm.fx.session is session

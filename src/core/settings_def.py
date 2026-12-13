@@ -482,6 +482,30 @@ SETTINGS: tuple[SettingDef, ...] = (
         desc="Fallback для missing_service_policy=refund, если refund недоступен: "
         "balance или review",
     ),
+    SettingDef(
+        "billing.pay_recheck.after_sec",
+        "BILLING_PAY_RECHECK_AFTER",
+        type="int",
+        group="billing",
+        default="900",
+        desc="Пауза до первой/следующей плановой сверки pending-платежа, секунды",
+    ),
+    SettingDef(
+        "billing.pay_recheck.interval_sec",
+        "BILLING_PAY_RECHECK_INTERVAL",
+        type="int",
+        group="billing",
+        default="300",
+        desc="Пауза между автоматическими повторными сверками платежа, секунды",
+    ),
+    SettingDef(
+        "billing.pay_recheck.max_attempts",
+        "BILLING_PAY_RECHECK_MAX",
+        type="int",
+        group="billing",
+        default="5",
+        desc="Максимум автоматических сверок платежа до REVIEW/отмены",
+    ),
     # Заказы: повтор выдачи и компенсация при окончательном провале
     SettingDef(
         "orders.delivery.max_attempts",

@@ -58,6 +58,7 @@ class PayMngr:
         dispatcher: TriggerDispatcher | None = None,
         fx: FxRates | None = None,
         cfg: AppConfig | None = None,
+        recheck_after_sec: int | None = None,
     ) -> None:
         self.s = session
         self.bus = bus
@@ -66,8 +67,11 @@ class PayMngr:
         self.dispatcher = dispatcher
         self.fx = fx
         self.cfg = cfg
+        self.recheck_after_sec = recheck_after_sec
 
     def _recheck_after_seconds(self) -> int:
+        if self.recheck_after_sec is not None:
+            return self.recheck_after_sec
         if self.cfg is None:
             raise RuntimeError("PayMngr requires config for payment rechecks")
         return self.cfg.BILLING_PAY_RECHECK_AFTER
@@ -1701,7 +1705,18 @@ async def get_pay_mngr(
     cfg = request.app.state.settings
     secbox = make_secbox(cfg)
     fx = FxRates(settings, request.app.state.valkey, bus=bus, session=session, box=secbox)
-    return PayMngr(session, bus, secbox, dispatcher, fx, cfg=cfg)
+    recheck_after = await settings.get_int(
+        "billing.pay_recheck.after_sec", cfg.BILLING_PAY_RECHECK_AFTER
+    )
+    return PayMngr(
+        session,
+        bus,
+        secbox,
+        dispatcher,
+        fx,
+        cfg=cfg,
+        recheck_after_sec=recheck_after,
+    )
 
 
 def get_pay_providers_mngr(

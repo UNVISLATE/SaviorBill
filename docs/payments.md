@@ -55,7 +55,7 @@ Lua-скриптом, который изолирует её особеннос�
 > **Действие `check`.** Долгие `pending`-платежи планировщик (billing-loop) сам
 > ставит на перепроверку: скрипт вызывается с `action=check` и обращается к API
 > провайдера. Если `check` явно вернул `paid=false` и лимит
-> `BILLING_PAY_RECHECK_MAX` исчерпан — счёт закрывается как `cancelled`
+> `billing.pay_recheck.max_attempts` исчерпан — счёт закрывается как `cancelled`
 > (`close_reason=unpaid_after_rechecks`), pending-заказ отменяется и его резерв
 > ключа освобождается, без админской задачи. Если последняя
 > сверка не дала определённого ответа (`ok=false`) — платёж переводится в
@@ -64,8 +64,10 @@ Lua-скриптом, который изолирует её особеннос�
 > `check_unsupported`. Ручной повтор — `POST /api/v1/admin/purchases/{id}/recheck`
 > (право `purchases.recheck`, только для `pending` и при наличии `check`);
 > возврат — `POST /api/v1/admin/purchases/{id}/refund` (право `purchases.refund`).
-> Задержка первой перепроверки — `BILLING_PAY_RECHECK_AFTER` (ENV, по умолчанию
-> 900 секунд), повторных — `BILLING_PAY_RECHECK_INTERVAL`.
+> Задержки и лимит — настройки `billing.pay_recheck.after_sec`,
+> `billing.pay_recheck.interval_sec`, `billing.pay_recheck.max_attempts`
+> (страница `/settings/billing`, RAW Settings). Первичный seed — из ENV
+> `BILLING_PAY_RECHECK_AFTER/INTERVAL/MAX`.
 
 ### Контракт скрипта
 

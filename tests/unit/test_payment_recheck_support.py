@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from fastapi import HTTPException
 
 import models.admin_tasks as admin_tasks_module
 import services.billing_executor as billing_executor_module
@@ -26,6 +27,21 @@ def _mngr(script: SimpleNamespace | None) -> PayMngr:
     return mngr
 
 
+def _executor(vk, cfg) -> BillingExecutor:
+    cfg.BILLING_PAY_RECHECK_MAX = getattr(cfg, "BILLING_PAY_RECHECK_MAX", 5)
+    cfg.BILLING_PAY_RECHECK_INTERVAL = getattr(
+        cfg, "BILLING_PAY_RECHECK_INTERVAL", 300
+    )
+    cfg.BILLING_PAY_RECHECK_AFTER = getattr(cfg, "BILLING_PAY_RECHECK_AFTER", 900)
+    executor = BillingExecutor(vk=vk, cfg=cfg)
+    executor._settings_mngr = MagicMock(  # type: ignore[method-assign]
+        return_value=SimpleNamespace(
+            get_int=AsyncMock(side_effect=lambda _key, default: default)
+        )
+    )
+    return executor
+
+
 def test_recheck_delay_uses_config() -> None:
     mngr = PayMngr(
         session=AsyncMock(),
@@ -40,6 +56,17 @@ def test_recheck_delay_requires_config() -> None:
     mngr = PayMngr(session=AsyncMock(), bus=MagicMock(), box=MagicMock())
     with pytest.raises(RuntimeError):
         mngr._recheck_after_seconds()
+
+
+def test_recheck_delay_uses_admin_setting_override() -> None:
+    mngr = PayMngr(
+        session=AsyncMock(),
+        bus=MagicMock(),
+        box=MagicMock(),
+        cfg=SimpleNamespace(BILLING_PAY_RECHECK_AFTER=900),
+        recheck_after_sec=120,
+    )
+    assert mngr._recheck_after_seconds() == 120
 
 
 @pytest.mark.asyncio
@@ -76,7 +103,7 @@ async def test_supports_action_without_check_or_inactive_script() -> None:
 async def test_recheck_without_check_action_routes_to_review(monkeypatch) -> None:
     vk = AsyncMock()
     cfg = SimpleNamespace(BILLING_ATTEMPTS_KEY="billing:pay_attempts")
-    executor = BillingExecutor(vk=vk, cfg=cfg)
+    executor = _executor(vk, cfg)
 
     payment = SimpleNamespace(
         id=42,
@@ -114,7 +141,7 @@ async def test_recheck_without_check_action_routes_to_review(monkeypatch) -> Non
 async def test_capability_error_routes_to_review(monkeypatch) -> None:
     vk = AsyncMock()
     cfg = SimpleNamespace(BILLING_ATTEMPTS_KEY="billing:pay_attempts")
-    executor = BillingExecutor(vk=vk, cfg=cfg)
+    executor = _executor(vk, cfg)
 
     payment = SimpleNamespace(
         id=45,
@@ -125,7 +152,9 @@ async def test_capability_error_routes_to_review(monkeypatch) -> None:
     session = AsyncMock()
     session.get = AsyncMock(return_value=payment)
     fake_mngr = SimpleNamespace(
-        supports_action=AsyncMock(side_effect=RuntimeError("provider gone"))
+        supports_action=AsyncMock(
+            side_effect=HTTPException(404, "payment provider not found")
+        )
     )
     executor._pay_mngr = AsyncMock(return_value=fake_mngr)  # type: ignore[method-assign]
 
@@ -145,9 +174,35 @@ async def test_capability_error_routes_to_review(monkeypatch) -> None:
 
     assert payment.status == PayStatus.REVIEW
     assert payment.private_data["review_reason"] == "check_error"
-    assert payment.private_data["check_error"] == "provider gone"
+    assert "payment provider not found" in payment.private_data["check_error"]
     assert opened["kwargs"]["payload"] == {"reason": "check_error"}
     vk.hdel.assert_awaited_once_with("billing:pay_attempts", str(payment.id))
+
+
+@pytest.mark.asyncio
+async def test_transient_capability_error_is_not_reviewed() -> None:
+    vk = AsyncMock()
+    cfg = SimpleNamespace(BILLING_ATTEMPTS_KEY="billing:pay_attempts")
+    executor = _executor(vk, cfg)
+
+    payment = SimpleNamespace(
+        id=46,
+        provider="demo",
+        status=PayStatus.PENDING,
+        private_data={},
+    )
+    session = AsyncMock()
+    session.get = AsyncMock(return_value=payment)
+    fake_mngr = SimpleNamespace(
+        supports_action=AsyncMock(side_effect=RuntimeError("database unavailable"))
+    )
+    executor._pay_mngr = AsyncMock(return_value=fake_mngr)  # type: ignore[method-assign]
+
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        await executor.exec_pay_recheck(session, payment.id)
+
+    assert payment.status == PayStatus.PENDING
+    vk.hdel.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -159,7 +214,7 @@ async def test_recheck_error_routes_to_review(monkeypatch) -> None:
         BILLING_PAY_RECHECK_MAX=5,
         BILLING_PAY_RECHECK_INTERVAL=300,
     )
-    executor = BillingExecutor(vk=vk, cfg=cfg)
+    executor = _executor(vk, cfg)
 
     payment = SimpleNamespace(
         id=44,
@@ -203,7 +258,7 @@ async def test_recheck_unpaid_cancels_without_review(monkeypatch) -> None:
         BILLING_PAY_RECHECK_MAX=5,
         BILLING_PAY_RECHECK_INTERVAL=300,
     )
-    executor = BillingExecutor(vk=vk, cfg=cfg)
+    executor = _executor(vk, cfg)
 
     payment = SimpleNamespace(
         id=43,

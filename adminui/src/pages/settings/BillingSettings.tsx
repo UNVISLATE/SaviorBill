@@ -25,6 +25,9 @@ interface BillingPolicy {
   key_reservation_mode: "none" | "ttl"
   key_reservation_ttl_sec: number
   key_shortage_policy: "balance" | "review" | "refund"
+  pay_recheck_after_sec: number
+  pay_recheck_interval_sec: number
+  pay_recheck_max_attempts: number
 }
 
 const POLICY_LABEL: Record<string, string> = {
@@ -214,6 +217,47 @@ export function BillingSettings() {
             <PolicySelect
               value={draft.key_shortage_policy}
               onChange={(v) => set("key_shortage_policy", v as BillingPolicy["key_shortage_policy"])}
+              disabled={!canEdit}
+            />
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-sm">Перепроверки платежей</CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-3 sm:grid-cols-3">
+          <div className="space-y-1">
+            <p className="text-xs text-muted-foreground">Пауза до первой сверки, сек</p>
+            <Input
+              type="number"
+              min={1}
+              max={86400}
+              value={draft.pay_recheck_after_sec}
+              onChange={(e) => set("pay_recheck_after_sec", Number(e.target.value))}
+              disabled={!canEdit}
+            />
+          </div>
+          <div className="space-y-1">
+            <p className="text-xs text-muted-foreground">Пауза между сверками, сек</p>
+            <Input
+              type="number"
+              min={1}
+              max={86400}
+              value={draft.pay_recheck_interval_sec}
+              onChange={(e) => set("pay_recheck_interval_sec", Number(e.target.value))}
+              disabled={!canEdit}
+            />
+          </div>
+          <div className="space-y-1">
+            <p className="text-xs text-muted-foreground">Максимум сверок</p>
+            <Input
+              type="number"
+              min={1}
+              max={50}
+              value={draft.pay_recheck_max_attempts}
+              onChange={(e) => set("pay_recheck_max_attempts", Number(e.target.value))}
               disabled={!canEdit}
             />
           </div>

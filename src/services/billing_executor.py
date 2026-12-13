@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import valkey.asyncio as valkey
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -98,6 +99,9 @@ class BillingExecutor:
         )
         bus = await self._bus(session)
         dispatcher = await self._dispatcher(session)
+        recheck_after = await settings.get_int(
+            "billing.pay_recheck.after_sec", self.cfg.BILLING_PAY_RECHECK_AFTER
+        )
         return PayMngr(
             session,
             bus,
@@ -105,6 +109,7 @@ class BillingExecutor:
             dispatcher,
             FxRates(settings, self.vk, bus=bus, session=session, box=box),
             cfg=self.cfg,
+            recheck_after_sec=recheck_after,
         )
 
     async def _usvc_mngr(self, session: AsyncSession) -> UserServicesMngr:
@@ -204,14 +209,32 @@ class BillingExecutor:
             await self.vk.hdel(self.cfg.BILLING_ATTEMPTS_KEY, str(pay_id))
             return
         mngr = await self._pay_mngr(session)
+        settings = self._settings_mngr(session)
+        recheck_max = await settings.get_int(
+            "billing.pay_recheck.max_attempts",
+            self.cfg.BILLING_PAY_RECHECK_MAX,
+        )
+        recheck_interval = await settings.get_int(
+            "billing.pay_recheck.interval_sec",
+            self.cfg.BILLING_PAY_RECHECK_INTERVAL,
+        )
+        max_attempts = max(
+            1, recheck_max or self.cfg.BILLING_PAY_RECHECK_MAX
+        )
+        interval = max(
+            1, recheck_interval or self.cfg.BILLING_PAY_RECHECK_INTERVAL
+        )
         try:
             check_supported = await mngr.supports_action(
                 payment.provider, PayAction.CHECK
             )
-        except Exception as exc:  # noqa: BLE001 - ошибка конфигурации уходит в очередь
-            log.exception(
-                "billing-executor: payment check capability failed pay_id=%s",
+        # 404 provider/script is a configuration error: retry/DLQ won't fix it,
+        # so surface it to the operations queue. DB/network errors still retry.
+        except HTTPException as exc:
+            log.warning(
+                "billing-executor: payment check capability failed pay_id=%s: %s",
                 pay_id,
+                exc.detail,
             )
             self._mark_check_error(payment, exc)
             await self._queue_recheck_review(
@@ -256,7 +279,7 @@ class BillingExecutor:
         attempts_n = await self.vk.hincrby(
             self.cfg.BILLING_ATTEMPTS_KEY, str(pay_id), 1
         )
-        if attempts_n >= self.cfg.BILLING_PAY_RECHECK_MAX:
+        if attempts_n >= max_attempts:
             if (payment.private_data or {}).get("check_result") == "unpaid":
                 await mngr.cancel_unpaid(payment)
                 await audit(
@@ -283,7 +306,7 @@ class BillingExecutor:
             )
             await self.vk.hdel(self.cfg.BILLING_ATTEMPTS_KEY, str(pay_id))
         else:
-            nxt = utc_now() + timedelta(seconds=self.cfg.BILLING_PAY_RECHECK_INTERVAL)
+            nxt = utc_now() + timedelta(seconds=interval)
             await schedule_payment_recheck(session, pay_id, nxt)
 
     # --- повтор проваленной выдачи услуги ----------------------------------
@@ -533,7 +556,6 @@ class BillingExecutor:
 
     # --- автопродление с баланса ------------------------------------------
     async def exec_svc_auto_renew(self, session: AsyncSession, usvc_id: int) -> None:
-        from fastapi import HTTPException
         from services.lifecycle_pricing import assert_renew_allowed, resolve_renew_quote
 
         row = await session.get(UserServicesModel, usvc_id)

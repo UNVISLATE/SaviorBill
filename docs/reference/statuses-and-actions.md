@@ -16,8 +16,8 @@
 | `failed` | `PayMngr.create` при ошибке провайдера | админка | Счёт не создан/провайдер отказал. |
 | `cancelled` | callback `cancelled`, явный `paid=false` после лимита recheck | админка | Платёж отменён провайдером или закрыт как неоплаченный. |
 
-После `BILLING_PAY_RECHECK_MAX` безрезультатных `check` платёж переходит в
-`review` с задачей `payment_review` (`recheck_exhausted`), кроме явного
+После `billing.pay_recheck.max_attempts` безрезультатных `check` платёж
+переходит в `review` с задачей `payment_review` (`recheck_exhausted`), кроме явного
 `ok=true, paid=false`: такой счёт закрывается как `cancelled`
 (`close_reason=unpaid_after_rechecks`) вместе с pending-заказом. Ошибка или
 таймаут `check` дают `review`/`check_error`, отсутствие действия `check` —
@@ -198,8 +198,8 @@ key-value строки и кнопка «Скопировать JSON».
 `resolved` отдельно показывается как «решено».
 
 Политики биллинга (`/settings/billing`, `settings.billing.read/edit`):
-`billing.settlement.*`, `orders.delivery.*`, `keys.reservation.*`,
-`keys.shortage.*`.
+`billing.settlement.*`, `billing.pay_recheck.*`, `orders.delivery.*`,
+`keys.reservation.*`, `keys.shortage.*`.
 
 ### Realtime WS
 
