@@ -18,6 +18,7 @@ import { useOperationsSocketConnected } from "@/hooks/use-admin-operations-feed"
 import { useProfileDialog } from "@/hooks/use-profile-dialog"
 import { useDataTableQuery } from "@/hooks/use-data-table"
 import { DataTable, type DataTableColumn } from "@/components/data-table/DataTable"
+import { DataPropertySheet } from "@/components/common/DataPropertySheet"
 import { Badge } from "@/components/shadsnui/badge"
 import { Button } from "@/components/shadsnui/button"
 import { Checkbox } from "@/components/shadsnui/checkbox"
@@ -904,6 +905,12 @@ export function OperationsPage() {
                         </div>
                       </div>
 
+                      <DataPropertySheet
+                        title="Технические данные (payload, только админы)"
+                        data={selected.payload}
+                        emptyText="Payload отсутствует"
+                      />
+
                       <div className="space-y-2">
                         <label
                           className="text-xs text-muted-foreground"
@@ -938,19 +945,6 @@ export function OperationsPage() {
                         </div>
                       )}
 
-                      <div className="rounded-lg border bg-muted/20 p-3">
-                        <p className="text-xs font-medium text-muted-foreground">
-                          Технические данные
-                        </p>
-                        <div className="mt-3 space-y-2">
-                          <p className="font-mono text-[11px] text-muted-foreground">
-                            reason: {reasonOf(selected)}
-                          </p>
-                          <pre className="max-h-56 overflow-auto rounded-md border bg-muted/40 p-3 text-[11px]">
-                            {JSON.stringify(selected.payload ?? {}, null, 2)}
-                          </pre>
-                        </div>
-                      </div>
                     </div>
                   ),
                 },
