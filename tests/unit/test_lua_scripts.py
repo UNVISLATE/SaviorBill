@@ -119,6 +119,20 @@ class TestSystemScriptsMngrReadCode:
         assert result["orphan_files"] == ["auth/orphan.lua"]
 
 
+def test_write_artifact_reports_read_only_storage(tmp_path, monkeypatch) -> None:
+    mngr = SystemScriptsMngr(session=None, scripts_dir=str(tmp_path))
+
+    def _read_only(*args, **kwargs):
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr("pathlib.Path.mkdir", _read_only)
+    with pytest.raises(HTTPException) as exc:
+        mngr._write_artifact("services/s1/v1.lua", "return {}")
+
+    assert exc.value.status_code == 503
+    assert "not writable" in exc.value.detail
+
+
 async def _async_value(value):
     return value
 

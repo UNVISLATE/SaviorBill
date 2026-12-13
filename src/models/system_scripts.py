@@ -260,9 +260,7 @@ class SystemScriptsMngr:
 
         base = self._gen_base(data.kind)
         filename = f"{base}/v1.lua"
-        target = self._safe_target(filename)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(data.code, encoding="utf-8")
+        self._write_artifact(filename, data.code)
         sha256 = hashlib.sha256(data.code.encode()).hexdigest()
 
         row = SystemScriptsModel(
@@ -411,6 +409,18 @@ class SystemScriptsMngr:
             ) from exc
         return target
 
+    def _write_artifact(self, filename: str, code: str) -> None:
+        """Записать версию скрипта, вернув понятную ошибку при read-only storage."""
+        target = self._safe_target(filename)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(code, encoding="utf-8")
+        except OSError as exc:
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                f"script storage is not writable: {exc}",
+            ) from exc
+
     def _check_lock_version(
         self, row: SystemScriptsModel, expected: int | None
     ) -> None:
@@ -454,9 +464,7 @@ class SystemScriptsMngr:
                 base = Path(row.filename).parent.as_posix()
                 new_version = row.current_version + 1
                 filename = f"{base}/v{new_version}.lua"
-                target = self._safe_target(filename)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(code, encoding="utf-8")
+                self._write_artifact(filename, code)
 
                 row.filename = filename
                 row.sha256 = sha256
