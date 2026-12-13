@@ -179,7 +179,7 @@ function PaymentDetailDialog({ payment, onOpenChange }: { payment: Payment; onOp
               <ExternalLink className="mr-1.5 size-4" /> Перейти к оплате
             </a>
           )}
-          {canRecheck && (
+          {canRecheck && payment.status === "pending" && (
             <Button variant="outline" disabled={recheck.isPending} onClick={() => recheck.mutate()}>
               <RefreshCw className="size-4" /> Проверить статус
             </Button>
