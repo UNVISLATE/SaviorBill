@@ -144,6 +144,8 @@ paid -> review (ошибка выдачи/promo)
   в `REVIEW`.
 - `check_unsupported` — в активном платёжном скрипте нет действия `check`;
   автоматическая сверка невозможна, платёж переведён в `REVIEW`.
+- `check_error` — сверка через API провайдера падала или не отвечала;
+  после лимита попыток платёж переведён в `REVIEW`.
 - `fulfillment_error` — оплата прошла, выдача упала.
 - `key_shortage` / `delivery_retry_exhausted` — исчерпаны попытки выдачи.
 - `refund_unconfirmed` — провайдер не подтвердил возврат.
@@ -180,7 +182,10 @@ key-value строки и кнопка «Скопировать JSON».
 
 Задачи лежат в PostgreSQL, таблица `public.admin_tasks`. При закрытии запись
 не удаляется: `resolve` ставит `status=resolved`, `resolution`, `notes`,
-`resolved_by`, `resolved_at`; `ignore` — `status=ignored`. Список по умолчанию
+`resolved_by`, `resolved_at`; `ignore` — `status=ignored`.
+Действия по платежу (`recheck`, `refund`, `refund_to_balance`) дополнительно
+пишут `handled_at`, `handled_by`, `handled_action` — что именно сделали, кто и
+когда; при новом обновлении задачи эти поля сбрасываются. Список по умолчанию
 отдаёт только `open`/`in_progress`; закрытые можно получить через параметр
 `?status=open,in_progress,resolved,ignored` или включить чекбоксом
 «Показать закрытые» в интерфейсе.
@@ -193,10 +198,14 @@ key-value строки и кнопка «Скопировать JSON».
 
 ### Realtime WS
 
-- `/api/ws/v1/events` — админские события; сейчас канал `operations`
-  (`opened/updated/resolved/ignored`, snapshot счётчиков).
-- `/api/ws/v1/tasks/{media|lua}` — хвост журнала тасков, право
-  `system.tasks.tail.read`.
+- `/api/ws/v1/events?channels=...` — общий админский сокет. Каналы:
+  `operations` (`opened/updated/resolved/ignored`, snapshot счётчиков) и
+  `tasks:media`/`tasks:lua` (backlog + live-события журнала тасков).
+  Несколько каналов можно запросить через запятую.
+- `/api/ws/v1/tasks/{media|lua}` — старые отдельные хвосты журнала тасков
+  (оставлены для совместимости), право `system.tasks.tail.read`.
+- Страница `/system/tasks` по умолчанию показывает «Все» и использует каналы
+  `tasks:*` общего `/events`; REST-опрос остаётся fallback'ом при разрыве WS.
 - `/api/ws/v1/system/stats` — CPU/RSS/heartbeat инстансов.
 - `/api/media/mine` (mediaworker) — статус/прогресс загрузок пользователя.
 - `/api/media/jobs/{job_id}/tail` — realtime-лог ffmpeg, `logs.read`.
