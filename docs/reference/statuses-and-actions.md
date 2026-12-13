@@ -14,11 +14,14 @@
 | `refunding` | `claim_refund` | админка, callback refund, retry | Возврат инициирован, ждём подтверждения провайдера. |
 | `refunded` | `_apply_refund` | админка, аналитика | Провайдер подтвердил возврат. |
 | `failed` | `PayMngr.create` при ошибке провайдера | админка | Счёт не создан/провайдер отказал. |
-| `cancelled` | callback `cancelled` | админка | Платёж отменён провайдером. |
+| `cancelled` | callback `cancelled`, явный `paid=false` после лимита recheck | админка | Платёж отменён провайдером или закрыт как неоплаченный. |
 
 После `BILLING_PAY_RECHECK_MAX` безрезультатных `check` платёж переходит в
-`review`, создаётся задача `payment_review`. Отдельного статуса `wait` больше
-нет.
+`review` с задачей `payment_review` (`recheck_exhausted`), кроме явного
+`ok=true, paid=false`: такой счёт закрывается как `cancelled`
+(`close_reason=unpaid_after_rechecks`) вместе с pending-заказом. Ошибка или
+таймаут `check` дают `review`/`check_error`, отсутствие действия `check` —
+`review`/`check_unsupported`. Отдельного статуса `wait` больше нет.
 
 ### Переходы
 
@@ -49,7 +52,7 @@ paid -> review (ошибка выдачи/promo)
 | `stopped` | `ServiceAction.STOP` | профиль, lifecycle | Остановлена без отмены срока. |
 | `expired` | `BillingExecutor`/`expire` | профиль, lifecycle | Срок истёк. |
 | `failed` | `deliver` при ошибке, provisioning failed | retry delivery, админка | Выдача не удалась. |
-| `cancelled` | `revoke` при refund | админка, audit | Услуга отменена. |
+| `cancelled` | `revoke` при refund, `cancel_unpaid` | админка, audit | Услуга отменена. |
 
 ### Где используется
 
@@ -157,8 +160,9 @@ paid -> review (ошибка выдачи/promo)
 
 Если `check` успешно вернул `ok=true, paid=false`, платёж считается
 неоплаченным, но остаётся `pending` до исчерпания попыток. После последней
-попытки он закрывается как `CANCELLED` с `close_reason=unpaid_after_rechecks`
-без задачи в очереди. В `REVIEW`/`recheck_exhausted` он попадает только если
+попытки он закрывается как `CANCELLED` с `close_reason=unpaid_after_rechecks`,
+pending-заказ отменяется, резерв ключа освобождается, задачи в очереди нет.
+В `REVIEW`/`recheck_exhausted` он попадает только если
 последняя сверка не дала определённого ответа (`ok=false`, ошибка/таймаут).
 
 Админ-страница «Очередь» `/operations`
@@ -189,8 +193,9 @@ key-value строки и кнопка «Скопировать JSON».
 отдаёт только `open`/`in_progress`; закрытые можно получить через параметр
 `?status=open,in_progress,resolved,ignored` или включить чекбоксом
 «Показать закрытые» в интерфейсе.
-Зелёный «решено» после действия в UI — отдельная локальная метка: задача ещё
-не закрыта, пока администратор не нажмёт «Закрыть».
+Зелёная метка «обработано» в UI строится из `handled_*`: действие выполнено,
+но задача ещё не закрыта, пока администратор не нажмёт «Закрыть». Статус
+`resolved` отдельно показывается как «решено».
 
 Политики биллинга (`/settings/billing`, `settings.billing.read/edit`):
 `billing.settlement.*`, `orders.delivery.*`, `keys.reservation.*`,
