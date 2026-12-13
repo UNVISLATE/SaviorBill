@@ -153,6 +153,12 @@ paid -> review (ошибка выдачи/promo)
 `check_unsupported`; кнопка «Проверить платёж» для такого платежа не
 показывается.
 
+Если `check` успешно вернул `ok=true, paid=false`, платёж считается
+неоплаченным, но остаётся `pending` до исчерпания попыток. После последней
+попытки он закрывается как `CANCELLED` с `close_reason=unpaid_after_rechecks`
+без задачи в очереди. В `REVIEW`/`recheck_exhausted` он попадает только если
+последняя сверка не дала определённого ответа (`ok=false`, ошибка/таймаут).
+
 Админ-страница «Очередь» `/operations`
 (`adminui/src/pages/operations/OperationsPage.tsx`)
 читает `GET /v1/admin/operations` (Page + контекст клиента/услуги/платежа:

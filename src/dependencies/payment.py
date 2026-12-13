@@ -410,6 +410,17 @@ class PayMngr:
             requested_version=prov.script_version,
         )
         priv = res.get("private") or {}
+        if priv.get("ok"):
+            if priv.get("paid"):
+                priv["check_result"] = "paid"
+            elif priv.get("failed"):
+                priv["check_result"] = "failed"
+            elif priv.get("cancelled"):
+                priv["check_result"] = "cancelled"
+            else:
+                priv["check_result"] = "unpaid"
+        else:
+            priv["check_result"] = "unknown"
 
         # Перечитываем и блокируем платёж перед мутацией: пока мы ждали
         # ответ скрипта (сеть), его мог обработать параллельный
@@ -444,6 +455,18 @@ class PayMngr:
             await schedule_payment_recheck(
                 self.s, payment.id, utc_now() + timedelta(seconds=900)
             )
+        await self.s.flush()
+        return payment
+
+    async def cancel_unpaid(self, payment: UserPaymentsModel) -> UserPaymentsModel:
+        """Закрыть счёт, который провайдер явно подтвердил как неоплаченный."""
+        payment.status = PayStatus.CANCELLED
+        payment.private_data = {
+            **(payment.private_data or {}),
+            "close_reason": "unpaid_after_rechecks",
+        }
+        await self._release_promo_reservation(payment)
+        await self._fire_payment_trigger(payment, TriggerEvent.PAYMENT_CANCELLED)
         await self.s.flush()
         return payment
 

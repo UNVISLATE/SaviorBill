@@ -186,7 +186,7 @@ class BillingExecutor:
             )
             await self.vk.hdel(self.cfg.BILLING_ATTEMPTS_KEY, str(pay_id))
             return
-        await mngr.recheck(payment)
+        payment = await mngr.recheck(payment)
         if payment.status != PayStatus.PENDING:
             await self.vk.hdel(self.cfg.BILLING_ATTEMPTS_KEY, str(pay_id))
             if (
@@ -204,6 +204,18 @@ class BillingExecutor:
             self.cfg.BILLING_ATTEMPTS_KEY, str(pay_id), 1
         )
         if attempts_n >= self.cfg.BILLING_PAY_RECHECK_MAX:
+            if (payment.private_data or {}).get("check_result") == "unpaid":
+                await mngr.cancel_unpaid(payment)
+                await audit(
+                    session,
+                    action="payment.unpaid_cancelled",
+                    target_type="payment",
+                    target_id=str(payment.id),
+                    result="ok",
+                    meta={"attempts": attempts_n},
+                )
+                await self.vk.hdel(self.cfg.BILLING_ATTEMPTS_KEY, str(pay_id))
+                return
             payment.status = PayStatus.REVIEW
             payment.private_data = {
                 **(payment.private_data or {}),
