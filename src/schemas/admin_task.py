@@ -43,6 +43,8 @@ class AdminTask(BaseModel):
     payment_base_amount: str | None = None
     payment_base_currency: str | None = None
     payment_external_id: str | None = None
+    payment_provider_refund_available: bool = False
+    payment_balance_refund_available: bool = False
     order_status: str | None = None
     order_price: str | None = None
 

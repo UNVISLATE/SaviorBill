@@ -9,8 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dependencies.auth import get_current_acc
 from dependencies.db import get_db_session
 from dependencies.rbac import require_perm
+from enums import PayAction, PayTarget, UsvcStatus
 from models.admin_tasks import AdminTaskModel, AdminTasksMngr
+from models.payment_providers import PaymentProvidersModel
 from models.service import ServiceModel
+from models.system_scripts import SystemScriptsModel
 from models.user import UserModel
 from models.user_payments import UserPaymentsModel
 from models.user_services import UserServicesModel
@@ -37,6 +40,28 @@ async def _enrich_tasks(
             )
         ).all()
     } if payment_ids else {}
+
+    provider_slugs = {p.provider for p in payments.values()}
+    providers = {
+        p.slug: p
+        for p in (
+            await session.scalars(
+                select(PaymentProvidersModel).where(
+                    PaymentProvidersModel.slug.in_(provider_slugs)
+                )
+            )
+        ).all()
+    } if provider_slugs else {}
+
+    script_ids = {p.script_id for p in providers.values() if p.script_id}
+    scripts = {
+        s.id: s
+        for s in (
+            await session.scalars(
+                select(SystemScriptsModel).where(SystemScriptsModel.id.in_(script_ids))
+            )
+        ).all()
+    } if script_ids else {}
 
     usvc_ids = {t.ref_id for t in rows if t.ref_type == "user_service" and t.ref_id}
     usvc_ids.update(p.user_svc_id for p in payments.values() if p.user_svc_id)
@@ -73,6 +98,7 @@ async def _enrich_tasks(
     out: list[AdminTask] = []
     for task in rows:
         item = AdminTask.from_model(task)
+        payment: UserPaymentsModel | None = None
         if task.ref_type == "payment" and task.ref_id:
             payment = payments.get(task.ref_id)
             if payment is not None:
@@ -105,9 +131,8 @@ async def _enrich_tasks(
                 item.order_price = str(usvc.price)
 
         usvc = usvcs.get(task.ref_id) if task.ref_type == "user_service" else None
-        if usvc is None and task.ref_type == "payment" and task.ref_id:
-            payment = payments.get(task.ref_id)
-            usvc = usvcs.get(payment.user_svc_id) if payment and payment.user_svc_id else None
+        if usvc is None and payment is not None and payment.user_svc_id:
+            usvc = usvcs.get(payment.user_svc_id)
         if usvc is not None:
             item.order_id = usvc.id
             item.service_id = usvc.service_id
@@ -116,6 +141,27 @@ async def _enrich_tasks(
             account = accounts.get(usvc.account_id)
             item.account_id = account.id if account else usvc.account_id
             item.account_login = account.login if account else None
+
+        if payment is not None:
+            status_ok = payment.status in ("paid", "review")
+            provider = providers.get(payment.provider)
+            script = scripts.get(provider.script_id) if provider and provider.script_id else None
+            supports_refund = bool(
+                script
+                and script.is_active
+                and (not script.actions or PayAction.REFUND in script.actions)
+            )
+            item.payment_provider_refund_available = bool(status_ok and supports_refund)
+            service_active = usvc is not None and usvc.status in (
+                UsvcStatus.ACTIVE,
+                UsvcStatus.PROVISIONING,
+            )
+            item.payment_balance_refund_available = bool(
+                status_ok
+                and payment.target == PayTarget.SERVICE
+                and not (payment.private_data or {}).get("settlement_credit")
+                and not service_active
+            )
         out.append(item)
     return out
 

@@ -91,6 +91,8 @@ async def test_operations_summary_and_enriched_context(
     assert payment_task["payment_base_amount"] == "10.00"
     assert payment_task["payment_base_currency"] == "USD"
     assert payment_task["payment_external_id"] == "ext-test"
+    assert payment_task["payment_provider_refund_available"] is False
+    assert payment_task["payment_balance_refund_available"] is True
 
     async with engine.begin() as c:
         await c.execute(
