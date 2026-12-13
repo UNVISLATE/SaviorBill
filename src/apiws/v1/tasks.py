@@ -1,4 +1,4 @@
-"""``GET /api/ws/v1/tasks/{kind}`` — realtime-хвост журнала тасков (WS)."""
+"""``GET /api/ws/v1/tasks/{kind}`` - realtime-хвост журнала задач (WS)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from valkey.exceptions import TimeoutError as ValkeyTimeoutError
 
 from security.rbac import reg_perm
 
@@ -15,6 +16,16 @@ router = APIRouter()
 
 _KINDS = ("media", "lua")
 _REQUIRED_PERM = reg_perm("system.tasks.tail.read")
+
+
+async def _pump(ws: WebSocket, pubsub) -> None:
+    async for msg in pubsub.listen():
+        if msg["type"] != "message":
+            continue
+        try:
+            await ws.send_text(msg["data"])
+        except (WebSocketDisconnect, RuntimeError):
+            return
 
 
 @router.websocket("/tasks/{kind}")
@@ -35,16 +46,29 @@ async def tail_tasks(ws: WebSocket, kind: str) -> None:
     watchdog = asyncio.create_task(watch_session(ws, acc.id, exp, _REQUIRED_PERM))
     vk = ws.app.state.valkey
     pubsub = vk.pubsub()
+    listener: asyncio.Task | None = None
     try:
         await pubsub.subscribe(f"tasklog:events:{kind}")
-        async for msg in pubsub.listen():
-            if msg["type"] != "message":
-                continue
+        listener = asyncio.create_task(_pump(ws, pubsub))
+        done, pending = await asyncio.wait(
+            {watchdog, listener},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        for task in pending:
+            with contextlib.suppress(asyncio.CancelledError, ValkeyTimeoutError):
+                await task
+        for task in done:
             try:
-                await ws.send_text(msg["data"])
-            except WebSocketDisconnect:
-                break
+                task.result()
+            except ValkeyTimeoutError:
+                pass
     finally:
+        if listener is not None:
+            listener.cancel()
+            with contextlib.suppress(asyncio.CancelledError, ValkeyTimeoutError):
+                await listener
         watchdog.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await watchdog

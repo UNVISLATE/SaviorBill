@@ -1,4 +1,4 @@
-"""``/api/ws/v1/events`` — общий канал realtime-событий админки."""
+"""``/api/ws/v1/events`` - общий канал realtime-событий админки."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import contextlib
 import json
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from valkey.exceptions import TimeoutError as ValkeyTimeoutError
 
 from models.admin_tasks import AdminTasksMngr
 from models.user import UserModel
@@ -72,6 +73,42 @@ async def _send_task_backlog(ws: WebSocket, channel: str) -> None:
     )
 
 
+async def _pump(
+    ws: WebSocket, pubsub, channels: list[str]
+) -> None:
+    async for msg in pubsub.listen():
+        if msg["type"] != "message":
+            continue
+        raw_channel = msg.get("channel")
+        channel = (
+            raw_channel.decode()
+            if isinstance(raw_channel, bytes)
+            else str(raw_channel)
+        )
+        try:
+            if channel == _OPERATIONS_CHANNEL:
+                await ws.send_text(msg["data"])
+                continue
+            kind = channel.rsplit(":", 1)[-1]
+            event_channel = f"tasks:{kind}"
+            if event_channel not in channels:
+                continue
+            try:
+                item = json.loads(msg["data"])
+            except (TypeError, ValueError):
+                continue
+            await ws.send_json(
+                {
+                    "type": "tasks",
+                    "channel": event_channel,
+                    "action": "event",
+                    "item": item,
+                }
+            )
+        except (WebSocketDisconnect, RuntimeError):
+            return
+
+
 @router.websocket("/events")
 async def admin_events(ws: WebSocket) -> None:
     await ws.accept()
@@ -118,40 +155,29 @@ async def admin_events(ws: WebSocket) -> None:
         for channel in channels
         if channel in _TASK_CHANNELS
     )
+    listener: asyncio.Task | None = None
     try:
         await pubsub.subscribe(*pubsub_channels)
-        async for msg in pubsub.listen():
-            if msg["type"] != "message":
-                continue
-            raw_channel = msg.get("channel")
-            channel = (
-                raw_channel.decode()
-                if isinstance(raw_channel, bytes)
-                else str(raw_channel)
-            )
+        listener = asyncio.create_task(_pump(ws, pubsub, channels))
+        done, pending = await asyncio.wait(
+            {watchdog, listener},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        for task in pending:
+            with contextlib.suppress(asyncio.CancelledError, ValkeyTimeoutError):
+                await task
+        for task in done:
             try:
-                if channel == _OPERATIONS_CHANNEL:
-                    await ws.send_text(msg["data"])
-                else:
-                    kind = channel.rsplit(":", 1)[-1]
-                    event_channel = f"tasks:{kind}"
-                    if event_channel not in _TASK_CHANNELS:
-                        continue
-                    try:
-                        item = json.loads(msg["data"])
-                    except (TypeError, ValueError):
-                        continue
-                    await ws.send_json(
-                        {
-                            "type": "tasks",
-                            "channel": event_channel,
-                            "action": "event",
-                            "item": item,
-                        }
-                    )
-            except (WebSocketDisconnect, RuntimeError):
-                break
+                task.result()
+            except ValkeyTimeoutError:
+                pass
     finally:
+        if listener is not None:
+            listener.cancel()
+            with contextlib.suppress(asyncio.CancelledError, ValkeyTimeoutError):
+                await listener
         watchdog.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await watchdog
