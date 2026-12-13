@@ -1,70 +1,21 @@
-"""pre-release schema: promo uniqueness, GDPR history, lifecycle, reservations, queue
+"""post-release schema: key reservations, operations queue, links and promo reservations
 
-Revision ID: 0004_release_schema
-Revises: 0003_lua_artifacts_and_plugins
-Create Date: 2026-12-13 05:30:00.000000
+Revision ID: 0008_release_schema
+Revises: 0007_service_lifecycle_fields
+Create Date: 2026-12-13 12:20:00.000000
 
-Pre-release squash of 0004-0013 and 0017. The removed migrations were created
-between v0.2.4-rc.1 and the first post-audit release; keeping them as separate
-steps made an upgrade from the release candidate needlessly long.
+Squash of 0008-0013 and 0017 for upgrades from v0.2.4/v0.2.5-rc.1.
+0001-0007 are released and therefore stay untouched.
 """
 
 from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0004_release_schema"
-down_revision = "0003_lua_artifacts_and_plugins"
+revision = "0008_release_schema"
+down_revision = "0007_service_lifecycle_fields"
 branch_labels = None
 depends_on = None
-
-
-def _create_account_email_history() -> None:
-    op.create_table(
-        "account_email_history",
-        sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
-        sa.Column(
-            "created_at",
-            sa.DateTime(timezone=True),
-            server_default=sa.func.now(),
-            nullable=False,
-        ),
-        sa.Column("account_id", sa.Integer(), nullable=False),
-        sa.Column("email", sa.String(length=255), nullable=False),
-        sa.Column("verified_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column(
-            "is_initial_verified",
-            sa.Boolean(),
-            server_default="false",
-            nullable=False,
-        ),
-        sa.Column(
-            "source",
-            sa.String(length=32),
-            server_default="profile",
-            nullable=False,
-        ),
-        sa.ForeignKeyConstraint(["account_id"], ["accounts.id"], ondelete="CASCADE"),
-        sa.PrimaryKeyConstraint("id"),
-    )
-    op.create_index(
-        op.f("ix_account_email_history_account_id"),
-        "account_email_history",
-        ["account_id"],
-        unique=False,
-    )
-    op.create_index(
-        op.f("ix_account_email_history_email"),
-        "account_email_history",
-        ["email"],
-        unique=False,
-    )
-    op.create_index(
-        "ix_account_email_history_acc_created",
-        "account_email_history",
-        ["account_id", "created_at"],
-        unique=False,
-    )
 
 
 def _create_admin_tasks() -> None:
@@ -186,89 +137,35 @@ def _create_promo_reservations() -> None:
 
 
 def upgrade() -> None:
-    # 0004: promo_uses uniqueness.
+    # 0010: correct the optimistic email verification backfill from 0005.
     op.execute(
         """
-        DELETE FROM promo_uses a
-        USING promo_uses b
-        WHERE a.id > b.id
-          AND a.promocode_id = b.promocode_id
-          AND a.account_id = b.account_id;
+        UPDATE accounts a
+        SET email_verified_at = NULL
+        WHERE a.email_verified_at IS NOT NULL
+          AND a.email_verified_at = a.created_at
+          AND EXISTS (
+              SELECT 1
+              FROM account_email_history h
+              WHERE h.account_id = a.id
+                AND h.source = 'backfill'
+                AND h.verified_at = a.email_verified_at
+          );
         """
-    )
-    op.create_unique_constraint(
-        "uq_promo_uses_code_account",
-        "promo_uses",
-        ["promocode_id", "account_id"],
     )
     op.execute(
         """
-        UPDATE promocodes p
-        SET used_count = (
-            SELECT count(*) FROM promo_uses u WHERE u.promocode_id = p.id
-        )
-        WHERE p.used_count <> (
-            SELECT count(*) FROM promo_uses u WHERE u.promocode_id = p.id
-        );
+        UPDATE account_email_history h
+        SET verified_at = NULL,
+            is_initial_verified = false
+        WHERE h.source = 'backfill'
+          AND NOT EXISTS (
+              SELECT 1
+              FROM accounts a
+              WHERE a.id = h.account_id
+                AND a.email_verified_at = h.verified_at
+          );
         """
-    )
-
-    # 0005 + 0010: email history and a conservative verified backfill.
-    op.add_column(
-        "accounts",
-        sa.Column("email_verified_at", sa.DateTime(timezone=True), nullable=True),
-    )
-    op.add_column(
-        "accounts",
-        sa.Column("last_security_change_at", sa.DateTime(timezone=True), nullable=True),
-    )
-    _create_account_email_history()
-    op.execute(
-        """
-        INSERT INTO account_email_history
-            (created_at, account_id, email, verified_at, is_initial_verified, source)
-        SELECT a.created_at,
-               a.id,
-               lower(trim(a.email)),
-               NULL,
-               false,
-               'backfill'
-        FROM accounts a
-        WHERE a.email IS NOT NULL AND trim(a.email) <> '';
-        """
-    )
-
-    # 0006: query indexes.
-    op.create_index(op.f("ix_settings_prefix"), "settings", ["prefix"], unique=False)
-    op.create_index(
-        "ix_digi_keys_service_unused",
-        "digi_keys",
-        ["service_id", "id"],
-        unique=False,
-        postgresql_where=sa.text("is_used IS FALSE"),
-    )
-
-    # 0007: lifecycle and auto-renew fields.
-    op.add_column(
-        "user_services", sa.Column("pending_order_config", sa.JSON(), nullable=True)
-    )
-    op.add_column(
-        "user_services",
-        sa.Column("pending_apply_at", sa.DateTime(timezone=True), nullable=True),
-    )
-    op.add_column(
-        "user_services",
-        sa.Column("auto_renew", sa.Boolean(), server_default="false", nullable=False),
-    )
-    op.add_column(
-        "user_services",
-        sa.Column(
-            "auto_renew_attempts", sa.Integer(), server_default="0", nullable=False
-        ),
-    )
-    op.add_column(
-        "user_services",
-        sa.Column("auto_renew_last_error", sa.String(length=256), nullable=True),
     )
 
     # 0008: soft key reservations.
@@ -403,23 +300,3 @@ def downgrade() -> None:
     op.drop_index("ix_digi_keys_reserved", table_name="digi_keys")
     op.drop_column("digi_keys", "reserved_until")
     op.drop_column("digi_keys", "reserved_order_id")
-    op.drop_column("user_services", "auto_renew_last_error")
-    op.drop_column("user_services", "auto_renew_attempts")
-    op.drop_column("user_services", "auto_renew")
-    op.drop_column("user_services", "pending_apply_at")
-    op.drop_column("user_services", "pending_order_config")
-    op.drop_index("ix_digi_keys_service_unused", table_name="digi_keys")
-    op.drop_index(op.f("ix_settings_prefix"), table_name="settings")
-    op.drop_index("ix_account_email_history_acc_created", table_name="account_email_history")
-    op.drop_index(
-        op.f("ix_account_email_history_email"), table_name="account_email_history"
-    )
-    op.drop_index(
-        op.f("ix_account_email_history_account_id"), table_name="account_email_history"
-    )
-    op.drop_table("account_email_history")
-    op.drop_column("accounts", "last_security_change_at")
-    op.drop_column("accounts", "email_verified_at")
-    op.drop_constraint(
-        "uq_promo_uses_code_account", "promo_uses", type_="unique"
-    )

@@ -1,13 +1,13 @@
 """archive legacy pricing/actions, drop service action snapshots, grant operations
 
-Revision ID: 0005_legacy_cleanup
-Revises: 0004_release_schema
-Create Date: 2026-12-13 05:30:01.000000
+Revision ID: 0009_legacy_cleanup
+Revises: 0008_release_schema
+Create Date: 2026-12-13 12:20:01.000000
 
-Pre-release squash of 0014-0016. 0014 archived and 0015 immediately dropped
-the same service action snapshots, so the retention window never existed.
-0016 duplicated the operations grant already performed by
-bootstrap.init.role.create_base_roles on every startup.
+Squash of 0014-0016 for upgrades from v0.2.4/v0.2.5-rc.1. 0014 archived and
+0015 immediately dropped the same service action snapshots, so the retention
+window never existed. 0016 duplicated the operations grant already performed
+by bootstrap.init.role.create_base_roles on every startup.
 """
 
 from __future__ import annotations
@@ -18,8 +18,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0005_legacy_cleanup"
-down_revision = "0004_release_schema"
+revision = "0009_legacy_cleanup"
+down_revision = "0008_release_schema"
 branch_labels = None
 depends_on = None
 
