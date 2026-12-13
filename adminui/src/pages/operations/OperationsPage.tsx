@@ -52,6 +52,10 @@ interface AdminTask {
   required_perm: string | null
   last_error: string | null
   notes: string | null
+  handled_at: string | null
+  handled_by: number | null
+  handled_by_login: string | null
+  handled_action: string | null
   account_id: number | null
   account_login: string | null
   service_id: number | null
@@ -114,6 +118,7 @@ const TYPE_LABEL: Record<string, string> = {
 const REASON_LABEL: Record<string, string> = {
   recheck_exhausted: "Автоперепроверки платежа исчерпаны",
   check_unsupported: "Провайдер не поддерживает проверку статуса",
+  check_error: "Ошибка проверки статуса платежа",
   service_not_found: "Услуга не найдена",
   catalog_service_not_found: "Услуга удалена из каталога",
   renew_service_not_found: "Продление: услуга не найдена",
@@ -145,6 +150,8 @@ const REASON_HELP: Record<string, string> = {
     "Callback от провайдера не подтвердил оплату, а автоматические сверки через API провайдера (check) не дали финального статуса. Платёж переведён в REVIEW. Сверьте оплату в кабинете провайдера и верните деньги.",
   check_unsupported:
     "В активном платёжном скрипте провайдера нет действия check. Автоматически получить статус нельзя. Сверьте оплату в кабинете провайдера и верните/зачислите средства.",
+  check_error:
+    "Автоматическая сверка через API провайдера падала или не отвечала. Платёж переведён в REVIEW; проверьте статус в кабинете провайдера и верните/зачислите средства.",
   service_not_found:
     "Оплата подтверждена, но заказ/услуга уже отсутствует в БД. Решение: вернуть деньги или зачислить на баланс.",
   renew_service_not_found:
@@ -200,6 +207,22 @@ const STATUS_LABEL: Record<string, string> = {
   ignored: "игнорирована",
 }
 
+const HANDLED_ACTION_LABEL: Record<string, string> = {
+  recheck: "Проверка платежа",
+  refund: "Возврат через провайдера",
+  refund_to_balance: "Возврат на баланс",
+}
+
+function handledActionLabel(task: AdminTask): string {
+  if (!task.handled_action) return "Действие"
+  return HANDLED_ACTION_LABEL[task.handled_action] ?? task.handled_action
+}
+
+function handledActor(task: AdminTask): string {
+  if (task.handled_by_login) return task.handled_by_login
+  return task.handled_by ? `#${task.handled_by}` : "—"
+}
+
 function isActiveTask(task: AdminTask): boolean {
   return task.status === "open" || task.status === "in_progress"
 }
@@ -253,6 +276,32 @@ function ReasonInfo({ task }: { task: AdminTask }) {
         </TooltipContent>
       </Tooltip>
     </div>
+  )
+}
+
+function HandledBadge({ task }: { task: AdminTask }) {
+  if (!task.handled_at) return null
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Badge
+            variant="outline"
+            className="cursor-help border-emerald-500/40 bg-emerald-500/10 text-[10px] text-emerald-400"
+          >
+            <CheckCircle2 className="size-3" />
+            решено
+          </Badge>
+        }
+      />
+      <TooltipContent className="max-w-xs">
+        <div className="space-y-1">
+          <p className="font-medium">{handledActionLabel(task)}</p>
+          <p className="text-xs opacity-80">{fmtDate(task.handled_at)}</p>
+          <p className="text-xs opacity-80">{handledActor(task)}</p>
+        </div>
+      </TooltipContent>
+    </Tooltip>
   )
 }
 
@@ -399,7 +448,6 @@ export function OperationsPage() {
   const [notes, setNotes] = useState("")
   const [resolution, setResolution] = useState("resolved")
   const [tab, setTab] = useState("general")
-  const [handled, setHandled] = useState<Set<number>>(() => new Set())
   const [showClosed, setShowClosed] = useState(false)
   const canResolve = can("operations.resolve")
   const canRecheck = can("purchases.recheck")
@@ -437,16 +485,6 @@ export function OperationsPage() {
     queryFn: async () => (await api.get("/v1/admin/operations/summary")).data,
     refetchInterval: wsConnected ? 60_000 : 15_000,
   })
-
-  const markHandled = (taskId?: number) => {
-    if (taskId == null) return
-    setHandled((prev) => {
-      if (prev.has(taskId)) return prev
-      const next = new Set(prev)
-      next.add(taskId)
-      return next
-    })
-  }
 
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ["admin-operations"] })
@@ -498,8 +536,7 @@ export function OperationsPage() {
   const recheck = useMutation({
     mutationFn: async ({ paymentId }: PaymentActionVars) =>
       api.post(`/v1/admin/purchases/${paymentId}/recheck`),
-    onSuccess: async (_data, vars) => {
-      markHandled(vars.taskId)
+    onSuccess: async () => {
       toastSuccess("Платёж перепроверен")
       invalidate()
       if (selected) await refreshSelected(selected.id)
@@ -510,8 +547,7 @@ export function OperationsPage() {
   const refund = useMutation({
     mutationFn: async ({ paymentId }: PaymentActionVars) =>
       api.post(`/v1/admin/purchases/${paymentId}/refund`),
-    onSuccess: async (_data, vars) => {
-      markHandled(vars.taskId)
+    onSuccess: async () => {
       toastSuccess("Возврат через провайдера инициирован")
       invalidate()
       if (selected) await refreshSelected(selected.id)
@@ -522,8 +558,7 @@ export function OperationsPage() {
   const refundToBalance = useMutation({
     mutationFn: async ({ paymentId }: PaymentActionVars) =>
       api.post(`/v1/admin/purchases/${paymentId}/refund-to-balance`),
-    onSuccess: async (_data, vars) => {
-      markHandled(vars.taskId)
+    onSuccess: async () => {
       toastSuccess("Средства зачислены на баланс")
       invalidate()
       if (selected) await refreshSelected(selected.id)
@@ -616,15 +651,7 @@ export function OperationsPage() {
                 {task.payment_status ?? task.order_status}
               </Badge>
             )}
-            {handled.has(task.id) && isActiveTask(task) && (
-              <Badge
-                variant="outline"
-                className="border-emerald-500/40 bg-emerald-500/10 text-[10px] text-emerald-400"
-              >
-                <CheckCircle2 className="size-3" />
-                решено
-              </Badge>
-            )}
+            {isActiveTask(task) && <HandledBadge task={task} />}
           </div>
         ),
       },
@@ -724,7 +751,6 @@ export function OperationsPage() {
       refund,
       refundToBalance,
       resolve,
-      handled,
     ],
   )
 
@@ -803,15 +829,7 @@ export function OperationsPage() {
               <Badge variant={SEVERITY_VARIANT[selected.severity] ?? "outline"}>
                 {selected.severity}
               </Badge>
-              {handled.has(selected.id) && isActiveTask(selected) && (
-                <Badge
-                  variant="outline"
-                  className="border-emerald-500/40 bg-emerald-500/10 text-[10px] text-emerald-400"
-                >
-                  <CheckCircle2 className="size-3" />
-                  решено
-                </Badge>
-              )}
+              {isActiveTask(selected) && <HandledBadge task={selected} />}
             </span>
           ) : (
             "Задача"
@@ -911,6 +929,18 @@ export function OperationsPage() {
                             <ReasonInfo task={selected} />
                           </div>
                         </div>
+                        {selected.handled_at && (
+                          <div className="sm:col-span-2">
+                            <p className="text-xs text-muted-foreground">
+                              Обработано
+                            </p>
+                            <p className="text-sm">
+                              {handledActionLabel(selected)} ·{" "}
+                              {fmtDate(selected.handled_at)} ·{" "}
+                              {handledActor(selected)}
+                            </p>
+                          </div>
+                        )}
                       </div>
 
                       <DataPropertySheet

@@ -8,13 +8,17 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from valkey.asyncio import Valkey
+
 from dependencies.auth import get_current_acc
 from dependencies.db import get_db_session
 from dependencies.media import get_media_mngr
 from dependencies.oauth import get_secbox
 from dependencies.payment import PayMngr, get_pay_mngr
 from dependencies.rbac import require_perm
+from dependencies.valkey import get_valkey_client
 from enums import PayStatus
+from models.admin_tasks import AdminTasksMngr
 from models.payment_providers import PaymentProvidersModel
 from models.system_media import SystemMediaMngr
 from models.user import UserModel
@@ -271,11 +275,21 @@ async def recheck_payment(
     payment_id: int,
     session: AsyncSession = Depends(get_db_session),
     svc: PayMngr = Depends(get_pay_mngr),
+    acc: UserModel = Depends(get_current_acc),
+    vk: Valkey = Depends(get_valkey_client),
 ) -> PaymentAdmin:
     pay = await session.get(UserPaymentsModel, payment_id)
     if pay is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "payment not found")
+    was_pending = pay.status == PayStatus.PENDING
     pay = await svc.recheck(pay)
+    if was_pending:
+        await AdminTasksMngr(session, vk=vk).mark_handled(
+            ref_type="payment",
+            ref_id=pay.id,
+            action="recheck",
+            actor_id=acc.id,
+        )
     await session.commit()
     return PaymentAdmin.from_model(pay)
 
@@ -291,6 +305,8 @@ async def refund_payment(
     payment_id: int,
     session: AsyncSession = Depends(get_db_session),
     svc: PayMngr = Depends(get_pay_mngr),
+    acc: UserModel = Depends(get_current_acc),
+    vk: Valkey = Depends(get_valkey_client),
 ) -> PaymentAdmin:
     pay = await session.get(UserPaymentsModel, payment_id, with_for_update=True)
     if pay is None:
@@ -311,6 +327,12 @@ async def refund_payment(
         await session.commit()
 
     pay = await svc.refund(pay, allow_review=True)
+    await AdminTasksMngr(session, vk=vk).mark_handled(
+        ref_type="payment",
+        ref_id=pay.id,
+        action="refund",
+        actor_id=acc.id,
+    )
     await session.commit()
     return PaymentAdmin.from_model(pay)
 
@@ -331,8 +353,15 @@ async def refund_to_balance(
     session: AsyncSession = Depends(get_db_session),
     svc: PayMngr = Depends(get_pay_mngr),
     acc: UserModel = Depends(get_current_acc),
+    vk: Valkey = Depends(get_valkey_client),
 ) -> PaymentAdmin:
     pay = await svc.refund_to_balance(payment_id, actor_id=acc.id)
+    await AdminTasksMngr(session, vk=vk).mark_handled(
+        ref_type="payment",
+        ref_id=pay.id,
+        action="refund_to_balance",
+        actor_id=acc.id,
+    )
     await session.commit()
     return PaymentAdmin.from_model(pay)
 

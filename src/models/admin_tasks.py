@@ -84,6 +84,13 @@ class AdminTaskModel(Base):
     )
     resolution: Mapped[str | None] = mapped_column(String(64), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    handled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    handled_by: Mapped[int | None] = mapped_column(
+        ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True
+    )
+    handled_action: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
 class AdminTasksMngr:
@@ -144,6 +151,9 @@ class AdminTasksMngr:
             existing.severity = severity
             existing.required_perm = required_perm
             existing.last_error = last_error
+            existing.handled_at = None
+            existing.handled_by = None
+            existing.handled_action = None
             existing.updated_at = utc_now()
             await self.s.flush()
             await self._publish("updated", existing)
@@ -186,6 +196,38 @@ class AdminTasksMngr:
             stmt = stmt.where(AdminTaskModel.task_type == task_type)
         rows = await self.s.scalars(stmt)
         return list(rows)
+
+    async def mark_handled(
+        self,
+        *,
+        ref_type: str,
+        ref_id: int,
+        action: str,
+        actor_id: int | None,
+    ) -> int:
+        """Отметить активные задачи по объекту как обработанные действием."""
+        rows = list(
+            await self.s.scalars(
+                select(AdminTaskModel)
+                .where(
+                    AdminTaskModel.ref_type == ref_type,
+                    AdminTaskModel.ref_id == ref_id,
+                    AdminTaskModel.status.in_(_ACTIVE),
+                )
+                .with_for_update()
+            )
+        )
+        if not rows:
+            return 0
+        now = utc_now()
+        for task in rows:
+            task.handled_at = now
+            task.handled_by = actor_id
+            task.handled_action = action
+            task.updated_at = now
+            await self._publish("updated", task)
+        await self.s.flush()
+        return len(rows)
 
     async def resolve(
         self,

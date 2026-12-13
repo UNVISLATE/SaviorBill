@@ -47,6 +47,39 @@ async def test_open_creates_and_deduplicates_task():
 
 
 @pytest.mark.asyncio
+async def test_mark_handled_records_action_and_actor():
+    session = AsyncMock()
+    session.flush = AsyncMock()
+    session.scalars = AsyncMock(return_value=[])
+    task = SimpleNamespace(
+        id=5,
+        task_type="payment_review",
+        status="open",
+        severity="warning",
+        handled_at=None,
+        handled_by=None,
+        handled_action=None,
+        updated_at=None,
+    )
+    session.scalars = AsyncMock(return_value=[task])
+    vk = AsyncMock()
+    mngr = AdminTasksMngr(session, vk=vk)
+
+    count = await mngr.mark_handled(
+        ref_type="payment",
+        ref_id=64,
+        action="refund_to_balance",
+        actor_id=3,
+    )
+
+    assert count == 1
+    assert task.handled_by == 3
+    assert task.handled_action == "refund_to_balance"
+    assert task.handled_at is not None
+    vk.publish.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_resolve_sets_terminal_state():
     session = AsyncMock()
     session.flush = AsyncMock()

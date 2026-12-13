@@ -128,12 +128,19 @@ async def test_admin_refund_retries_refunding_without_new_claim():
     session = AsyncMock()
     session.get = AsyncMock(return_value=payment)
     session.commit = AsyncMock()
+    session.scalars = AsyncMock(return_value=[])
     svc = SimpleNamespace(
         claim_refund=AsyncMock(),
         refund=AsyncMock(return_value=payment),
     )
 
-    result = await refund_payment(90, session=session, svc=svc)
+    result = await refund_payment(
+        90,
+        session=session,
+        svc=svc,
+        acc=SimpleNamespace(id=1),
+        vk=AsyncMock(),
+    )
 
     assert result.id == 90
     svc.claim_refund.assert_not_awaited()

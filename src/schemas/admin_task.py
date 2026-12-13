@@ -25,6 +25,10 @@ class AdminTask(BaseModel):
     resolved_at: datetime | None = None
     resolution: str | None = None
     notes: str | None = None
+    handled_at: datetime | None = None
+    handled_by: int | None = None
+    handled_by_login: str | None = None
+    handled_action: str | None = None
 
     # Контекст для админской таблицы: кто заказал, что за услуга, какой платёж.
     account_id: int | None = None
@@ -67,6 +71,9 @@ class AdminTask(BaseModel):
             resolved_at=m.resolved_at,
             resolution=m.resolution,
             notes=m.notes,
+            handled_at=m.handled_at,
+            handled_by=m.handled_by,
+            handled_action=m.handled_action,
         )
 
 

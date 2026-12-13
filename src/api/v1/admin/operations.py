@@ -86,6 +86,7 @@ async def _enrich_tasks(
 
     account_ids = {u.account_id for u in usvcs.values()}
     account_ids.update(p.account_id for p in payments.values())
+    account_ids.update(t.handled_by for t in rows if t.handled_by)
     accounts = {
         a.id: a
         for a in (
@@ -98,6 +99,9 @@ async def _enrich_tasks(
     out: list[AdminTask] = []
     for task in rows:
         item = AdminTask.from_model(task)
+        if task.handled_by:
+            handler = accounts.get(task.handled_by)
+            item.handled_by_login = handler.login if handler else None
         payment: UserPaymentsModel | None = None
         if task.ref_type == "payment" and task.ref_id:
             payment = payments.get(task.ref_id)
