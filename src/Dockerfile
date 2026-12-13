@@ -5,7 +5,7 @@
 #             Если хоть один юнит-тест падает — стадия (и весь образ) не собирается.
 #   runtime — финальный образ для прода: БЕЗ тестов и dev-зависимостей.
 
-FROM python:3.12-slim-bookworm AS base
+FROM python:3.14-slim-bookworm@sha256:b295aff0442bf828c71e01c8e6f4eab2076635fd84acc31099132efda6baffb7 AS base
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -45,7 +45,7 @@ FROM base AS runtime
 
 COPY --from=tests /app/.unit-tests-passed /app/.unit-tests-passed
 
-# gosu не нужен: util-linux (setpriv) уже есть в python:3.12-slim-bookworm.
+# gosu не нужен: util-linux (setpriv) уже есть в python:3.14-slim-bookworm.
 # Это убирает apt-слой из runtime-образа и сетевую зависимость от Debian.
 RUN groupadd -r -g 10001 app && useradd -r -u 10001 -g app app \
     && mkdir -p /home/app && chown app:app /home/app \

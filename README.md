@@ -33,7 +33,7 @@
 
 ## Архитектура и стек
 
-- **Backend (`src/`):** Python 3.12 · FastAPI · SQLAlchemy 2 (`asyncpg`) · PostgreSQL 16 · Alembic
+- **Backend (`src/`):** Python 3.14 · FastAPI · SQLAlchemy 2 (`asyncpg`) · PostgreSQL 16 · Alembic
 - **Admin UI (`adminui/`):** React 19 · TypeScript · Vite · Tailwind CSS · Monaco Editor · Radix UI · `sbuiSDK`
 - **Клиентский кабинет:** отдельный репозиторий [SBPersonalAccountClient](https://github.com/UNVISLATE/SBPersonalAccountClient) (может разворачиваться вместе с биллингом через `setup.sh`)
 - **Планировщик задач (`scheduler/`):** Go 1.26 (`pgx/v5`, `go-redis/v9`) — Active-Passive HA через PostgreSQL advisory locks, транзакционный outbox (`scheduled_tasks`) для истечения подписок, ретраев доставки, перепроверки платежей и очистки медиа

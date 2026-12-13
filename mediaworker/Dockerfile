@@ -11,7 +11,7 @@
 
 FROM mwader/static-ffmpeg:7.1@sha256:a8090df5f5608daef387e1b2e93b98aaacb4d92153ad904e7d715c725724fca4 AS ffmpeg
 
-FROM python:3.12-slim-bookworm AS base
+FROM python:3.14-slim-bookworm@sha256:b295aff0442bf828c71e01c8e6f4eab2076635fd84acc31099132efda6baffb7 AS base
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -48,7 +48,7 @@ FROM base AS runtime
 
 COPY --from=tests /app/.tests-passed /app/.tests-passed
 
-# gosu не нужен: util-linux (setpriv) уже есть в python:3.12-slim-bookworm.
+# gosu не нужен: util-linux (setpriv) уже есть в python:3.14-slim-bookworm.
 RUN groupadd -r -g 10001 app && useradd -r -u 10001 -g app app \
     && mkdir -p /home/app && chown app:app /home/app \
     && chown -R app:app /app
