@@ -64,6 +64,10 @@ DEFAULT_THEMES: dict[str, dict[str, str]] = {
 
 
 # --- Каталог настроек --------------------------------------------------------
+# Увеличивать при добавлении новых SettingDef, чтобы существующие БД
+# досинхронизировали недостающие ключи на старте.
+SETTINGS_SEED_VERSION = "1"
+
 SETTINGS: tuple[SettingDef, ...] = (
     # SMTP
     SettingDef("smtp.host", "SMTP_HOST", group="smtp", desc="SMTP сервер"),
@@ -169,6 +173,14 @@ SETTINGS: tuple[SettingDef, ...] = (
         system=True,
         desc="Первичная инициализация уже выполнена (единый флаг; выставляется "
         "utils/init один раз и больше не должен трогаться вручную)",
+    ),
+    SettingDef(
+        "system.settings_seed_version",
+        None,
+        group="system",
+        system=True,
+        desc="Версия seed-каталога настроек; при смене версии недостающие "
+        "настройки досинхронизируются из ENV/default",
     ),
     SettingDef(
         "system.fs_insecure",

@@ -67,7 +67,8 @@ Lua-скриптом, который изолирует её особеннос�
 > Задержки и лимит — настройки `billing.pay_recheck.after_sec`,
 > `billing.pay_recheck.interval_sec`, `billing.pay_recheck.max_attempts`
 > (страница `/settings/billing`, RAW Settings). Первичный seed — из ENV
-> `BILLING_PAY_RECHECK_AFTER/INTERVAL/MAX`.
+> `BILLING_PAY_RECHECK_AFTER/INTERVAL/MAX`; недостающие ключи досинхронизируются
+> на старте при смене `SETTINGS_SEED_VERSION`.
 
 ### Контракт скрипта
 

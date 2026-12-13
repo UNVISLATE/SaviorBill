@@ -12,6 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from dependencies.sec import make_secbox
 from dependencies.settings import SystemSettingsMngr
 from core.config import AppConfig
+from core.settings_def import SETTINGS_SEED_VERSION
+from models.system_settings import SystemSettingsModel
 from bootstrap.init.email_templates import seed_email_templates
 from bootstrap.init.owner import create_owner
 from bootstrap.init.role import create_base_roles
@@ -30,6 +32,8 @@ _INIT_LOCK = "system:init:lock"
 _INIT_LOCK_TTL = 120
 _INIT_WAIT_STEP = 0.5
 _INIT_WAIT_MAX = 120
+_SETTINGS_SEED_KEY = "system.settings_seed_version"
+_SETTINGS_SEED_LOCK = "system:settings_seed:lock"
 _RELEASE_LOCK_SCRIPT = """
 if redis.call("GET", KEYS[1]) == ARGV[1] then
   return redis.call("DEL", KEYS[1])
@@ -68,6 +72,7 @@ async def run_init(
     """Выполнить первичную инициализацию системы (в рамках переданной сессии)."""
     log.info("initial initialization of the system...")
     await seed_settings(mngr, cfg)
+    await mngr.set(_SETTINGS_SEED_KEY, SETTINGS_SEED_VERSION, is_secret=False)
     await seed_email_templates(session, cfg)
     names = await _role_names(cfg)
     roles = await create_base_roles(session, names)
@@ -103,9 +108,43 @@ async def _wait_initialized(cfg: AppConfig, sessionmaker, vk: valkey.Valkey) -> 
     )
 
 
-async def _release_lock(vk: valkey.Valkey, token: str) -> None:
+async def _release_lock(
+    vk: valkey.Valkey, token: str, key: str = _INIT_LOCK
+) -> None:
     """Атомарно освободить лок, только если он всё ещё наш."""
-    await vk.eval(_RELEASE_LOCK_SCRIPT, 1, _INIT_LOCK, token)
+    await vk.eval(_RELEASE_LOCK_SCRIPT, 1, key, token)
+
+
+async def _sync_settings_seed(
+    cfg: AppConfig,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    vk: valkey.Valkey,
+) -> None:
+    """Досинхронизировать новые SettingDef в уже инициализированную БД."""
+    token = uuid.uuid4().hex
+    got_lock = bool(
+        await vk.set(_SETTINGS_SEED_LOCK, token, nx=True, ex=_INIT_LOCK_TTL)
+    )
+    if not got_lock:
+        return
+    try:
+        async with sessionmaker() as session:
+            mngr = _mngr(cfg, session, vk)
+            row = await session.get(SystemSettingsModel, _SETTINGS_SEED_KEY)
+            if row is not None and row.value == SETTINGS_SEED_VERSION:
+                return
+            seeded = await seed_settings(mngr, cfg)
+            await mngr.set(
+                _SETTINGS_SEED_KEY, SETTINGS_SEED_VERSION, is_secret=False
+            )
+            await session.commit()
+            log.info(
+                "settings seed %s applied (%s new keys)",
+                SETTINGS_SEED_VERSION,
+                len(seeded),
+            )
+    finally:
+        await _release_lock(vk, token, _SETTINGS_SEED_LOCK)
 
 
 async def init_system(
@@ -129,7 +168,8 @@ async def init_system(
     :arg vk: клиент Valkey (для менеджера настроек и распределённого лока).
     """
     if await _flag_set(cfg, sessionmaker, vk):
-        log.info("the system has already been initialized — init skipped")
+        await _sync_settings_seed(cfg, sessionmaker, vk)
+        log.info("the system has already been initialized - init skipped")
         return
 
     token = uuid.uuid4().hex
