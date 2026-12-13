@@ -8,7 +8,10 @@
  * `LuaEditor.tsx` и `LuaManifestPage.tsx`).
  */
 import editorWorkerUrl from "monaco-editor/editor/editor.worker.js?url"
+import cssWorkerUrl from "monaco-editor/language/css/css.worker.js?url"
+import htmlWorkerUrl from "monaco-editor/language/html/html.worker.js?url"
 import jsonWorkerUrl from "monaco-editor/language/json/json.worker.js?url"
+import tsWorkerUrl from "monaco-editor/language/typescript/ts.worker.js?url"
 
 declare global {
   interface Window {
@@ -27,6 +30,15 @@ export function ensureMonacoWorkers(): void {
     getWorker(_moduleId: string, label: string) {
       if (label === "json") {
         return new Worker(jsonWorkerUrl, { type: "module" })
+      }
+      if (label === "html" || label === "handlebars" || label === "razor") {
+        return new Worker(htmlWorkerUrl, { type: "module" })
+      }
+      if (label === "css" || label === "scss" || label === "less") {
+        return new Worker(cssWorkerUrl, { type: "module" })
+      }
+      if (label === "typescript" || label === "javascript") {
+        return new Worker(tsWorkerUrl, { type: "module" })
       }
       return new Worker(editorWorkerUrl, { type: "module" })
     },

@@ -96,7 +96,6 @@ interface OperationsSummary {
 
 interface PaymentActionVars {
   paymentId: number
-  taskId?: number
 }
 
 interface ResolveActionVars {
@@ -290,7 +289,7 @@ function HandledBadge({ task }: { task: AdminTask }) {
             className="cursor-help border-emerald-500/40 bg-emerald-500/10 text-[10px] text-emerald-400"
           >
             <CheckCircle2 className="size-3" />
-            решено
+            обработано
           </Badge>
         }
       />
@@ -700,7 +699,6 @@ export function OperationsPage() {
                   onClick={() =>
                     recheck.mutate({
                       paymentId: task.payment_id as number,
-                      taskId: task.id,
                     })
                   }
                 />
@@ -718,13 +716,11 @@ export function OperationsPage() {
                   onProvider={() =>
                     refund.mutate({
                       paymentId: task.payment_id as number,
-                      taskId: task.id,
                     })
                   }
                   onBalance={() =>
                     refundToBalance.mutate({
                       paymentId: task.payment_id as number,
-                      taskId: task.id,
                     })
                   }
                 />
@@ -1149,7 +1145,6 @@ export function OperationsPage() {
                       onClick={() =>
                         recheck.mutate({
                           paymentId: selected.payment_id as number,
-                          taskId: selected.id,
                         })
                       }
                     />
@@ -1166,13 +1161,11 @@ export function OperationsPage() {
                       onProvider={() =>
                         refund.mutate({
                           paymentId: selected.payment_id as number,
-                          taskId: selected.id,
                         })
                       }
                       onBalance={() =>
                         refundToBalance.mutate({
                           paymentId: selected.payment_id as number,
-                          taskId: selected.id,
                         })
                       }
                     />
