@@ -1,0 +1,94 @@
+"""Проверка доступности действия check у платёжного скрипта."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+import models.admin_tasks as admin_tasks_module
+import services.billing_executor as billing_executor_module
+from dependencies.payment import PayMngr
+from enums import PayStatus
+from services.billing_executor import BillingExecutor
+
+pytestmark = pytest.mark.unit
+
+
+def _mngr(script: SimpleNamespace | None) -> PayMngr:
+    session = AsyncMock()
+    session.get = AsyncMock(return_value=script)
+    mngr = PayMngr(session=session, bus=MagicMock(), box=MagicMock())
+    mngr._provider = AsyncMock(  # type: ignore[method-assign]
+        return_value=SimpleNamespace(script_id=7)
+    )
+    return mngr
+
+
+@pytest.mark.asyncio
+async def test_supports_action_when_check_is_declared() -> None:
+    mngr = _mngr(
+        SimpleNamespace(
+            is_active=True,
+            actions=["create", "callback", "check"],
+        )
+    )
+    assert await mngr.supports_action("demo", "check") is True
+
+
+@pytest.mark.asyncio
+async def test_supports_action_without_check_or_inactive_script() -> None:
+    mngr = _mngr(
+        SimpleNamespace(
+            is_active=True,
+            actions=["create", "callback"],
+        )
+    )
+    assert await mngr.supports_action("demo", "check") is False
+
+    mngr = _mngr(
+        SimpleNamespace(
+            is_active=False,
+            actions=["create", "callback", "check"],
+        )
+    )
+    assert await mngr.supports_action("demo", "check") is False
+
+
+@pytest.mark.asyncio
+async def test_recheck_without_check_action_routes_to_review(monkeypatch) -> None:
+    vk = AsyncMock()
+    cfg = SimpleNamespace(BILLING_ATTEMPTS_KEY="billing:pay_attempts")
+    executor = BillingExecutor(vk=vk, cfg=cfg)
+
+    payment = SimpleNamespace(
+        id=42,
+        provider="demo",
+        status=PayStatus.PENDING,
+        private_data={},
+    )
+    session = AsyncMock()
+    session.get = AsyncMock(return_value=payment)
+    fake_mngr = SimpleNamespace(supports_action=AsyncMock(return_value=False))
+    executor._pay_mngr = AsyncMock(return_value=fake_mngr)  # type: ignore[method-assign]
+
+    opened: dict = {}
+
+    class FakeTasksMngr:
+        def __init__(self, session, vk=None):
+            opened["session"] = session
+            opened["vk"] = vk
+
+        async def open(self, **kwargs):
+            opened["kwargs"] = kwargs
+
+    monkeypatch.setattr(admin_tasks_module, "AdminTasksMngr", FakeTasksMngr)
+    monkeypatch.setattr(billing_executor_module, "audit", AsyncMock())
+
+    await executor.exec_pay_recheck(session, payment.id)
+
+    assert payment.status == PayStatus.REVIEW
+    assert payment.private_data["review_reason"] == "check_unsupported"
+    assert opened["kwargs"]["payload"] == {"reason": "check_unsupported"}
+    vk.hdel.assert_awaited_once_with("billing:pay_attempts", str(payment.id))

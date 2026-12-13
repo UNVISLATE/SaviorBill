@@ -146,12 +146,18 @@ async def _enrich_tasks(
             status_ok = payment.status in ("paid", "review")
             provider = providers.get(payment.provider)
             script = scripts.get(provider.script_id) if provider and provider.script_id else None
+            supported_actions = (
+                (script.actions or []) if script and script.is_active else None
+            )
             supports_refund = bool(
-                script
-                and script.is_active
-                and (not script.actions or PayAction.REFUND in script.actions)
+                supported_actions is not None
+                and (not supported_actions or PayAction.REFUND in supported_actions)
             )
             item.payment_provider_refund_available = bool(status_ok and supports_refund)
+            item.payment_check_available = bool(
+                supported_actions is not None
+                and (not supported_actions or PayAction.CHECK in supported_actions)
+            )
             service_active = usvc is not None and usvc.status in (
                 UsvcStatus.ACTIVE,
                 UsvcStatus.PROVISIONING,

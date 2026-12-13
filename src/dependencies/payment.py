@@ -118,6 +118,17 @@ class PayMngr:
         filename, version = await resolve_version(self.s, script, prov.script_version)
         return script, filename, version
 
+    async def supports_action(self, provider_slug: str, action: str) -> bool:
+        """Проверить, объявлено ли действие в активном скрипте провайдера."""
+        prov = await self._provider(provider_slug, enabled=False)
+        if not prov.script_id:
+            return False
+        script = await self.s.get(SystemScriptsModel, prov.script_id)
+        if script is None or not script.is_active:
+            return False
+        supported = script.actions or []
+        return not supported or action in supported
+
     # --- инициализация платежа -------------------------------------------
     async def create(
         self,

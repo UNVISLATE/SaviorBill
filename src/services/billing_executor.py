@@ -16,7 +16,7 @@ from dependencies.payment import PayMngr
 from dependencies.sec import make_secbox
 from dependencies.triggers import build_dispatcher
 from dependencies.usersvc import UserServicesMngr
-from enums import PayStatus, ServiceAction, UsvcStatus
+from enums import PayAction, PayStatus, ServiceAction, UsvcStatus
 from lua.bus import LuaBus
 from messaging.mediabus import MediaBus
 from models.service import ServiceModel
@@ -160,6 +160,32 @@ class BillingExecutor:
             await self.vk.hdel(self.cfg.BILLING_ATTEMPTS_KEY, str(pay_id))
             return
         mngr = await self._pay_mngr(session)
+        if not await mngr.supports_action(payment.provider, PayAction.CHECK):
+            payment.status = PayStatus.REVIEW
+            payment.private_data = {
+                **(payment.private_data or {}),
+                "review_reason": "check_unsupported",
+            }
+            await audit(
+                session,
+                action="payment.check_unsupported",
+                target_type="payment",
+                target_id=str(payment.id),
+                result="warn",
+                meta={"provider": payment.provider},
+            )
+            from models.admin_tasks import AdminTasksMngr
+
+            await AdminTasksMngr(session, vk=self.vk).open(
+                task_type="payment_review",
+                ref_type="payment",
+                ref_id=payment.id,
+                severity="critical",
+                payload={"reason": "check_unsupported"},
+                required_perm="purchases.review",
+            )
+            await self.vk.hdel(self.cfg.BILLING_ATTEMPTS_KEY, str(pay_id))
+            return
         await mngr.recheck(payment)
         if payment.status != PayStatus.PENDING:
             await self.vk.hdel(self.cfg.BILLING_ATTEMPTS_KEY, str(pay_id))

@@ -93,6 +93,7 @@ async def test_operations_summary_and_enriched_context(
     assert payment_task["payment_external_id"] == "ext-test"
     assert payment_task["payment_provider_refund_available"] is False
     assert payment_task["payment_balance_refund_available"] is True
+    assert payment_task["payment_check_available"] is False
 
     async with engine.begin() as c:
         await c.execute(
