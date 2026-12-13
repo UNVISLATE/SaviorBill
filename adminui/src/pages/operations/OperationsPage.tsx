@@ -20,6 +20,7 @@ import { useDataTableQuery } from "@/hooks/use-data-table"
 import { DataTable, type DataTableColumn } from "@/components/data-table/DataTable"
 import { Badge } from "@/components/shadsnui/badge"
 import { Button } from "@/components/shadsnui/button"
+import { Checkbox } from "@/components/shadsnui/checkbox"
 import { TabbedDialog } from "@/components/common/TabbedDialog"
 import {
   DropdownMenu,
@@ -66,6 +67,8 @@ interface AdminTask {
   payment_base_amount: string | null
   payment_base_currency: string | null
   payment_external_id: string | null
+  payment_provider_refund_available: boolean
+  payment_balance_refund_available: boolean
   order_status: string | null
   order_price: string | null
 }
@@ -127,27 +130,6 @@ const REASON_LABEL: Record<string, string> = {
   delivery_retry_exhausted: "Повторы выдачи исчерпаны",
 }
 
-const REASON_SHORT: Record<string, string> = {
-  recheck_exhausted: "Перепроверки",
-  service_not_found: "Нет услуги",
-  catalog_service_not_found: "Нет в каталоге",
-  renew_service_not_found: "Нет продления",
-  renew_catalog_service_not_found: "Продление удалено",
-  upgrade_service_not_found: "Нет апгрейда",
-  upgrade_catalog_service_not_found: "Апгрейд удалён",
-  user_svc_id_missing: "Нет ссылки",
-  currency_mismatch: "Валюта",
-  invalid_paid_amount: "Сумма",
-  underpayment: "Недоплата",
-  key_shortage: "Нет ключей",
-  fulfillment_error: "Ошибка выдачи",
-  refund_unconfirmed: "Возврат",
-  promo_already_used: "Промокод",
-  promo_per_user_exhausted: "Лимит промо",
-  promo_exhausted: "Промокод",
-  delivery_retry_exhausted: "Повторы",
-}
-
 const PAY_TARGET_LABEL: Record<string, string> = {
   balance: "Пополнение баланса",
   service: "Покупка услуги",
@@ -206,6 +188,17 @@ const STATUS_VARIANT: Record<string, "default" | "destructive" | "secondary" | "
   paid: "default",
 }
 
+const STATUS_LABEL: Record<string, string> = {
+  open: "открыта",
+  in_progress: "в работе",
+  resolved: "решено",
+  ignored: "игнорирована",
+}
+
+function isActiveTask(task: AdminTask): boolean {
+  return task.status === "open" || task.status === "in_progress"
+}
+
 function fmtDate(value: string): string {
   const d = new Date(value)
   return Number.isNaN(d.getTime()) ? value : d.toLocaleString("ru-RU")
@@ -227,34 +220,34 @@ function reasonHelp(task: AdminTask): string | undefined {
   return REASON_HELP[reasonOf(task)]
 }
 
-function reasonShort(task: AdminTask): string {
-  const reason = reasonOf(task)
-  if (REASON_SHORT[reason]) return REASON_SHORT[reason]
-  return reason.length > 18 ? `${reason.slice(0, 17)}…` : reason
-}
-
-function ReasonBadge({ task }: { task: AdminTask }) {
+function ReasonInfo({ task }: { task: AdminTask }) {
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Badge variant="outline" className="cursor-help gap-1 font-normal">
-            <HelpCircle className="size-3 text-muted-foreground" />
-            {reasonShort(task)}
-          </Badge>
-        }
-      />
-      <TooltipContent className="max-w-sm">
-        <div className="space-y-1">
-          <p className="font-medium">{reasonLabel(task)}</p>
-          <p className="text-xs opacity-80">
-            {reasonHelp(task) ??
-              "Причина не распознана; полный payload смотрите в технических данных."}
-          </p>
-          <p className="font-mono text-[10px] opacity-60">{reasonOf(task)}</p>
-        </div>
-      </TooltipContent>
-    </Tooltip>
+    <div className="flex max-w-64 items-center gap-1.5 text-xs">
+      <span className="leading-tight">{reasonLabel(task)}</span>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              aria-label="Пояснение причины"
+              className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <HelpCircle className="size-3.5" />
+            </button>
+          }
+        />
+        <TooltipContent className="max-w-sm">
+          <div className="space-y-1">
+            <p className="font-medium">{reasonLabel(task)}</p>
+            <p className="text-xs opacity-80">
+              {reasonHelp(task) ??
+                "Причина не распознана; полный payload смотрите в технических данных."}
+            </p>
+            <p className="font-mono text-[10px] opacity-60">{reasonOf(task)}</p>
+          </div>
+        </TooltipContent>
+      </Tooltip>
+    </div>
   )
 }
 
@@ -295,17 +288,55 @@ function ActionIconButton({
   )
 }
 
+function ActionTextButton({
+  label,
+  icon: Icon,
+  onClick,
+  disabled,
+  variant = "outline",
+}: {
+  label: string
+  icon: LucideIcon
+  onClick: () => void
+  disabled?: boolean
+  variant?: "outline" | "default" | "destructive" | "ghost"
+}) {
+  return (
+    <Button variant={variant} size="sm" onClick={onClick} disabled={disabled}>
+      <Icon className="size-3.5" />
+      {label}
+    </Button>
+  )
+}
+
 function RefundMenuButton({
+  canProvider,
+  canBalance,
   disabled,
   size = "icon-sm",
   onProvider,
   onBalance,
 }: {
+  canProvider: boolean
+  canBalance: boolean
   disabled?: boolean
   size?: "icon-xs" | "icon-sm" | "icon"
   onProvider: () => void
   onBalance: () => void
 }) {
+  if (!canProvider && !canBalance) return null
+  if (!canProvider || !canBalance) {
+    return (
+      <ActionIconButton
+        label={canProvider ? "Вернуть через провайдера" : "Вернуть на баланс"}
+        icon={canProvider ? Undo2 : Wallet}
+        size={size}
+        disabled={disabled}
+        onClick={canProvider ? onProvider : onBalance}
+      />
+    )
+  }
+
   return (
     <DropdownMenu>
       <Tooltip>
@@ -329,13 +360,14 @@ function RefundMenuButton({
       </Tooltip>
       <DropdownMenuContent
         align="end"
+        className="min-w-44"
         onClick={(e) => e.stopPropagation()}
       >
-        <DropdownMenuItem onClick={onProvider}>
+        <DropdownMenuItem className="whitespace-nowrap" onClick={onProvider}>
           <Undo2 />
           Через провайдера
         </DropdownMenuItem>
-        <DropdownMenuItem onClick={onBalance}>
+        <DropdownMenuItem className="whitespace-nowrap" onClick={onBalance}>
           <Wallet />
           На баланс
         </DropdownMenuItem>
@@ -363,12 +395,20 @@ export function OperationsPage() {
   const [resolution, setResolution] = useState("resolved")
   const [tab, setTab] = useState("general")
   const [handled, setHandled] = useState<Set<number>>(() => new Set())
+  const [showClosed, setShowClosed] = useState(false)
   const canResolve = can("operations.resolve")
   const canRecheck = can("purchases.recheck")
   const canRefund = can("purchases.refund")
 
   const { data, isLoading, isError } = useQuery<OperationsPageData>({
-    queryKey: ["admin-operations", table.limit, table.offset, table.sort, table.search],
+    queryKey: [
+      "admin-operations",
+      table.limit,
+      table.offset,
+      table.sort,
+      table.search,
+      showClosed,
+    ],
     queryFn: async () =>
       (
         await api.get("/v1/admin/operations", {
@@ -377,6 +417,9 @@ export function OperationsPage() {
             offset: table.offset,
             sort: table.sort ?? undefined,
             q: table.search || undefined,
+            status: showClosed
+              ? "open,in_progress,resolved,ignored"
+              : undefined,
           },
         })
       ).data,
@@ -505,7 +548,21 @@ export function OperationsPage() {
               <Badge variant={SEVERITY_VARIANT[task.severity] ?? "outline"}>
                 {task.severity}
               </Badge>
-              <Badge variant="outline">{task.status}</Badge>
+              <Badge
+                variant="outline"
+                className={
+                  task.status === "resolved"
+                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400"
+                    : task.status === "ignored"
+                      ? "text-muted-foreground"
+                      : undefined
+                }
+              >
+                {task.status === "resolved" && (
+                  <CheckCircle2 className="size-3" />
+                )}
+                {STATUS_LABEL[task.status] ?? task.status}
+              </Badge>
             </div>
           </div>
         ),
@@ -554,7 +611,7 @@ export function OperationsPage() {
                 {task.payment_status ?? task.order_status}
               </Badge>
             )}
-            {handled.has(task.id) && (
+            {handled.has(task.id) && isActiveTask(task) && (
               <Badge
                 variant="outline"
                 className="border-emerald-500/40 bg-emerald-500/10 text-[10px] text-emerald-400"
@@ -568,7 +625,7 @@ export function OperationsPage() {
       },
       {
         header: "Причина",
-        render: (task) => <ReasonBadge task={task} />,
+        render: (task) => <ReasonInfo task={task} />,
       },
       {
         key: "created_at",
@@ -597,7 +654,7 @@ export function OperationsPage() {
                 }
               />
             )}
-            {task.payment_id != null && canRecheck && (
+            {isActiveTask(task) && task.payment_id != null && canRecheck && (
               <ActionIconButton
                 label="Проверить платёж"
                 icon={RefreshCw}
@@ -612,25 +669,31 @@ export function OperationsPage() {
                 }
               />
             )}
-            {task.payment_id != null && canRefund && (
-              <RefundMenuButton
-                size="icon-xs"
-                disabled={refund.isPending || refundToBalance.isPending}
-                onProvider={() =>
-                  refund.mutate({
-                    paymentId: task.payment_id as number,
-                    taskId: task.id,
-                  })
-                }
-                onBalance={() =>
-                  refundToBalance.mutate({
-                    paymentId: task.payment_id as number,
-                    taskId: task.id,
-                  })
-                }
-              />
-            )}
-            {canResolve && (
+            {isActiveTask(task) &&
+              task.payment_id != null &&
+              canRefund &&
+              (task.payment_provider_refund_available ||
+                task.payment_balance_refund_available) && (
+                <RefundMenuButton
+                  size="icon-xs"
+                  canProvider={task.payment_provider_refund_available}
+                  canBalance={task.payment_balance_refund_available}
+                  disabled={refund.isPending || refundToBalance.isPending}
+                  onProvider={() =>
+                    refund.mutate({
+                      paymentId: task.payment_id as number,
+                      taskId: task.id,
+                    })
+                  }
+                  onBalance={() =>
+                    refundToBalance.mutate({
+                      paymentId: task.payment_id as number,
+                      taskId: task.id,
+                    })
+                  }
+                />
+              )}
+            {isActiveTask(task) && canResolve && (
               <ActionIconButton
                 label="Закрыть"
                 icon={CheckCircle2}
@@ -657,10 +720,10 @@ export function OperationsPage() {
   )
 
   return (
-    <TooltipProvider delay={600}>
+    <TooltipProvider delay={0}>
       <div className="space-y-4">
         <div>
-          <h1 className="text-xl font-semibold">Операции</h1>
+          <h1 className="text-xl font-semibold">Очередь</h1>
         <p className="text-xs text-muted-foreground">
           Платежи, возвраты и выдача, которые требуют решения. Обновляется автоматически.
         </p>
@@ -707,6 +770,18 @@ export function OperationsPage() {
         hasMore={data?.has_more ?? false}
         onLimitChange={table.changeLimit}
         onOffsetChange={table.setOffset}
+        toolbarExtra={
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Checkbox
+              checked={showClosed}
+              onCheckedChange={(value) => {
+                setShowClosed(value === true)
+                table.setOffset(0)
+              }}
+            />
+            Показать закрытые
+          </label>
+        }
       />
 
       <TabbedDialog
@@ -719,7 +794,7 @@ export function OperationsPage() {
               <Badge variant={SEVERITY_VARIANT[selected.severity] ?? "outline"}>
                 {selected.severity}
               </Badge>
-              {handled.has(selected.id) && (
+              {handled.has(selected.id) && isActiveTask(selected) && (
                 <Badge
                   variant="outline"
                   className="border-emerald-500/40 bg-emerald-500/10 text-[10px] text-emerald-400"
@@ -823,11 +898,8 @@ export function OperationsPage() {
                         </div>
                         <div className="sm:col-span-2">
                           <p className="text-xs text-muted-foreground">Причина</p>
-                          <div className="mt-1 flex flex-wrap items-center gap-2">
-                            <ReasonBadge task={selected} />
-                            <span className="text-xs text-muted-foreground">
-                              {reasonLabel(selected)}
-                            </span>
+                          <div className="mt-1">
+                            <ReasonInfo task={selected} />
                           </div>
                         </div>
                       </div>
@@ -845,10 +917,11 @@ export function OperationsPage() {
                           onChange={(e) => setNotes(e.target.value)}
                           placeholder="Что сделано / почему"
                           rows={3}
+                          disabled={!isActiveTask(selected)}
                         />
                       </div>
 
-                      {canResolve && (
+                      {canResolve && isActiveTask(selected) && (
                         <div className="space-y-2">
                           <label
                             className="text-xs text-muted-foreground"
@@ -865,10 +938,10 @@ export function OperationsPage() {
                         </div>
                       )}
 
-                      <details className="rounded-lg border bg-muted/20 p-3">
-                        <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
+                      <div className="rounded-lg border bg-muted/20 p-3">
+                        <p className="text-xs font-medium text-muted-foreground">
                           Технические данные
-                        </summary>
+                        </p>
                         <div className="mt-3 space-y-2">
                           <p className="font-mono text-[11px] text-muted-foreground">
                             reason: {reasonOf(selected)}
@@ -877,7 +950,7 @@ export function OperationsPage() {
                             {JSON.stringify(selected.payload ?? {}, null, 2)}
                           </pre>
                         </div>
-                      </details>
+                      </div>
                     </div>
                   ),
                 },
@@ -1031,7 +1104,9 @@ export function OperationsPage() {
           selected ? (
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1">
-                {selected.payment_id != null && canRecheck && (
+                {isActiveTask(selected) &&
+                  selected.payment_id != null &&
+                  canRecheck && (
                   <ActionIconButton
                     label="Проверить платёж"
                     icon={RefreshCw}
@@ -1045,23 +1120,29 @@ export function OperationsPage() {
                     }
                   />
                 )}
-                {selected.payment_id != null && canRefund && (
-                  <RefundMenuButton
-                    disabled={refund.isPending || refundToBalance.isPending}
-                    onProvider={() =>
-                      refund.mutate({
-                        paymentId: selected.payment_id as number,
-                        taskId: selected.id,
-                      })
-                    }
-                    onBalance={() =>
-                      refundToBalance.mutate({
-                        paymentId: selected.payment_id as number,
-                        taskId: selected.id,
-                      })
-                    }
-                  />
-                )}
+                {isActiveTask(selected) &&
+                  selected.payment_id != null &&
+                  canRefund &&
+                  (selected.payment_provider_refund_available ||
+                    selected.payment_balance_refund_available) && (
+                    <RefundMenuButton
+                      canProvider={selected.payment_provider_refund_available}
+                      canBalance={selected.payment_balance_refund_available}
+                      disabled={refund.isPending || refundToBalance.isPending}
+                      onProvider={() =>
+                        refund.mutate({
+                          paymentId: selected.payment_id as number,
+                          taskId: selected.id,
+                        })
+                      }
+                      onBalance={() =>
+                        refundToBalance.mutate({
+                          paymentId: selected.payment_id as number,
+                          taskId: selected.id,
+                        })
+                      }
+                    />
+                  )}
                 {selected.order_id != null && (
                   <ActionIconButton
                     label="Открыть заказ в новой вкладке"
@@ -1076,23 +1157,31 @@ export function OperationsPage() {
                   />
                 )}
               </div>
-              <div className="flex items-center gap-1">
-                <ActionIconButton
-                  label="Игнорировать"
-                  icon={Ban}
-                  onClick={() => ignore.mutate(selected)}
-                  disabled={!canResolve || ignore.isPending}
-                />
-                <ActionIconButton
-                  label="Закрыть"
-                  icon={CheckCircle2}
-                  variant="default"
-                  onClick={() =>
-                    resolve.mutate({ task: selected, resolution, notes })
-                  }
-                  disabled={!canResolve || resolve.isPending}
-                />
-              </div>
+              {isActiveTask(selected) ? (
+                <div className="flex items-center gap-2">
+                  <ActionTextButton
+                    label="Игнорировать"
+                    icon={Ban}
+                    onClick={() => ignore.mutate(selected)}
+                    disabled={!canResolve || ignore.isPending}
+                  />
+                  <ActionTextButton
+                    label="Закрыть"
+                    icon={CheckCircle2}
+                    variant="default"
+                    onClick={() =>
+                      resolve.mutate({ task: selected, resolution, notes })
+                    }
+                    disabled={!canResolve || resolve.isPending}
+                  />
+                </div>
+              ) : (
+                <span className="text-xs text-muted-foreground">
+                  {selected.status === "resolved"
+                    ? "Задача закрыта"
+                    : "Задача проигнорирована"}
+                </span>
+              )}
             </div>
           ) : null
         }

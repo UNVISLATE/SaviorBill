@@ -102,7 +102,7 @@ export function DashboardLayout() {
 
     if (operations?.visible) {
       const operationsItem: NavItem = {
-        title: "Операции",
+        title: "Очередь",
         url: "/operations",
         icon: ClipboardList,
         anyPerm: ["operations.read"],
@@ -112,7 +112,7 @@ export function DashboardLayout() {
         g.items.some((item) => item.url === "/"),
       )
       groups.splice(dashboardIndex >= 0 ? dashboardIndex + 1 : 0, 0, {
-        title: "Операции",
+        title: "Очередь",
         icon: ClipboardList,
         items: [operationsItem],
       })
