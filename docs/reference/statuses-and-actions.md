@@ -142,9 +142,16 @@ paid -> review (ошибка выдачи/promo)
 - `recheck_exhausted` — callback не подтвердил оплату, а автоматические
   сверки через `action=check` не дали финального статуса; платёж переведён
   в `REVIEW`.
+- `check_unsupported` — в активном платёжном скрипте нет действия `check`;
+  автоматическая сверка невозможна, платёж переведён в `REVIEW`.
 - `fulfillment_error` — оплата прошла, выдача упала.
 - `key_shortage` / `delivery_retry_exhausted` — исчерпаны попытки выдачи.
 - `refund_unconfirmed` — провайдер не подтвердил возврат.
+
+`check` — необязательное действие платёжного скрипта. Если его нет, платёж
+после первой плановой сверки переводится в `REVIEW` с задачей
+`check_unsupported`; кнопка «Проверить платёж» для такого платежа не
+показывается.
 
 Админ-страница «Очередь» `/operations`
 (`adminui/src/pages/operations/OperationsPage.tsx`)

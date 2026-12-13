@@ -70,6 +70,7 @@ interface AdminTask {
   payment_external_id: string | null
   payment_provider_refund_available: boolean
   payment_balance_refund_available: boolean
+  payment_check_available: boolean
   order_status: string | null
   order_price: string | null
 }
@@ -112,6 +113,7 @@ const TYPE_LABEL: Record<string, string> = {
 
 const REASON_LABEL: Record<string, string> = {
   recheck_exhausted: "Автоперепроверки платежа исчерпаны",
+  check_unsupported: "Провайдер не поддерживает проверку статуса",
   service_not_found: "Услуга не найдена",
   catalog_service_not_found: "Услуга удалена из каталога",
   renew_service_not_found: "Продление: услуга не найдена",
@@ -140,7 +142,9 @@ const PAY_TARGET_LABEL: Record<string, string> = {
 
 const REASON_HELP: Record<string, string> = {
   recheck_exhausted:
-    "Callback от провайдера не подтвердил оплату, а автоматические сверки через API провайдера (check) не дали финального статуса. Платёж переведён в REVIEW. Сверьте его в кабинете провайдера, нажмите «Проверить платёж» или верните деньги.",
+    "Callback от провайдера не подтвердил оплату, а автоматические сверки через API провайдера (check) не дали финального статуса. Платёж переведён в REVIEW. Сверьте оплату в кабинете провайдера и верните деньги.",
+  check_unsupported:
+    "В активном платёжном скрипте провайдера нет действия check. Автоматически получить статус нельзя. Сверьте оплату в кабинете провайдера и верните/зачислите средства.",
   service_not_found:
     "Оплата подтверждена, но заказ/услуга уже отсутствует в БД. Решение: вернуть деньги или зачислить на баланс.",
   renew_service_not_found:
@@ -655,21 +659,25 @@ export function OperationsPage() {
                 }
               />
             )}
-            {isActiveTask(task) && task.payment_id != null && canRecheck && (
-              <ActionIconButton
-                label="Проверить платёж"
-                icon={RefreshCw}
-                size="icon-xs"
-                spinning={recheck.isPending}
-                disabled={recheck.isPending}
-                onClick={() =>
-                  recheck.mutate({
-                    paymentId: task.payment_id as number,
-                    taskId: task.id,
-                  })
-                }
-              />
-            )}
+            {isActiveTask(task) &&
+              task.payment_id != null &&
+              task.payment_status === "pending" &&
+              task.payment_check_available &&
+              canRecheck && (
+                <ActionIconButton
+                  label="Проверить платёж"
+                  icon={RefreshCw}
+                  size="icon-xs"
+                  spinning={recheck.isPending}
+                  disabled={recheck.isPending}
+                  onClick={() =>
+                    recheck.mutate({
+                      paymentId: task.payment_id as number,
+                      taskId: task.id,
+                    })
+                  }
+                />
+              )}
             {isActiveTask(task) &&
               task.payment_id != null &&
               canRefund &&
@@ -1100,20 +1108,22 @@ export function OperationsPage() {
               <div className="flex items-center gap-1">
                 {isActiveTask(selected) &&
                   selected.payment_id != null &&
+                  selected.payment_status === "pending" &&
+                  selected.payment_check_available &&
                   canRecheck && (
-                  <ActionIconButton
-                    label="Проверить платёж"
-                    icon={RefreshCw}
-                    spinning={recheck.isPending}
-                    disabled={recheck.isPending}
-                    onClick={() =>
-                      recheck.mutate({
-                        paymentId: selected.payment_id as number,
-                        taskId: selected.id,
-                      })
-                    }
-                  />
-                )}
+                    <ActionIconButton
+                      label="Проверить платёж"
+                      icon={RefreshCw}
+                      spinning={recheck.isPending}
+                      disabled={recheck.isPending}
+                      onClick={() =>
+                        recheck.mutate({
+                          paymentId: selected.payment_id as number,
+                          taskId: selected.id,
+                        })
+                      }
+                    />
+                  )}
                 {isActiveTask(selected) &&
                   selected.payment_id != null &&
                   canRefund &&
