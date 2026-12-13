@@ -31,6 +31,24 @@
 - Процентная скидка или фиксированная сумма.
 - Если скидка составляет 100%, создание платежа отклоняется с указанием оформить бесплатную выдачу через `POST /api/v1/user/services/create`.
 
+## Клиентский манифест (`manifest`)
+
+Снимок манифеста Lua-скрипта хранится в `services.settings.manifest`; источник —
+`lua_scripts.settings.manifest`. Публичные ответы каталога
+(`GET /api/v1/catalog/services` и `GET /api/v1/catalog/services/{id}`) отдают его
+отдельным полем `service.manifest`. В `pricing_config.manifest` манифеста больше
+нет.
+
+Витрина использует `manifest` для формы заказа (`client_order_form`), SDUI-макета
+(`layout`), просмотра выданной услуги (`view_layout` / `view_manifest` /
+`view_form`) и кастомных действий (`custom_actions`). Публикуются только
+клиентские поля; админские `settings_form`, `prefill` и `media_download`
+остаются в `settings`.
+
+Сервер валидирует присланный `form` строго по `client_order_form` из
+`settings.manifest`: обязательные поля должны быть отрисованы витриной и
+отправлены при оформлении заказа.
+
 ## Передача параметров заказа в Lua (`ctx.order`)
 
 При доставке и исполнении жизненного цикла услуги (`create`, `renew`, `freeze`, `unfreeze`, `delete`) исполнитель LuaWorker получает полный контекст заказа:
