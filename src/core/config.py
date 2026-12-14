@@ -271,6 +271,14 @@ class AppConfig(BaseSettings):
     TASKLOG_ARCHIVE_BATCH: int = Field(default=100, ge=1, le=500)
     TASKLOG_ARCHIVE_BLOCK_MS: int = Field(default=2000, ge=100, le=30_000)
 
+    # Account SSE (realtime account events; polling remains the fallback).
+    SSE_ENABLED: bool = Field(default=True)
+    SSE_HEARTBEAT_SEC: int = Field(default=15, ge=5, le=60)
+    SSE_AUTH_RECHECK_SEC: int = Field(default=30, ge=10, le=300)
+    SSE_MAX_LIFETIME_SEC: int = Field(default=300, ge=60, le=3600)
+    SSE_MAX_CONNECTIONS_PER_ACCOUNT: int = Field(default=5, ge=1, le=50)
+    SSE_MAX_CONNECTIONS_PER_IP: int = Field(default=50, ge=1, le=500)
+
     # Загрузка медиа
     # Порог «маленького» файла (аватарки/иконки): до него хватает media.upload.image,
     # выше - нужно право media.upload.video.

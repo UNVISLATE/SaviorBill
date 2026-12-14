@@ -14,6 +14,7 @@ from lifecycle.triggers import TriggerDispatcher, TriggerEvent
 from models.user import UserModel
 from lua.schemas import LuaRequest
 from schemas.payments import Payment
+from services.account_events import publish_account_event
 from services.audit import audit
 from utils.idempotency import once, release_once
 from utils.degrade import VALKEY_ERRORS, note_degraded
@@ -144,6 +145,18 @@ async def payment_callback(
         raise
     # Уведомляем только при реальном переходе статуса и первой обработке вебхука
     if getattr(payment, "_just_transitioned", True) and first_time:
+        if payment.account_id is not None:
+            await publish_account_event(
+                vk,
+                payment.account_id,
+                "payment.updated",
+                {
+                    "payment_id": payment.id,
+                    "status": payment.status,
+                    "target": payment.target,
+                    "user_svc_id": payment.user_svc_id,
+                },
+            )
         await _notify(svc, triggers, payment)
     return payment
 

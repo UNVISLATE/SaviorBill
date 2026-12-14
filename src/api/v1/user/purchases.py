@@ -32,6 +32,7 @@ from models.user_services import UserServicesModel
 from schemas.page import Page
 from schemas.payment_provider import PayProviderPublic
 from schemas.payments import PaymentCreate, Payment
+from services.account_events import publish_account_event
 from services.lifecycle_pricing import assert_renew_allowed, resolve_renew_quote, resolve_upgrade_quote
 from services.pricing import (
     apply_discount_with_floor,
@@ -451,6 +452,18 @@ async def create_purchase(
     if upgrade_meta is not None:
         payment.private_data = {**(payment.private_data or {}), "upgrade": upgrade_meta}
     await pay_mngr.s.commit()
+    if body.target == PayTarget.SERVICE and user_svc_id:
+        await publish_account_event(
+            request.app.state.valkey,
+            acc.id,
+            "order.created",
+            {
+                "order_id": user_svc_id,
+                "service_id": body.service_id,
+                "status": "pending",
+                "via": "payment",
+            },
+        )
     if body.target == PayTarget.SERVICE:
         await triggers.fire(
             TriggerEvent.ORDER_CREATED,

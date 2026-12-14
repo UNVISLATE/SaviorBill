@@ -48,6 +48,7 @@ from services.account import lock_account
 from services.audit import audit
 from services.lifecycle_pricing import assert_renew_allowed, resolve_renew_quote, resolve_upgrade_quote
 from services.pricing import apply_discount_with_floor, assert_promotions_allowed, resolve_service_order
+from services.account_events import publish_account_event
 from services.idempotency_keys import claim_idempotency_key
 from services.scheduler_outbox import (
     cancel_auto_renew,
@@ -254,6 +255,17 @@ async def create_service(
     await usvc_mngr.s.commit()
 
     response.headers["Location"] = f"/api/v1/user/services/{usvc.id}"
+    await publish_account_event(
+        request.app.state.valkey,
+        acc.id,
+        "order.created",
+        {
+            "order_id": usvc.id,
+            "service_id": service.id,
+            "status": usvc.status,
+            "price": str(usvc.price),
+        },
+    )
     await triggers.fire(
         TriggerEvent.ORDER_CREATED,
         {

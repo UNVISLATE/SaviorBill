@@ -16,6 +16,13 @@
 		reverse_proxy mediaworker:8001
 	}
 
+	# SSE stream: disable reverse-proxy buffering so events flush immediately
+	handle /api/v1/user/events/stream {
+		reverse_proxy billing:8000 {
+			flush_interval -1
+		}
+	}
+
 	# Маршрутизация REST API в Billing Engine
 	handle /api/* {
 		reverse_proxy billing:8000

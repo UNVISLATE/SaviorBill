@@ -1,13 +1,16 @@
 """Интеграционные тесты биллинга: каталог, заказы, доставка, платежи, колбэк."""
 
 import asyncio
+import json
 
 import pytest
+import valkey.asyncio as valkey
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from conftest import uniq, wait_until
 from models.scheduled_tasks import ScheduledTaskModel
+from services.account_events import publish_account_event
 from services.scheduler_outbox import ScheduledTasksMngr
 from utils.datetime_utils import utc_now
 
@@ -213,6 +216,138 @@ async def test_provider_service_purchase_callback_delivers_async(
             {"i": payment["id"]},
         )
     assert pay_status == "paid"
+
+
+async def test_account_sse_stream_receives_event(http, new_user, cfg):
+    _login, _pwd, tokens = await new_user()
+    cookie_hdr = {"Cookie": f"sb_access={tokens['access_token']}"}
+    me = await http.get("/api/v1/user/me", headers=cookie_hdr)
+    me.raise_for_status()
+    account_id = me.json()["id"]
+
+    async with http.stream(
+        "GET", "/api/v1/user/events/stream", headers=cookie_hdr
+    ) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        lines = response.aiter_lines()
+
+        async def _read_until(predicate, timeout=10):
+            async def _next():
+                async for line in lines:
+                    if predicate(line):
+                        return line
+                raise AssertionError("stream closed")
+
+            return await asyncio.wait_for(_next(), timeout=timeout)
+
+        await _read_until(lambda line: line.startswith("retry:"))
+        vk = valkey.from_url(cfg.valkey_url, decode_responses=True)
+        try:
+            await publish_account_event(
+                vk,
+                account_id,
+                "order.updated",
+                {"order_id": 1, "service_id": 2, "status": "active"},
+            )
+        finally:
+            await vk.aclose()
+        event_line = await _read_until(lambda line: line == "event: order.updated")
+        assert event_line == "event: order.updated"
+        data_line = await _read_until(lambda line: line.startswith("data: "))
+        assert '"status":"active"' in data_line
+
+
+async def test_account_sse_rejects_missing_and_revoked_session(http, new_user):
+    async with http.stream(
+        "GET", "/api/v1/user/events/stream", timeout=5
+    ) as response:
+        assert response.status_code == 401
+
+    _login, _pwd, tokens = await new_user()
+    r = await http.post(
+        "/api/v1/auth/logout",
+        json={"refresh_token": tokens["refresh_token"]},
+    )
+    assert r.status_code == 204, r.text
+
+    async with http.stream(
+        "GET",
+        "/api/v1/user/events/stream",
+        headers={"Authorization": f"Bearer {tokens['access_token']}"},
+        timeout=5,
+    ) as response:
+        assert response.status_code == 401
+
+
+async def test_account_sse_stream_receives_order_lifecycle(
+    http, new_user, seed, engine
+):
+    login, hdr = await _auth(http, new_user)
+    sid = await seed.key_service(price="10.00")
+    async with engine.begin() as c:
+        await c.execute(
+            text("UPDATE accounts SET balance=100 WHERE login=:l"),
+            {"l": login},
+        )
+
+    async with http.stream(
+        "GET", "/api/v1/user/events/stream", headers=hdr
+    ) as response:
+        assert response.status_code == 200
+        lines = response.aiter_lines()
+
+        async def _read_until(predicate, timeout=10):
+            async def _next():
+                async for line in lines:
+                    if predicate(line):
+                        return line
+                raise AssertionError("stream closed")
+
+            return await asyncio.wait_for(_next(), timeout=timeout)
+
+        async def _next_event(timeout=20):
+            async def _read():
+                name = None
+                data: list[str] = []
+                async for line in lines:
+                    if line.startswith(":"):
+                        continue
+                    if line == "":
+                        if name is not None:
+                            return name, json.loads("\n".join(data) or "null")
+                        continue
+                    if line.startswith("event: "):
+                        name = line[7:]
+                    elif line.startswith("data: "):
+                        data.append(line[6:])
+                raise AssertionError("stream closed")
+
+            return await asyncio.wait_for(_read(), timeout=timeout)
+
+        await _read_until(lambda line: line.startswith("retry:"))
+        r = await http.post(
+            "/api/v1/user/services/create",
+            json={"service_id": sid},
+            headers={**hdr, "Idempotency-Key": uniq("sse")},
+        )
+        assert r.status_code == 201, r.text
+        order_id = r.json()["id"]
+        assert r.json()["status"] == "pending"
+
+        seen: dict[str, dict] = {}
+        for _ in range(10):
+            name, data = await _next_event(timeout=20)
+            if data.get("order_id") != order_id:
+                continue
+            seen[name] = data
+            if (
+                "order.created" in seen
+                and seen.get("order.updated", {}).get("status") == "active"
+            ):
+                break
+        assert seen.get("order.created", {}).get("status") == "pending"
+        assert seen.get("order.updated", {}).get("status") == "active"
 
 
 async def test_processing_lease_recovered_by_scheduler(

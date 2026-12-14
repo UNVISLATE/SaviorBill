@@ -30,6 +30,7 @@ from models.user_payments import UserPaymentsModel
 from models.user_services import UserServicesModel
 from models.worker_jobs import WorkerJobsMngr
 from services.account import lock_account
+from services.account_events import publish_order_updated
 from services.audit import audit
 from services.fx import FxRates
 from services.scheduler_outbox import (
@@ -224,6 +225,7 @@ class BillingExecutor:
 
         trigger_event: str | None = None
         trigger_ctx: dict | None = None
+        order_event: dict | None = None
         try:
             async with sm() as session:
                 row = await session.get(UserServicesModel, usvc_id)
@@ -263,6 +265,13 @@ class BillingExecutor:
                             "service.delivery.payment_not_paid",
                         )
                         await session.commit()
+                        await publish_order_updated(
+                            self.vk,
+                            usvc.account_id,
+                            usvc.id,
+                            usvc.service_id,
+                            usvc.status,
+                        )
                         return
 
                 service = await session.get(ServiceModel, usvc.service_id)
@@ -300,6 +309,12 @@ class BillingExecutor:
                         session, usvc.id, utc_now() + timedelta(seconds=interval)
                     )
                     trigger_event = trigger_event or "service.provisioning.started"
+                    order_event = {
+                        "account_id": acc.id,
+                        "order_id": usvc.id,
+                        "service_id": service.id,
+                        "status": usvc.status,
+                    }
                 else:
                     usvc.status = UsvcStatus.ACTIVE
                     usvc.delivered_at = utc_now()
@@ -333,6 +348,12 @@ class BillingExecutor:
                         "user": {"id": acc.id, "login": acc.login},
                         "service": {"id": service.id, "status": usvc.status},
                     }
+                    order_event = {
+                        "account_id": acc.id,
+                        "order_id": usvc.id,
+                        "service_id": service.id,
+                        "status": usvc.status,
+                    }
                 if trigger_event == "service.provisioning.started":
                     trigger_ctx = {
                         "order": {"id": usvc.id, "service_id": service.id},
@@ -344,6 +365,14 @@ class BillingExecutor:
             await self._fail_service_delivery(sm, usvc_id, exc)
             return
 
+        if order_event is not None:
+            await publish_order_updated(
+                self.vk,
+                order_event["account_id"],
+                order_event["order_id"],
+                order_event["service_id"],
+                order_event["status"],
+            )
         if trigger_event and trigger_ctx:
             await self._fire_delivery_trigger(sm, trigger_event, trigger_ctx)
 
@@ -377,6 +406,7 @@ class BillingExecutor:
         terminal: bool = False,
         compensate: bool = True,
     ) -> None:
+        order_event: dict | None = None
         try:
             async with sm() as session:
                 row = await session.get(UserServicesModel, usvc_id)
@@ -440,9 +470,24 @@ class BillingExecutor:
                         "service.delivery.failed",
                         meta={"error": str(exc)[:256]},
                     )
+                order_event = {
+                    "account_id": usvc.account_id,
+                    "order_id": usvc.id,
+                    "service_id": usvc.service_id,
+                    "status": usvc.status,
+                }
                 await session.commit()
         except Exception:  # noqa: BLE001 - lease recovery will retry
             log.exception("failed to persist delivery failure usvc=%s", usvc_id)
+            return
+        if order_event is not None:
+            await publish_order_updated(
+                self.vk,
+                order_event["account_id"],
+                order_event["order_id"],
+                order_event["service_id"],
+                order_event["status"],
+            )
 
     # --- истечение услуги --------------------------------------------------
     async def exec_svc_expire_split(
@@ -519,6 +564,13 @@ class BillingExecutor:
             usvc.status = UsvcStatus.EXPIRED
             await self._audit_expire(session, usvc, acc)
             await session.commit()
+            await publish_order_updated(
+                self.vk,
+                usvc.account_id,
+                usvc.id,
+                usvc.service_id,
+                usvc.status,
+            )
 
     async def exec_svc_expire(self, session: AsyncSession, usvc_id: int) -> None:
         usvc = await session.scalar(
@@ -924,6 +976,13 @@ class BillingExecutor:
                     meta={"attempts": attempts},
                 )
                 await session.commit()
+                await publish_order_updated(
+                    self.vk,
+                    usvc.account_id,
+                    usvc.id,
+                    usvc.service_id,
+                    usvc.status,
+                )
                 return
             if failure is not None or plan is None or res is None:
                 priv = dict(usvc.private_data or {})
@@ -939,6 +998,13 @@ class BillingExecutor:
                     meta={"error": usvc.error},
                 )
                 await session.commit()
+                await publish_order_updated(
+                    self.vk,
+                    usvc.account_id,
+                    usvc.id,
+                    usvc.service_id,
+                    usvc.status,
+                )
                 return
 
             try:
@@ -961,6 +1027,13 @@ class BillingExecutor:
                     meta={"error": usvc.error},
                 )
                 await session.commit()
+                await publish_order_updated(
+                    self.vk,
+                    usvc.account_id,
+                    usvc.id,
+                    usvc.service_id,
+                    usvc.status,
+                )
                 return
             if usvc.status == UsvcStatus.PROVISIONING:
                 p_after = dict(usvc.private_data or {})
@@ -1012,6 +1085,14 @@ class BillingExecutor:
                     meta={"attempts": attempts + 1, "error": usvc.error},
                 )
             await session.commit()
+            if usvc.status != UsvcStatus.PROVISIONING:
+                await publish_order_updated(
+                    self.vk,
+                    usvc.account_id,
+                    usvc.id,
+                    usvc.service_id,
+                    usvc.status,
+                )
 
         if trigger_ctx is not None:
             await self._fire_delivery_trigger(sm, "service.delivered", trigger_ctx)

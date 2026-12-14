@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter
 
+from .events import router as events_router
 from .gdpr import router as gdpr_router
 from .me import router as me_router
 from .media import router as media_router
@@ -14,6 +15,7 @@ from .verify import router as verify_router
 
 router = APIRouter(prefix="/api/v1/user", tags=["user"])
 router.include_router(me_router)
+router.include_router(events_router)
 router.include_router(twofa_router)
 router.include_router(media_router)
 router.include_router(services_router)
