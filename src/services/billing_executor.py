@@ -9,7 +9,7 @@ from decimal import Decimal
 import valkey.asyncio as valkey
 from fastapi import HTTPException
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from core.config import AppConfig
 from dependencies.mail import build_mail_svc
@@ -17,8 +17,10 @@ from dependencies.payment import PayMngr
 from dependencies.sec import make_secbox
 from dependencies.triggers import build_dispatcher
 from dependencies.usersvc import UserServicesMngr
-from enums import PayAction, PayStatus, ServiceAction, UsvcStatus
+from enums import Delivery, PayAction, PayStatus, PayTarget, ServiceAction, UsvcStatus
+from lifecycle.delivery import get_issuer
 from lua.bus import LuaBus
+from lua.integrations.delivery import LuaService
 from messaging.mediabus import MediaBus
 from models.service import ServiceModel
 from models.system_media import SystemMediaMngr, all_storage_keys
@@ -31,7 +33,9 @@ from services.account import lock_account
 from services.audit import audit
 from services.fx import FxRates
 from services.scheduler_outbox import (
+    reschedule_delivery,
     schedule_auto_renew,
+    schedule_delivery,
     schedule_delivery_retry,
     schedule_payment_recheck,
     schedule_promo_reservation_expire,
@@ -126,7 +130,396 @@ class BillingExecutor:
             signing_key=self.cfg.BUS_SIGNING_KEY,
         )
 
+    # --- первичная доставка (сети из коротких транзакций) -----------------
+    async def exec_service_delivery(
+        self,
+        sm: async_sessionmaker[AsyncSession],
+        usvc_id: int,
+        *,
+        payload: dict | None = None,
+    ) -> None:
+        """Выдать услугу: prepare -> Lua без БД -> apply/refund."""
+        payload = dict(payload or {})
+        payment_id_raw = payload.get("payment_id")
+        payment_id = int(payment_id_raw) if payment_id_raw is not None else None
+        action = ServiceAction.CREATE
+        plan = None
+        bus = None
+        delivery_kind = None
+        blocked_reason = None
+
+        try:
+            async with sm() as session:
+                row = await session.get(UserServicesModel, usvc_id)
+                if row is None:
+                    return
+                if row.status in (
+                    UsvcStatus.ACTIVE,
+                    UsvcStatus.PROVISIONING,
+                    UsvcStatus.CANCELLED,
+                    UsvcStatus.EXPIRED,
+                ):
+                    return
+                if (row.private_data or {}).get("delivery_credit"):
+                    return
+                service = await session.get(ServiceModel, row.service_id)
+                if service is None:
+                    blocked_reason = "service_not_found"
+                else:
+                    delivery_kind = service.delivery
+                    if payment_id is not None:
+                        payment = await session.get(UserPaymentsModel, payment_id)
+                        if payment is None or payment.status != PayStatus.PAID:
+                            blocked_reason = "payment_not_paid"
+                    if blocked_reason is None and delivery_kind == Delivery.LUA:
+                        acc = await session.get(UserModel, row.account_id)
+                        if acc is None:
+                            blocked_reason = "account_not_found"
+                        else:
+                            mngr = await self._usvc_mngr(session)
+                            issuer = get_issuer(
+                                service.delivery,
+                                session,
+                                mngr.bus,
+                                mngr.box,
+                                dispatcher=mngr.dispatcher,
+                            )
+                            if isinstance(issuer, LuaService):
+                                if payment_id is not None:
+                                    row._current_payment_id = payment_id
+                                plan = await issuer.prepare_action(
+                                    row, service, acc, action
+                                )
+                                bus = mngr.bus
+                            else:
+                                blocked_reason = "delivery_kind_mismatch"
+                    elif blocked_reason is None and delivery_kind != Delivery.KEY:
+                        blocked_reason = "unknown_delivery_kind"
+        except Exception as exc:  # noqa: BLE001 - prepare failure -> retry/compensate
+            log.exception("delivery prepare failed usvc=%s", usvc_id)
+            await self._fail_service_delivery(sm, usvc_id, exc)
+            return
+
+        if blocked_reason:
+            await self._fail_service_delivery(
+                sm,
+                usvc_id,
+                RuntimeError(blocked_reason),
+                terminal=True,
+                compensate=blocked_reason != "payment_not_paid",
+            )
+            return
+
+        res: dict | None = None
+        if plan is not None and bus is not None:
+            try:
+                res = await bus.call(
+                    "run_script",
+                    plan.payload,
+                    metric_label=plan.metric_label,
+                )
+            except Exception as exc:  # noqa: BLE001 - Lua error -> retry/refund
+                await self._fail_service_delivery(sm, usvc_id, exc)
+                return
+
+        trigger_event: str | None = None
+        trigger_ctx: dict | None = None
+        try:
+            async with sm() as session:
+                row = await session.get(UserServicesModel, usvc_id)
+                if row is None:
+                    return
+                if row.status in (
+                    UsvcStatus.ACTIVE,
+                    UsvcStatus.PROVISIONING,
+                    UsvcStatus.CANCELLED,
+                    UsvcStatus.EXPIRED,
+                ):
+                    return
+                acc = await lock_account(session, row.account_id)
+                usvc = await session.scalar(
+                    select(UserServicesModel)
+                    .where(UserServicesModel.id == usvc_id)
+                    .with_for_update()
+                )
+                if usvc is None or acc is None:
+                    return
+                if usvc.status in (
+                    UsvcStatus.ACTIVE,
+                    UsvcStatus.PROVISIONING,
+                    UsvcStatus.CANCELLED,
+                    UsvcStatus.EXPIRED,
+                ):
+                    return
+
+                if payment_id is not None:
+                    payment = await session.get(UserPaymentsModel, payment_id)
+                    if payment is None or payment.status != PayStatus.PAID:
+                        usvc.status = UsvcStatus.FAILED
+                        usvc.error = "payment_not_paid"
+                        await self._audit_delivery(
+                            session,
+                            usvc,
+                            "service.delivery.payment_not_paid",
+                        )
+                        await session.commit()
+                        return
+
+                service = await session.get(ServiceModel, usvc.service_id)
+                if service is None:
+                    raise RuntimeError("service_not_found")
+                if delivery_kind is not None and service.delivery != delivery_kind:
+                    raise RuntimeError("delivery_kind_changed")
+                mngr = await self._usvc_mngr(session)
+
+                if service.delivery == Delivery.KEY:
+                    issuer = get_issuer(
+                        service.delivery,
+                        session,
+                        mngr.bus,
+                        mngr.box,
+                        dispatcher=mngr.dispatcher,
+                    )
+                    await issuer.issue(usvc, service, acc)
+                elif service.delivery == Delivery.LUA:
+                    if plan is None or res is None:
+                        raise RuntimeError("missing_lua_result")
+                    LuaService.apply_action(
+                        usvc, action, res, plan.resolved_version
+                    )
+                else:
+                    raise RuntimeError("unknown_delivery_kind")
+
+                if usvc.status == UsvcStatus.FAILED:
+                    raise RuntimeError(usvc.error or "delivery_failed")
+                if usvc.status == UsvcStatus.PROVISIONING:
+                    poll_cfg = (usvc.private_data or {}).get("_provisioning") or {}
+                    interval = int(poll_cfg.get("interval_sec") or 15)
+                    usvc.error = None
+                    await schedule_provision_poll(
+                        session, usvc.id, utc_now() + timedelta(seconds=interval)
+                    )
+                    trigger_event = trigger_event or "service.provisioning.started"
+                else:
+                    usvc.status = UsvcStatus.ACTIVE
+                    usvc.delivered_at = utc_now()
+                    usvc.error = None
+                    mngr._apply_default_expiry(usvc)
+                    await mngr._credit_referral(acc, service, usvc.price)
+                    promo_id = (usvc.private_data or {}).get("promocode_id")
+                    if promo_id and not (usvc.private_data or {}).get("promo_redeemed"):
+                        from models.promo_codes import PromoCodesMngr, PromoCodesModel
+
+                        promo = await session.get(PromoCodesModel, int(promo_id))
+                        if promo is not None:
+                            await PromoCodesMngr(session).record_use(
+                                promo, acc, usvc.id
+                            )
+                            usvc.private_data = {
+                                **(usvc.private_data or {}),
+                                "promo_redeemed": True,
+                            }
+                    if usvc.expires_at is not None:
+                        await schedule_service_expire(
+                            session, usvc.id, usvc.expires_at
+                        )
+                    await mngr.schedule_auto_renew_if_enabled(usvc, service)
+                    await self._audit_delivery(
+                        session, usvc, "service.delivery.completed"
+                    )
+                    trigger_event = "service.delivered"
+                    trigger_ctx = {
+                        "order": {"id": usvc.id, "service_id": service.id},
+                        "user": {"id": acc.id, "login": acc.login},
+                        "service": {"id": service.id, "status": usvc.status},
+                    }
+                if trigger_event == "service.provisioning.started":
+                    trigger_ctx = {
+                        "order": {"id": usvc.id, "service_id": service.id},
+                        "user": {"id": acc.id, "login": acc.login},
+                    }
+                await session.commit()
+        except Exception as exc:  # noqa: BLE001 - apply error -> retry/compensate
+            log.exception("delivery apply failed usvc=%s", usvc_id)
+            await self._fail_service_delivery(sm, usvc_id, exc)
+            return
+
+        if trigger_event and trigger_ctx:
+            await self._fire_delivery_trigger(sm, trigger_event, trigger_ctx)
+
+    async def _fire_delivery_trigger(
+        self,
+        sm: async_sessionmaker[AsyncSession],
+        event: str,
+        ctx: dict,
+    ) -> None:
+        try:
+            from lifecycle.triggers import TriggerEvent
+
+            event_name = {
+                "service.delivered": TriggerEvent.SERVICE_DELIVERED,
+                "service.provisioning.started": TriggerEvent.SERVICE_PROVISIONING_STARTED,
+                "service.config.applied": TriggerEvent.SERVICE_CONFIG_APPLIED,
+            }.get(event, event)
+            async with sm() as session:
+                dispatcher = await self._dispatcher(session)
+                await dispatcher.fire(event_name, ctx)
+                await session.commit()
+        except Exception:  # noqa: BLE001 - triggers are best-effort
+            log.exception("delivery trigger %s failed", event)
+
+    async def _fail_service_delivery(
+        self,
+        sm: async_sessionmaker[AsyncSession],
+        usvc_id: int,
+        exc: Exception,
+        *,
+        terminal: bool = False,
+        compensate: bool = True,
+    ) -> None:
+        try:
+            async with sm() as session:
+                row = await session.get(UserServicesModel, usvc_id)
+                if row is None or row.status in (
+                    UsvcStatus.ACTIVE,
+                    UsvcStatus.PROVISIONING,
+                    UsvcStatus.CANCELLED,
+                    UsvcStatus.EXPIRED,
+                ):
+                    return
+                if (row.private_data or {}).get("delivery_credit"):
+                    return
+                await lock_account(session, row.account_id)
+                usvc = await session.scalar(
+                    select(UserServicesModel)
+                    .where(UserServicesModel.id == usvc_id)
+                    .with_for_update()
+                )
+                if usvc is None or usvc.status in (
+                    UsvcStatus.ACTIVE,
+                    UsvcStatus.PROVISIONING,
+                    UsvcStatus.CANCELLED,
+                    UsvcStatus.EXPIRED,
+                ):
+                    return
+                max_attempts, backoff = await self._delivery_limits(session)
+                usvc.delivery_attempts = int(usvc.delivery_attempts or 0) + 1
+                usvc.error = str(exc)[:512]
+                is_terminal = terminal or usvc.delivery_attempts >= max_attempts
+                if not is_terminal:
+                    if usvc.status != UsvcStatus.FAILED:
+                        usvc.status = UsvcStatus.PENDING
+                    await reschedule_delivery(
+                        session,
+                        usvc_id,
+                        utc_now() + timedelta(seconds=backoff),
+                    )
+                    await self._audit_delivery(
+                        session,
+                        usvc,
+                        "service.delivery.retry_scheduled",
+                        meta={
+                            "attempt": usvc.delivery_attempts,
+                            "error": str(exc)[:256],
+                        },
+                    )
+                else:
+                    usvc.status = UsvcStatus.FAILED
+                    promo_id = (usvc.private_data or {}).get("promocode_id")
+                    if promo_id and not (usvc.private_data or {}).get("promo_redeemed"):
+                        from models.promo_codes import PromoCodesMngr
+
+                        await PromoCodesMngr(session).release_for_order(
+                            int(promo_id), usvc_id
+                        )
+                    if compensate:
+                        await self._compensate_delivery(session, usvc)
+                    await self._audit_delivery(
+                        session,
+                        usvc,
+                        "service.delivery.failed",
+                        meta={"error": str(exc)[:256]},
+                    )
+                await session.commit()
+        except Exception:  # noqa: BLE001 - lease recovery will retry
+            log.exception("failed to persist delivery failure usvc=%s", usvc_id)
+
     # --- истечение услуги --------------------------------------------------
+    async def exec_svc_expire_split(
+        self, sm: async_sessionmaker[AsyncSession], usvc_id: int
+    ) -> None:
+        """Истечение услуги: STOP Lua выполняется без открытой сессии."""
+        plan = None
+        bus = None
+        try:
+            async with sm() as session:
+                row = await session.get(UserServicesModel, usvc_id)
+                if row is None or row.status not in (
+                    UsvcStatus.ACTIVE,
+                    UsvcStatus.STOPPED,
+                ):
+                    return
+                if row.expires_at is not None and row.expires_at > utc_now():
+                    await schedule_service_expire(session, usvc_id, row.expires_at)
+                    await session.commit()
+                    return
+                service = await session.get(ServiceModel, row.service_id)
+                acc = await session.get(UserModel, row.account_id)
+                if service is None:
+                    return
+                if service.delivery == Delivery.LUA and acc is not None:
+                    mngr = await self._usvc_mngr(session)
+                    issuer = get_issuer(
+                        service.delivery,
+                        session,
+                        mngr.bus,
+                        mngr.box,
+                        dispatcher=mngr.dispatcher,
+                    )
+                    if isinstance(issuer, LuaService):
+                        plan = await issuer.prepare_action(
+                            row, service, acc, ServiceAction.STOP
+                        )
+                        bus = mngr.bus
+        except Exception:  # noqa: BLE001 - expire still marks EXPIRED
+            log.exception("expire prepare failed usvc=%s", usvc_id)
+            plan = None
+            bus = None
+
+        res: dict | None = None
+        if plan is not None and bus is not None:
+            try:
+                res = await bus.call(
+                    "run_script",
+                    plan.payload,
+                    metric_label=plan.metric_label,
+                )
+            except Exception:  # noqa: BLE001 - stop is best-effort on expire
+                log.exception("expire stop action failed usvc=%s", usvc_id)
+
+        async with sm() as session:
+            usvc = await session.scalar(
+                select(UserServicesModel)
+                .where(UserServicesModel.id == usvc_id)
+                .with_for_update(of=UserServicesModel)
+            )
+            if usvc is None or usvc.status not in (
+                UsvcStatus.ACTIVE,
+                UsvcStatus.STOPPED,
+            ):
+                return
+            acc = await session.get(UserModel, usvc.account_id)
+            if plan is not None and res is not None:
+                try:
+                    LuaService.apply_action(
+                        usvc, ServiceAction.STOP, res, plan.resolved_version
+                    )
+                except Exception:  # noqa: BLE001
+                    log.exception("expire apply stop failed usvc=%s", usvc_id)
+            usvc.status = UsvcStatus.EXPIRED
+            await self._audit_expire(session, usvc, acc)
+            await session.commit()
+
     async def exec_svc_expire(self, session: AsyncSession, usvc_id: int) -> None:
         usvc = await session.scalar(
             select(UserServicesModel)
@@ -272,8 +665,24 @@ class BillingExecutor:
                 usvc = await session.get(UserServicesModel, payment.user_svc_id)
                 if usvc is not None and usvc.status == UsvcStatus.ACTIVE and usvc.expires_at:
                     await schedule_service_expire(session, usvc.id, usvc.expires_at)
-                elif usvc is not None and usvc.status == UsvcStatus.FAILED:
-                    await schedule_delivery_retry(session, usvc.id, utc_now())
+                elif (
+                    payment.target == PayTarget.SERVICE
+                    and usvc is not None
+                    and usvc.status in (UsvcStatus.PENDING, UsvcStatus.FAILED)
+                    and not (usvc.private_data or {}).get("delivery_credit")
+                ):
+                    usvc.private_data = {
+                        **(usvc.private_data or {}),
+                        "charged_via": "payment",
+                        "delivery_payment_id": payment.id,
+                    }
+                    await schedule_delivery(
+                        session,
+                        usvc.id,
+                        utc_now(),
+                        payload={"via": "payment", "payment_id": payment.id},
+                        rearm=False,
+                    )
             return
 
         attempts_n = await self.vk.hincrby(
@@ -404,6 +813,209 @@ class BillingExecutor:
         )
 
     # --- асинхронный провижининг (poll) ------------------------------------
+    async def exec_svc_provision_poll_split(
+        self, sm: async_sessionmaker[AsyncSession], usvc_id: int
+    ) -> None:
+        """Poll провижининга: Lua выполняется без удержания БД/lock'ов."""
+        plan = None
+        bus = None
+        poll_action = ServiceAction.POLL
+        attempts = 0
+        max_attempts = 20
+        interval = 15
+        backoff = "fixed"
+        timeout = False
+        failure: Exception | None = None
+
+        try:
+            async with sm() as session:
+                row = await session.get(UserServicesModel, usvc_id)
+                if row is None or row.status != UsvcStatus.PROVISIONING:
+                    return
+                acc = await session.get(UserModel, row.account_id)
+                service = await session.get(ServiceModel, row.service_id)
+                if service is None:
+                    return
+                priv = dict(row.private_data or {})
+                poll_cfg = dict(priv.get("_provisioning") or {})
+                attempts = int(poll_cfg.get("attempts", 0))
+                max_attempts = int(poll_cfg.get("max_attempts", 20))
+                interval = max(5, min(int(poll_cfg.get("interval_sec", 15)), 300))
+                backoff = str(poll_cfg.get("backoff", "fixed"))
+                poll_action = str(poll_cfg.get("action") or ServiceAction.POLL)
+                deadline_raw = poll_cfg.get("deadline_at")
+                if isinstance(deadline_raw, str):
+                    try:
+                        dl = datetime.fromisoformat(deadline_raw)
+                        if dl.tzinfo is None:
+                            dl = dl.replace(tzinfo=timezone.utc)
+                        timeout = utc_now() >= dl
+                    except ValueError:
+                        timeout = False
+                if attempts >= max_attempts:
+                    timeout = True
+                if not timeout and service.delivery == Delivery.LUA and acc is not None:
+                    mngr = await self._usvc_mngr(session)
+                    issuer = get_issuer(
+                        service.delivery,
+                        session,
+                        mngr.bus,
+                        mngr.box,
+                        dispatcher=mngr.dispatcher,
+                    )
+                    if isinstance(issuer, LuaService):
+                        plan = await issuer.prepare_action(
+                            row, service, acc, poll_action
+                        )
+                        bus = mngr.bus
+                    else:
+                        failure = RuntimeError("lua issuer unavailable")
+                elif not timeout and service.delivery != Delivery.LUA:
+                    failure = RuntimeError("lifecycle actions are not supported for this service")
+        except Exception as exc:  # noqa: BLE001 - poll failure completes as failed
+            log.exception("provision poll prepare failed usvc=%s", usvc_id)
+            failure = exc
+
+        res: dict | None = None
+        if failure is None and not timeout and plan is not None and bus is not None:
+            try:
+                res = await bus.call(
+                    "run_script",
+                    plan.payload,
+                    metric_label=plan.metric_label,
+                )
+            except Exception as exc:  # noqa: BLE001
+                log.exception("provision poll Lua failed usvc=%s", usvc_id)
+                failure = exc
+
+        trigger_ctx = None
+        async with sm() as session:
+            row = await session.get(UserServicesModel, usvc_id)
+            if row is None or row.status != UsvcStatus.PROVISIONING:
+                return
+            acc = await lock_account(session, row.account_id)
+            usvc = await session.scalar(
+                select(UserServicesModel)
+                .where(UserServicesModel.id == usvc_id)
+                .with_for_update()
+            )
+            if (
+                usvc is None
+                or usvc.status != UsvcStatus.PROVISIONING
+                or acc is None
+            ):
+                return
+            mngr = await self._usvc_mngr(session)
+            service = await session.get(ServiceModel, usvc.service_id)
+            if service is None:
+                return
+
+            if timeout:
+                priv = dict(usvc.private_data or {})
+                priv.pop("_provisioning", None)
+                usvc.private_data = priv
+                usvc.status = UsvcStatus.FAILED
+                usvc.error = "provisioning timed out"
+                await self._compensate_delivery(session, usvc)
+                await self._audit_delivery(
+                    session,
+                    usvc,
+                    "service.provisioning.timeout",
+                    meta={"attempts": attempts},
+                )
+                await session.commit()
+                return
+            if failure is not None or plan is None or res is None:
+                priv = dict(usvc.private_data or {})
+                priv.pop("_provisioning", None)
+                usvc.private_data = priv
+                usvc.status = UsvcStatus.FAILED
+                usvc.error = str(failure or "provisioning failed")[:512]
+                await self._compensate_delivery(session, usvc)
+                await self._audit_delivery(
+                    session,
+                    usvc,
+                    "service.provisioning.failed",
+                    meta={"error": usvc.error},
+                )
+                await session.commit()
+                return
+
+            try:
+                LuaService.apply_action(
+                    usvc, poll_action, res, plan.resolved_version
+                )
+            except Exception as exc:  # noqa: BLE001 - terminal poll failure
+                failure = exc
+            if failure is not None:
+                priv = dict(usvc.private_data or {})
+                priv.pop("_provisioning", None)
+                usvc.private_data = priv
+                usvc.status = UsvcStatus.FAILED
+                usvc.error = str(failure)[:512]
+                await self._compensate_delivery(session, usvc)
+                await self._audit_delivery(
+                    session,
+                    usvc,
+                    "service.provisioning.failed",
+                    meta={"error": usvc.error},
+                )
+                await session.commit()
+                return
+            if usvc.status == UsvcStatus.PROVISIONING:
+                p_after = dict(usvc.private_data or {})
+                cfg_after = dict(p_after.get("_provisioning") or {})
+                next_attempts = attempts + 1
+                cfg_after["attempts"] = next_attempts
+                p_after["_provisioning"] = cfg_after
+                usvc.private_data = p_after
+                base_interval = max(
+                    5, min(int(cfg_after.get("interval_sec", interval)), 300)
+                )
+                delay = (
+                    min(base_interval * (2 ** min(next_attempts, 5)), 300)
+                    if backoff == "exponential"
+                    else base_interval
+                )
+                await schedule_provision_poll(
+                    session, usvc.id, utc_now() + timedelta(seconds=delay)
+                )
+            elif usvc.status == UsvcStatus.ACTIVE:
+                usvc.delivered_at = utc_now()
+                usvc.error = None
+                mngr._apply_default_expiry(usvc)
+                await mngr._credit_referral(acc, service, usvc.price)
+                if usvc.expires_at is not None:
+                    await schedule_service_expire(
+                        session, usvc.id, usvc.expires_at
+                    )
+                await self._audit_delivery(
+                    session,
+                    usvc,
+                    "service.provisioning.completed",
+                    meta={"attempts": attempts + 1},
+                )
+                trigger_ctx = {
+                    "order": {"id": usvc.id, "service_id": service.id},
+                    "user": {"id": acc.id, "login": acc.login},
+                    "service": {"id": service.id, "status": usvc.status},
+                }
+            elif usvc.status == UsvcStatus.FAILED:
+                p_after = dict(usvc.private_data or {})
+                p_after.pop("_provisioning", None)
+                usvc.private_data = p_after
+                await self._compensate_delivery(session, usvc)
+                await self._audit_delivery(
+                    session,
+                    usvc,
+                    "service.provisioning.failed",
+                    meta={"attempts": attempts + 1, "error": usvc.error},
+                )
+            await session.commit()
+
+        if trigger_ctx is not None:
+            await self._fire_delivery_trigger(sm, "service.delivered", trigger_ctx)
+
     async def exec_svc_provision_poll(self, session: AsyncSession, usvc_id: int) -> None:
         row = await session.get(UserServicesModel, usvc_id)
         if row is None or row.status != UsvcStatus.PROVISIONING:
@@ -504,6 +1116,114 @@ class BillingExecutor:
             )
 
     # --- отложенная смена конфигурации (reconfigure) ----------------------
+    async def exec_svc_apply_config_split(
+        self, sm: async_sessionmaker[AsyncSession], usvc_id: int
+    ) -> None:
+        """Reconfigure: Lua выполняется вне транзакции, затем swap конфига."""
+        plan = None
+        bus = None
+        new_cfg: dict | None = None
+        try:
+            async with sm() as session:
+                row = await session.get(UserServicesModel, usvc_id)
+                if row is None or row.pending_order_config is None:
+                    return
+                if row.status in (
+                    UsvcStatus.CANCELLED,
+                    UsvcStatus.EXPIRED,
+                    UsvcStatus.FAILED,
+                ):
+                    return
+                service = await session.get(ServiceModel, row.service_id)
+                acc = await session.get(UserModel, row.account_id)
+                if service is None or acc is None:
+                    return
+                old_cfg = dict(row.order_config or {})
+                new_cfg = dict(row.pending_order_config or {})
+                row._reconfigure_ctx = {"old_config": old_cfg, "new_config": new_cfg}
+                if service.delivery == Delivery.LUA:
+                    mngr = await self._usvc_mngr(session)
+                    issuer = get_issuer(
+                        service.delivery,
+                        session,
+                        mngr.bus,
+                        mngr.box,
+                        dispatcher=mngr.dispatcher,
+                    )
+                    if isinstance(issuer, LuaService):
+                        plan = await issuer.prepare_action(
+                            row, service, acc, ServiceAction.RECONFIGURE
+                        )
+                        bus = mngr.bus
+        except Exception:  # noqa: BLE001 - retry through scheduled task
+            log.exception("apply_config prepare failed usvc=%s", usvc_id)
+            raise
+
+        res: dict | None = None
+        if plan is not None and bus is not None:
+            try:
+                res = await bus.call(
+                    "run_script",
+                    plan.payload,
+                    metric_label=plan.metric_label,
+                )
+            except Exception:  # noqa: BLE001 - retry through scheduled task
+                log.exception("apply_config Lua failed usvc=%s", usvc_id)
+                raise
+
+        trigger_ctx = None
+        async with sm() as session:
+            row = await session.get(UserServicesModel, usvc_id)
+            if row is None or row.pending_order_config is None or new_cfg is None:
+                return
+            if row.status in (
+                UsvcStatus.CANCELLED,
+                UsvcStatus.EXPIRED,
+                UsvcStatus.FAILED,
+            ):
+                return
+            acc = await lock_account(session, row.account_id)
+            usvc = await session.scalar(
+                select(UserServicesModel)
+                .where(UserServicesModel.id == usvc_id)
+                .with_for_update()
+            )
+            if (
+                usvc is None
+                or usvc.pending_order_config is None
+                or acc is None
+            ):
+                return
+            if usvc.status in (
+                UsvcStatus.CANCELLED,
+                UsvcStatus.EXPIRED,
+                UsvcStatus.FAILED,
+            ):
+                return
+            if dict(usvc.pending_order_config or {}) != new_cfg:
+                return
+            service = await session.get(ServiceModel, usvc.service_id)
+            if service is None:
+                return
+            if plan is not None and res is not None:
+                LuaService.apply_action(
+                    usvc, ServiceAction.RECONFIGURE, res, plan.resolved_version
+                )
+            usvc.order_config = new_cfg
+            usvc.pending_order_config = None
+            usvc.pending_apply_at = None
+            await self._audit_delivery(session, usvc, "service.config.applied")
+            trigger_ctx = {
+                "order": {"id": usvc.id, "service_id": service.id},
+                "user": {"id": acc.id, "login": acc.login},
+            }
+            await session.commit()
+
+        if trigger_ctx is not None:
+            await self._fire_delivery_trigger(
+                sm, "service.config.applied", trigger_ctx
+            )
+
     async def exec_svc_apply_config(self, session: AsyncSession, usvc_id: int) -> None:
         row = await session.get(UserServicesModel, usvc_id)
         if row is None or row.pending_order_config is None:
@@ -686,6 +1406,17 @@ class BillingExecutor:
         policy = str(await settings.get(policy_key, "balance") or "balance").strip().lower()
         if policy not in {"balance", "review", "refund"}:
             policy = "balance"
+        if private.get("charged_via") == "payment" and policy == "balance":
+            policy = "review"
+        if (
+            service is not None
+            and getattr(service, "delivery", None) == Delivery.KEY
+        ):
+            from models.service_keys import ServiceKeysMngr
+
+            await ServiceKeysMngr(session, make_secbox(self.cfg)).release_for_order(
+                usvc.id
+            )
 
         if policy in {"review", "refund"}:
             usvc.private_data = {

@@ -147,7 +147,7 @@ async def test_pay_mngr_settle_reads_promocode_id_before_deliver(monkeypatch):
 
     session = AsyncMock()
 
-    async def _get(model, pk):
+    async def _get(model, pk, **_kwargs):
         if model.__name__ == "UserServicesModel":
             return usvc
         if model.__name__ == "ServiceModel":
@@ -156,6 +156,10 @@ async def test_pay_mngr_settle_reads_promocode_id_before_deliver(monkeypatch):
 
     session.get = AsyncMock(side_effect=_get)
     monkeypatch.setattr("dependencies.payment.lock_account", AsyncMock(return_value=acc))
+    monkeypatch.setattr(
+        "dependencies.payment.schedule_delivery",
+        AsyncMock(),
+    )
 
     async def _clobber_deliver(u, _s, _a):
         # Симулируем ситуацию, если issuer заменил private_data без promocode_id
@@ -232,7 +236,7 @@ async def test_pay_mngr_settle_stops_delivery_when_promo_redeem_fails(monkeypatc
     acc = SimpleNamespace(id=1, balance=Decimal("0"))
     session = AsyncMock()
 
-    async def _get(model, pk):
+    async def _get(model, pk, **_kwargs):
         if model.__name__ == "UserServicesModel":
             return usvc
         if model.__name__ == "ServiceModel":

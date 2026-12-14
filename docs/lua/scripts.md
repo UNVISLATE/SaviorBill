@@ -51,6 +51,7 @@ return M
 ```
 ctx = {
   action  = "create" | "renew" | "stop" | "delete" | "freeze",
+  idempotency_key = "usvc:<id>:create",  -- стабильный ключ для create; для остальных действий уникален
   lua     = { id, slug, name, kind, actions, settings },  -- сам шаблон + его настройки
   user    = {
     id, login, email,
@@ -60,6 +61,12 @@ ctx = {
   service = { id, slug, name, price, params, settings, actions },  -- эталон из каталога
 }
 ```
+
+- `ctx.idempotency_key` — для `action = "create"` равен `usvc:<id>:create` и
+  **не меняется** при повторной доставке (retry/reclaim/сбой после внешнего
+  side effect). Скрипт обязан быть идемпотентным по этому ключу: повторный
+  вызов `create` с тем же ключом не должен создавать вторую внешнюю услугу.
+  Для остальных действий ключ сейчас уникален на вызов;
 
 - `user.service.*` — конкретная услуга пользователя (её текущее состояние);
 - `service.*` — эталонная услуга из каталога; `service.settings.*` — JSON услуги

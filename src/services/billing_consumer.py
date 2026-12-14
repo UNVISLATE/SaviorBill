@@ -77,9 +77,31 @@ class BillingTaskConsumer:
                 pass
             self._task = None
 
+    async def _reclaim_pending(self, consumer: str) -> None:
+        """Забрать из PEL сообщения, зависшие после падения процесса."""
+        try:
+            res = await self.vk.xautoclaim(
+                self.cfg.BILLING_READY_STREAM,
+                self.cfg.BILLING_READY_GROUP,
+                consumer,
+                min_idle_time=getattr(
+                    self.cfg, "BILLING_RECLAIM_IDLE_MS", 120_000
+                ),
+                start_id="0-0",
+                count=max(1, self.cfg.BILLING_CONCURRENCY),
+            )
+            entries = res[1] if isinstance(res, (list, tuple)) and len(res) >= 2 else []
+            for msg_id, raw_data in entries or []:
+                await self._process_entry(msg_id, raw_data)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("billing-consumer: reclaim_pending error")
+
     async def _run(self) -> None:
         consumer = self.cfg.instance_id
         while not self._stopped:
+            await self._reclaim_pending(consumer)
             try:
                 resp = await self.vk.xreadgroup(
                     self.cfg.BILLING_READY_GROUP,
@@ -143,6 +165,16 @@ class BillingTaskConsumer:
             log.warning("billing-consumer: invalid task_id/version in %r", data)
             return
 
+        if task_kind in (
+            "svc_deliver",
+            "dlv_retry",
+            "svc_provision_poll",
+            "svc_expire",
+            "svc_apply_config",
+        ):
+            await self._handle_split_task(task_id, msg_version)
+            return
+
         media_deletes: list[tuple[str, list[str]]] = []
         try:
             async with self.sm() as session:
@@ -186,6 +218,80 @@ class BillingTaskConsumer:
             bus = self.executor.media_bus()
             for backend, keys in media_deletes:
                 await bus.enqueue_delete(backend, keys)
+
+    async def _handle_split_task(self, task_id: int, msg_version: int) -> None:
+        """Claim + lease в короткой транзакции, затем выполнение без удержания БД."""
+        payload: dict = {}
+        ref_id: int | None = None
+        stored_kind = ""
+        async with self.sm() as session:
+            task = await session.scalar(
+                select(ScheduledTaskModel)
+                .where(ScheduledTaskModel.id == task_id)
+                .with_for_update(skip_locked=True)
+            )
+            if task is None or task.status not in ("dispatched", "pending"):
+                return
+            if task.version != msg_version:
+                return
+            if task.ref_id is None:
+                return
+            task.status = "processing"
+            task.locked_until = utc_now() + timedelta(
+                seconds=max(30, int(getattr(self.cfg, "BILLING_TASK_LEASE_SEC", 180)))
+            )
+            task.updated_at = utc_now()
+            payload = dict(task.payload or {})
+            ref_id = int(task.ref_id)
+            stored_kind = str(task.task_kind or "")
+            await session.commit()
+
+        if ref_id is None:
+            return
+        try:
+            if stored_kind in ("svc_deliver", "dlv_retry"):
+                await self.executor.exec_service_delivery(
+                    self.sm, ref_id, payload=payload
+                )
+            elif stored_kind == "svc_provision_poll":
+                await self.executor.exec_svc_provision_poll_split(self.sm, ref_id)
+            elif stored_kind == "svc_expire":
+                await self.executor.exec_svc_expire_split(self.sm, ref_id)
+            elif stored_kind == "svc_apply_config":
+                await self.executor.exec_svc_apply_config_split(self.sm, ref_id)
+            else:
+                return
+        except Exception as exc:  # noqa: BLE001 - unexpected -> retry/dead
+            log.exception(
+                "billing-consumer: split task %s (kind=%s ref=%s) failed",
+                task_id,
+                stored_kind,
+                ref_id,
+            )
+            await self._handle_failure(task_id, exc)
+            return
+
+        # Executor could reschedule the same row (status=pending/version+1);
+        # only mark done when this claim is still processing.
+        try:
+            async with self.sm() as session:
+                task = await session.scalar(
+                    select(ScheduledTaskModel)
+                    .where(ScheduledTaskModel.id == task_id)
+                    .with_for_update()
+                )
+                if task is None:
+                    return
+                if task.status == "processing":
+                    task.status = "done"
+                    task.locked_until = None
+                    task.last_error = None
+                    task.updated_at = utc_now()
+                    await session.commit()
+        except Exception:  # noqa: BLE001 - lease recovery will retry
+            log.exception(
+                "billing-consumer: failed to finalize delivery task=%s", task_id
+            )
 
     async def _handle_cron(self, task_kind: str) -> None:
         media_deletes: list[tuple[str, list[str]]] = []

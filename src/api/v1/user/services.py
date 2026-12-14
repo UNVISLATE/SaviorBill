@@ -2,6 +2,8 @@ from __future__ import annotations
 
 """Выданные услуги текущего пользователя (/api/v1/user/services)."""
 
+import hashlib
+import json
 import logging
 import re
 
@@ -10,7 +12,7 @@ logger = logging.getLogger(__name__)
 from decimal import Decimal
 
 import valkey.asyncio as valkey
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from sqlalchemy import Text, cast, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -46,13 +48,16 @@ from services.account import lock_account
 from services.audit import audit
 from services.lifecycle_pricing import assert_renew_allowed, resolve_renew_quote, resolve_upgrade_quote
 from services.pricing import apply_discount_with_floor, assert_promotions_allowed, resolve_service_order
+from services.idempotency_keys import claim_idempotency_key
 from services.scheduler_outbox import (
     cancel_auto_renew,
     cancel_service_expire,
+    schedule_delivery,
     schedule_provision_poll,
     schedule_service_expire,
 )
 from services.step_up import request_email_challenge, verify_step_up
+from utils.datetime_utils import utc_now
 from utils.pagination import PageParams, page_params, paginate
 
 router = APIRouter()
@@ -125,7 +130,8 @@ async def get_user_service_by_id(
     status_code=status.HTTP_201_CREATED,
     summary="Buy service from balance",
     description=(
-        "Charges the service price from balance and delivers it immediately. "
+        "Charges the service price from balance and enqueues asynchronous delivery. "
+        "Returns 201 with the order in pending; poll the service order for completion. "
         "Use `/user/purchases/create` to pay via a provider."
     ),
     dependencies=[
@@ -136,12 +142,61 @@ async def get_user_service_by_id(
 async def create_service(
     body: OrderCreate,
     request: Request,
+    response: Response,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     acc: UserModel = Depends(get_current_acc),
     svc_mngr: ServiceMngr = Depends(get_service_mngr),
     usvc_mngr: UserServicesMngr = Depends(get_usersvc_mngr),
     promo_mngr: PromoCodesMngr = Depends(get_promo_mngr),
     triggers: TriggerDispatcher = Depends(get_dispatcher),
 ) -> Order:
+    idem_row = None
+    request_hash = None
+    if idempotency_key is not None:
+        key = idempotency_key.strip()
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{8,128}", key):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Idempotency-Key must be 8-128 chars: letters, digits, . _ : -",
+            )
+        request_hash = hashlib.sha256(
+            json.dumps(
+                body.model_dump(mode="json"),
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        idem_row, existing = await claim_idempotency_key(
+            usvc_mngr.s,
+            account_id=acc.id,
+            scope="user.services.create",
+            key=key,
+            request_hash=request_hash,
+            ttl_sec=request.app.state.settings.IDEMPOTENCY_TTL_SEC,
+        )
+        if existing is not None:
+            if existing.request_hash != request_hash:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "Idempotency-Key was already used with a different request",
+                )
+            if existing.response_order_id is None:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "request with this Idempotency-Key is still being processed",
+                )
+            existing_usvc = await usvc_mngr.s.get(
+                UserServicesModel, existing.response_order_id
+            )
+            if existing_usvc is None or existing_usvc.account_id != acc.id:
+                raise HTTPException(
+                    status.HTTP_404_NOT_FOUND, "service order not found"
+                )
+            response.headers["Location"] = (
+                f"/api/v1/user/services/{existing_usvc.id}"
+            )
+            return Order.from_model(existing_usvc)
+
     service = await svc_mngr.get_active(body.service_id)
     resolved = resolve_service_order(
         service,
@@ -174,29 +229,31 @@ async def create_service(
         tier_code=body.tier_code,
         components=body.components,
         form=body.form,
+        deliver=False,
     )
-    if usvc.status == UsvcStatus.PROVISIONING:
-        if promo is not None:
-            await promo_mngr.record_use(promo, acc, usvc.id)
-        await usvc_mngr.s.commit()
-        await triggers.fire(
-            TriggerEvent.SERVICE_PROVISIONING_STARTED,
-            {
-                "order": {"id": usvc.id, "service_id": service.id, "via": "balance"},
-                "user": {"id": acc.id, "login": acc.login},
-            },
-        )
-        return Order.from_model(usvc)
-    if usvc.status != UsvcStatus.ACTIVE:
-        await usvc_mngr.s.rollback()
-        raise HTTPException(
-            status.HTTP_502_BAD_GATEWAY, f"service delivery failed: {usvc.error}"
-        )
     if promo is not None:
-        await promo_mngr.record_use(promo, acc, usvc.id)
-    if usvc.expires_at is not None:
-        await schedule_service_expire(usvc_mngr.s, usvc.id, usvc.expires_at)
+        usvc.private_data = {
+            **(usvc.private_data or {}),
+            "promocode_id": promo.id,
+        }
+        await promo_mngr.reserve(
+            promo,
+            acc,
+            usvc.id,
+            ttl_sec=request.app.state.settings.PROMO_RESERVATION_TTL_SEC,
+        )
+    await schedule_delivery(
+        usvc_mngr.s,
+        usvc.id,
+        utc_now(),
+        payload={"via": "balance"},
+        rearm=False,
+    )
+    if idem_row is not None:
+        idem_row.response_order_id = usvc.id
     await usvc_mngr.s.commit()
+
+    response.headers["Location"] = f"/api/v1/user/services/{usvc.id}"
     await triggers.fire(
         TriggerEvent.ORDER_CREATED,
         {

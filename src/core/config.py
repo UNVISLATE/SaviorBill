@@ -82,17 +82,25 @@ class AppConfig(BaseSettings):
     DB_PORT: int = Field(default=5432)
     DB_NAME: str = Field(default="saviorbill")
     DB_POOL_SIZE: int = Field(
-        default=20, ge=1, le=200, description="Размер постоянного пула соединений SQLAlchemy"
+        default=10, ge=1, le=200, description="Размер постоянного пула соединений SQLAlchemy"
     )
     DB_MAX_OVERFLOW: int = Field(
-        default=30, ge=0, le=200, description="Запас дополнительных соединений при пиковой нагрузке"
+        default=10, ge=0, le=200, description="Запас дополнительных соединений при пиковой нагрузке"
     )
     DB_POOL_TIMEOUT: int = Field(
-        default=30, ge=1, le=120, description="Таймаут ожидания свободного соединения из пула (сек)"
+        default=10, ge=1, le=120, description="Таймаут ожидания свободного соединения из пула (сек)"
     )
     DB_POOL_RECYCLE: int = Field(
         default=1800, ge=-1, le=86400, description="Период обновления соединений для предотвращения обрывов (сек)"
     )
+
+    # Argon2id. Preset выбирает memory/time/parallelism; concurrency ограничивает
+    # число одновременных хешей в процессе и не входит в сам хеш.
+    ARGON2_PRESET: str = Field(default="medium")
+    ARGON2_CONCURRENCY: str = Field(default="auto")
+    ARGON2_MEMORY_KIB: int | None = Field(default=None, ge=8_192, le=1_048_576)
+    ARGON2_TIME_COST: int | None = Field(default=None, ge=1, le=10)
+    ARGON2_PARALLELISM: int | None = Field(default=None, ge=1, le=8)
 
     # Valkey / Redis
     VALKEY_HOST: str = Field(default="localhost")
@@ -225,6 +233,11 @@ class AppConfig(BaseSettings):
     # Dead-letter очередь и предел попыток исполнения задачи биллинга.
     BILLING_QUEUE_DLQ: str = Field(default="billing:queue:dead")
     BILLING_QUEUE_MAX_ATTEMPTS: int = Field(default=5)
+    # Lease на processing-строку scheduled_tasks и reclaim PEL billing-consumer.
+    BILLING_TASK_LEASE_SEC: int = Field(default=180, ge=30, le=3600)
+    BILLING_RECLAIM_IDLE_MS: int = Field(default=120_000, ge=1000, le=600_000)
+    # TTL ключа идемпотентности создания заказа (сек).
+    IDEMPOTENCY_TTL_SEC: int = Field(default=86_400, ge=60, le=2_592_000)
 
     # Реферальная программа: глобальный процент отчислений рефереру (%).
     REFERRAL_PERCENT: int = Field(default=0)
@@ -252,6 +265,11 @@ class AppConfig(BaseSettings):
     # Журнал фактов о тасках (lua/media) — наблюдаемость, независима от OTEL
     TASKLOG_MAXLEN: int = Field(default=500)
     TASKLOG_TTL: int = Field(default=604_800)  # 7 дней
+    TASKLOG_ARCHIVE_MODE: str = Field(default="all")  # all | errors | off
+    TASKLOG_ARCHIVE_STREAM: str = Field(default="tasklog:archive")
+    TASKLOG_ARCHIVE_GROUP: str = Field(default="tasklog:archivers")
+    TASKLOG_ARCHIVE_BATCH: int = Field(default=100, ge=1, le=500)
+    TASKLOG_ARCHIVE_BLOCK_MS: int = Field(default=2000, ge=100, le=30_000)
 
     # Загрузка медиа
     # Порог «маленького» файла (аватарки/иконки): до него хватает media.upload.image,

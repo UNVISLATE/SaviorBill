@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from dependencies.db import create_db_engine, create_db_sessionmaker
 from dependencies.valkey import create_valkey_client
 from services.billing_consumer import BillingTaskConsumer
+from services.task_log_archive import TaskLogArchiver
 from services.media_results import MediaResults
 from services.media_job_events import MediaJobEvents
 from services.stats_broadcaster import StatsBroadcaster
@@ -14,6 +15,7 @@ from bootstrap.init import init_system
 from bootstrap.safety import check_dangerous_defaults
 from utils.openapi import document_perms
 from security.sec.secrets.resolve import resolve_secrets
+from security.sec.pwd import configure_argon2_from_config
 from telemetry.task_log import TaskLog
 from telemetry.otel import instrument_sqlalchemy, instrument_valkey
 from telemetry.instance_metrics import LuaMetricsCollector, SelfMetricsPusher
@@ -39,6 +41,7 @@ async def lifespan(app: FastAPI):
     # плейсхолдеры из .env.example (см. bootstrap/safety.py).
     check_dangerous_defaults(config)
     _prepare_storage(config)
+    configure_argon2_from_config(config)
     app.state.settings = config
 
     app.state.db_engine = create_db_engine(
@@ -65,7 +68,8 @@ async def lifespan(app: FastAPI):
         app.state.valkey,
         max_len=config.TASKLOG_MAXLEN,
         ttl=config.TASKLOG_TTL,
-        sm=app.state.db_sessionmaker,
+        archive_mode=config.TASKLOG_ARCHIVE_MODE,
+        archive_stream=config.TASKLOG_ARCHIVE_STREAM,
     )
 
     # Автоинструментация запросов к БД (no-op, если трейсинг выключен).
@@ -84,6 +88,13 @@ async def lifespan(app: FastAPI):
         app.state.task_log,
     )
     await app.state.billing_consumer.start()
+
+    app.state.task_log_archiver = TaskLogArchiver(
+        app.state.db_sessionmaker,
+        app.state.valkey,
+        config,
+    )
+    await app.state.task_log_archiver.start()
 
     # Консьюмер результатов конвертации медиа (mediaworker -> billing пишет в БД).
     app.state.media_results = MediaResults(
@@ -149,6 +160,7 @@ async def lifespan(app: FastAPI):
             await app.state.lua_metrics.stop()
         await app.state.media_job_events.stop()
         await app.state.media_results.stop()
+        await app.state.task_log_archiver.stop()
         await app.state.billing_consumer.stop()
         await app.state.valkey.aclose()
         await app.state.db_engine.dispose()

@@ -15,17 +15,22 @@
 ## Как работает шина
 ```
 Python (LuaBus.call)                    LuaWorker
-   |  XADD lua:tasks  cid/kind/payload      |
-   | -------------------------------------> | XREADGROUP (BLOCK 0)
-   |                                        | handlers.dispatch(kind, payload)
-   |  XADD lua:results cid/ok/data          |
-   | <------------------------------------- | XACK lua:tasks
-   |  XREAD lua:results (match cid)         |
+   |  XADD lua:tasks  cid/kind/payload/resp_key |
+   | -------------------------------------------> | XREADGROUP (BLOCK 0)
+   |                                              | handlers.dispatch(kind, payload)
+   |  RPUSH lua:resp:{cid} + XADD lua:results      |
+   | <------------------------------------------- | XACK lua:tasks
+   |  BLPOP lua:resp:{cid}                        |
 ```
 
-- Корреляция запрос/ответ — по полю `cid`.
+- Корреляция запрос/ответ — по полю `cid`; основной канал — персональный
+  ключ `lua:resp:{cid}` с TTL. Ответ также дублируется в `lua:results` для
+  совместимости со старым billing/наблюдаемостью.
 - Задачи читаются consumer-группой `LUA_GROUP` (горизонтально масштабируется:
   поднимите несколько реплик с разными `LUA_CONSUMER`).
+- При rolling upgrade сначала обновляйте LuaWorker (он dual-write в
+  `lua:results`), затем billing: новый billing ждёт `resp_key` и не совместим
+  со старым worker без этого поля.
 
 ## Виды задач (`kind`)
 | kind      | payload                                   | назначение                          |

@@ -4,7 +4,16 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint, func
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from models import Base
@@ -17,6 +26,12 @@ class AuthSessionModel(Base):
     __tablename__ = "auth_sessions"
     __table_args__ = (
         UniqueConstraint("refresh_jti_hash", name="uq_auth_sessions_refresh_jti_hash"),
+        Index(
+            "ix_auth_sessions_active",
+            "account_id",
+            "expires_at",
+            postgresql_where=text("revoked_at IS NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

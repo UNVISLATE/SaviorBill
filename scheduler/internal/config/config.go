@@ -45,7 +45,7 @@ func Load() Config {
 		InstanceID:       envOr("INSTANCE_ID", fmt.Sprintf("scheduler-%s-%d", host, os.Getpid())),
 		HTTPAddr:         envOr("SCHEDULER_HTTP_ADDR", ":8090"),
 		Horizon:          time.Duration(envInt("SCHEDULER_HORIZON_SEC", 3600)) * time.Second,
-		SweepInterval:    time.Duration(envInt("SCHEDULER_SWEEP_INTERVAL_SEC", 300)) * time.Second,
+		SweepInterval:    time.Duration(envInt("SCHEDULER_SWEEP_INTERVAL_SEC", 30)) * time.Second,
 		BatchSize:        envInt("SCHEDULER_BATCH_SIZE", 50),
 		MaxPending:       int64(envInt("SCHEDULER_MAX_PENDING", 5000)),
 		CronMediaCleanup: time.Duration(envInt("SCHEDULER_CRON_MEDIA_CLEANUP_SEC", 600)) * time.Second,

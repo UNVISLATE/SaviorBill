@@ -84,6 +84,11 @@ class ScheduledTaskModel(Base):
             "run_at",
             postgresql_where=text("status IN ('pending', 'dispatched')"),
         ),
+        Index(
+            "ix_scheduled_tasks_processing_lease",
+            "locked_until",
+            postgresql_where=text("status = 'processing'"),
+        ),
     )
 
 

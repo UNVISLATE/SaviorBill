@@ -92,14 +92,19 @@ class LuaBus:
     async def _call_once_timed(self, kind: str, payload: dict | None, timeout: int) -> dict:
         started = time.monotonic()
         cid = uuid.uuid4().hex
+        resp_key = f"lua:resp:{cid}"
         deadline = timestamp_now() + timeout
         provenance = self._provenance(payload)
 
-        last = await self._last_id()
         task_fields = sign_fields(
             self.signing_key,
             inject_carrier(
-                {"cid": cid, "kind": kind, "payload": json.dumps(payload or {})}
+                {
+                    "cid": cid,
+                    "kind": kind,
+                    "payload": json.dumps(payload or {}),
+                    "resp_key": resp_key,
+                }
             ),
         )
         await self.vk.xadd(
@@ -127,52 +132,74 @@ class LuaBus:
                     )
                 raise LuaError(f"таймаут ожидания ответа LuaWorker (cid={cid})")
 
-            res = await self.vk.xread(
-                {self.resp_stream: last}, block=min(remain, 5) * 1000, count=20
+            item = await self.vk.blpop(
+                [resp_key], timeout=max(1, min(int(remain) or 1, 5))
             )
-            for _stream, entries in res or []:
-                for entry_id, fields in entries:
-                    last = entry_id
-                    if fields.get("cid") != cid:
-                        continue
-                    if not verify_fields(self.signing_key, fields):
-                        # Ответ с неверной/отсутствующей подписью — не доверяем
-                        # ему: это либо подделка, либо
-                        # рассинхронизация BUS_SIGNING_KEY между сервисами.
-                        # Продолжаем ждать настоящий ответ до дедлайна.
-                        bus_signature_rejected_total.labels(bus="lua").inc()
-                        log.warning(
-                            "LuaBus: ответ cid=%s отклонён — неверная подпись",
-                            cid,
-                        )
-                        continue
-                    data = json.loads(fields.get("data") or "null")
-                    if fields.get("ok") == "1":
-                        if self.task_log:
-                            await self.task_log.record(
-                                kind="lua",
-                                op=kind,
-                                token_or_cid=cid,
-                                state="ok",
-                                meta={**(provenance or {}), "duration_ms": round((time.monotonic() - started) * 1000), "outcome": "success"},
-                            )
-                        return data if isinstance(data, dict) else {"result": data}
-                    retryable = False
-                    if isinstance(data, dict):
-                        retryable = bool(data.get("retryable"))
-                        detail = _safe_detail(str(data.get("error") or data))
-                    else:
-                        detail = _safe_detail(str(data))
-                    if self.task_log:
-                        await self.task_log.record(
-                            kind="lua",
-                            op=kind,
-                            token_or_cid=cid,
-                            state="error",
-                            detail=detail,
-                            meta={**(provenance or {}), "duration_ms": round((time.monotonic() - started) * 1000), "outcome": "error", "error_class": "lua_error", "retryable": retryable},
-                        )
-                    raise LuaError(detail, retryable=retryable)
+            if not item or len(item) < 2:
+                continue
+            raw = item[1]
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8", errors="replace")
+            try:
+                fields = json.loads(raw)
+            except (TypeError, ValueError):
+                log.warning("LuaBus: некорректный JSON ответа cid=%s", cid)
+                await self._delete_key(resp_key)
+                continue
+            if not isinstance(fields, dict):
+                await self._delete_key(resp_key)
+                continue
+            if fields.get("cid") != cid:
+                await self._delete_key(resp_key)
+                continue
+            if not verify_fields(self.signing_key, fields):
+                bus_signature_rejected_total.labels(bus="lua").inc()
+                log.warning(
+                    "LuaBus: ответ cid=%s отклонён — неверная подпись",
+                    cid,
+                )
+                await self._delete_key(resp_key)
+                continue
+
+            try:
+                data = json.loads(fields.get("data") or "null")
+            except (TypeError, ValueError):
+                await self._delete_key(resp_key)
+                raise LuaError("некорректный JSON в ответе LuaWorker")
+            await self._delete_key(resp_key)
+
+            if fields.get("ok") == "1":
+                if self.task_log:
+                    await self.task_log.record(
+                        kind="lua",
+                        op=kind,
+                        token_or_cid=cid,
+                        state="ok",
+                        meta={**(provenance or {}), "duration_ms": round((time.monotonic() - started) * 1000), "outcome": "success"},
+                    )
+                return data if isinstance(data, dict) else {"result": data}
+            retryable = False
+            if isinstance(data, dict):
+                retryable = bool(data.get("retryable"))
+                detail = _safe_detail(str(data.get("error") or data))
+            else:
+                detail = _safe_detail(str(data))
+            if self.task_log:
+                await self.task_log.record(
+                    kind="lua",
+                    op=kind,
+                    token_or_cid=cid,
+                    state="error",
+                    detail=detail,
+                    meta={**(provenance or {}), "duration_ms": round((time.monotonic() - started) * 1000), "outcome": "error", "error_class": "lua_error", "retryable": retryable},
+                )
+            raise LuaError(detail, retryable=retryable)
+
+    async def _delete_key(self, key: str) -> None:
+        try:
+            await self.vk.delete(key)
+        except Exception:
+            log.debug("LuaBus: failed to delete response key %s", key, exc_info=True)
 
     @staticmethod
     def _provenance(payload: dict | None) -> dict | None:

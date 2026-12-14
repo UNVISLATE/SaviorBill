@@ -5,6 +5,9 @@
 #       up --build --abort-on-container-exit --exit-code-from tests
 # Либо: make test
 services:
+  scheduler:
+    environment:
+      SCHEDULER_SWEEP_INTERVAL_SEC: "5"
   billing:
     environment:
       # Тестовые lua-скрипты лежат в tests/data/lua — отдельно от рантайм-папки

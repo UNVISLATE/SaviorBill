@@ -52,6 +52,24 @@ class FakeValkey:
                 return [(stream, new[:count])]
         return []
 
+    async def blpop(self, keys: list[str], timeout: int = 0):
+        """Test shim: find a response for the cid embedded in lua:resp:{cid}."""
+        key = keys[0]
+        cid = key.rsplit(":", 1)[-1]
+        for stream, entries in self._stream_entries.items():
+            for idx, (_eid, fields) in enumerate(entries):
+                if fields.get("cid") == cid and "ok" in fields:
+                    entries.pop(idx)
+                    return [key, json.dumps(fields)]
+        return None
+
+    async def delete(self, key: str) -> int:
+        removed = 0
+        if key in self._stream_entries:
+            removed = len(self._stream_entries[key])
+            self._stream_entries[key] = []
+        return removed
+
 
 async def _inject_response(fake: FakeValkey, resp_stream: str, cid: str, response: dict) -> None:
     """Добавить ответ воркера в стрим ответов."""

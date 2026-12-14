@@ -9,10 +9,9 @@ from dependencies.payment import PayMngr, get_pay_mngr
 from dependencies.ratelimit import LimitKind, rate_limit
 from dependencies.triggers import get_dispatcher
 from dependencies.valkey import get_valkey_client
-from enums import PayStatus, PayTarget
+from enums import PayStatus
 from lifecycle.triggers import TriggerDispatcher, TriggerEvent
 from models.user import UserModel
-from models.user_services import UserServicesModel
 from lua.schemas import LuaRequest
 from schemas.payments import Payment
 from services.audit import audit
@@ -70,18 +69,6 @@ async def _notify(svc: PayMngr, triggers: TriggerDispatcher, payment) -> None:
 
     if payment.status == PayStatus.PAID:
         await triggers.fire(TriggerEvent.PAYMENT_PAID, base)
-        if payment.target == PayTarget.SERVICE and payment.user_svc_id:
-            usvc = await svc.s.get(UserServicesModel, payment.user_svc_id)
-            if usvc is not None:
-                ctx = {
-                    **base,
-                    "service": {
-                        "id": usvc.service_id,
-                        "status": usvc.status,
-                        "public_data": usvc.public_data or {},
-                    },
-                }
-                await triggers.fire(TriggerEvent.SERVICE_DELIVERED, ctx)
     elif payment.status == PayStatus.FAILED:
         await triggers.fire(TriggerEvent.PAYMENT_FAILED, base)
     elif payment.status in (PayStatus.CANCELLED, "cancelled"):

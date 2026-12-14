@@ -37,6 +37,9 @@ class TaskArchiveModel(Base):
         nullable=False,
     )
 
+    event_id: Mapped[str | None] = mapped_column(
+        String(64), unique=True, nullable=True
+    )
     task_id: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
     kind: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
     operation: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
@@ -83,8 +86,10 @@ class TaskArchiveMngr:
         error_message: str | None = None,
         logs: list | None = None,
         meta: dict | None = None,
+        event_id: str | None = None,
     ) -> TaskArchiveModel:
         entry = TaskArchiveModel(
+            event_id=event_id,
             task_id=task_id,
             kind=kind,
             operation=operation,
@@ -101,6 +106,22 @@ class TaskArchiveMngr:
         self.s.add(entry)
         await self.s.flush()
         return entry
+
+    async def record_many(self, entries: list[dict[str, Any]]) -> int:
+        """Insert an archive batch; duplicate event ids are ignored on PostgreSQL."""
+        if not entries:
+            return 0
+        bind = self.s.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+            stmt = pg_insert(TaskArchiveModel).values(entries)
+            stmt = stmt.on_conflict_do_nothing(index_elements=["event_id"])
+            result = await self.s.execute(stmt)
+            return int(result.rowcount or 0)
+        self.s.add_all([TaskArchiveModel(**entry) for entry in entries])
+        await self.s.flush()
+        return len(entries)
 
     async def list_tasks(
         self,

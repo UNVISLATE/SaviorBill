@@ -46,6 +46,7 @@ def test_all_tables_registered():
         "promo_catalogs",
         "email_templates",
         "triggers",
+        "idempotency_keys",
     }
     assert expected <= tables
 

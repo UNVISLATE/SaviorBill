@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import text
 
-from conftest import uniq
+from conftest import uniq, wait_until
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -29,6 +29,17 @@ async def test_operations_summary_and_enriched_context(
     )
     assert r.status_code in (200, 201), r.text
     order_id = r.json()["id"]
+
+    async def _order_status():
+        async with engine.begin() as c:
+            return await c.scalar(
+                text("SELECT status FROM user_services WHERE id=:i"),
+                {"i": order_id},
+            )
+
+    await wait_until(
+        _order_status, lambda s: s == "active", timeout=30, interval=0.3
+    )
 
     dedup = uniq("delivery_review")
     pay_dedup = uniq("payment_review")

@@ -37,6 +37,7 @@ from services.fx import FxRates
 from services.scheduler_outbox import (
     cancel_promo_reservation_expire,
     cancel_service_expire,
+    schedule_delivery,
     schedule_delivery_retry,
     schedule_payment_recheck,
     schedule_service_expire,
@@ -1198,7 +1199,9 @@ class PayMngr:
             if payment.status != PayStatus.PAID:
                 return
         if payment.target == PayTarget.SERVICE and payment.user_svc_id:
-            usvc = await self.s.get(UserServicesModel, payment.user_svc_id)
+            usvc = await self.s.get(
+                UserServicesModel, payment.user_svc_id, with_for_update=True
+            )
             if usvc is None:
                 await self._handle_missing_service(
                     payment, acc, credited, reason="service_not_found"
@@ -1209,6 +1212,24 @@ class PayMngr:
                 await self._handle_missing_service(
                     payment, acc, credited, reason="catalog_service_not_found"
                 )
+                return
+            if usvc.status in (UsvcStatus.CANCELLED, UsvcStatus.EXPIRED):
+                await self._handle_missing_service(
+                    payment, acc, credited, reason="service_cancelled"
+                )
+                return
+            if usvc.status in (UsvcStatus.ACTIVE, UsvcStatus.PROVISIONING):
+                payment.private_data = {
+                    **(payment.private_data or {}),
+                    "fulfilled_payment_id": payment.id,
+                }
+                return
+            if usvc.status not in (UsvcStatus.PENDING, UsvcStatus.FAILED):
+                await self._handle_missing_service(
+                    payment, acc, credited, reason="service_unavailable"
+                )
+                return
+            if (usvc.private_data or {}).get("delivery_credit"):
                 return
             usvc._current_payment_id = payment.id
             promo_id = (usvc.private_data or {}).get("promocode_id")
@@ -1223,15 +1244,22 @@ class PayMngr:
                     }
                     await self._queue_payment_review(payment, reason or "promo_failed")
                     return
-            await UserServicesMngr(self.s, self.bus, self.box, dispatcher=self.dispatcher).deliver(
-                usvc, service, acc
+            usvc.private_data = {
+                **(usvc.private_data or {}),
+                "charged_via": "payment",
+                "delivery_payment_id": payment.id,
+            }
+            await schedule_delivery(
+                self.s,
+                usvc.id,
+                utc_now(),
+                payload={"via": "payment", "payment_id": payment.id},
+                rearm=False,
             )
-            expires_at = getattr(usvc, "expires_at", None)
-            if usvc.status == UsvcStatus.ACTIVE and expires_at is not None:
-                await schedule_service_expire(self.s, usvc.id, expires_at)
-            elif usvc.status == UsvcStatus.FAILED:
-                await schedule_delivery_retry(self.s, usvc.id, utc_now())
-            # При PROVISIONING задача svc_provision_poll уже поставлена внутри deliver().
+            payment.private_data = {
+                **(payment.private_data or {}),
+                "fulfilled_payment_id": payment.id,
+            }
         elif payment.target == PayTarget.RENEW and payment.user_svc_id:
             usvc = await self.s.scalar(
                 select(UserServicesModel)
@@ -1452,8 +1480,20 @@ class PayMngr:
         acc = await lock_account(self.s, payment.account_id)
         credited = await self._credited_amount(payment, actual_paid=actual_paid)
 
-        # Фиксируем подтверждение оплаты до выдачи. Иначе ошибка Lua/выдачи
-        # откатывает PAID, провайдер ретраит вебхук и платёж застревает в pending.
+        # Для target=service оплата и outbox должны коммититься атомарно:
+        # иначе возможен PAID без задачи доставки.
+        if payment.target == PayTarget.SERVICE:
+            await self._fulfill(payment, acc, credited)
+            if payment.status == PayStatus.PAID:
+                payment.private_data = {
+                    **(payment.private_data or {}),
+                    "fulfilled_payment_id": payment.id,
+                }
+            await self.s.commit()
+            return
+
+        # Для renew/upgrade фиксируем оплату до Lua, чтобы ошибка выдачи не
+        # откатывала подтверждение провайдера.
         await self.s.commit()
         try:
             await self._fulfill(payment, acc, credited)
@@ -1572,6 +1612,10 @@ class PayMngr:
             )
         )
         if already_order is not None:
+            usvc.private_data = {
+                **(getattr(usvc, "private_data", None) or {}),
+                "promo_redeemed": True,
+            }
             return True, None
 
         reservation = await self.s.scalar(
@@ -1595,6 +1639,10 @@ class PayMngr:
                     order_id=usvc.id,
                 )
             )
+            usvc.private_data = {
+                **(getattr(usvc, "private_data", None) or {}),
+                "promo_redeemed": True,
+            }
             await audit(
                 self.s,
                 action="promo_reservation_consumed",
@@ -1666,6 +1714,10 @@ class PayMngr:
             )
         )
         promo.used_count += 1
+        usvc.private_data = {
+            **(getattr(usvc, "private_data", None) or {}),
+            "promo_redeemed": True,
+        }
         return True, None
 
 

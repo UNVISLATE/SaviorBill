@@ -280,11 +280,16 @@ class LuaRunner:
             payload["script_id"] = script_id
         if script_sha256:
             payload["script_sha256"] = script_sha256
-        return await self.bus.call(
-            "run_script",
+        return await self.call_payload(
             payload,
             metric_label=f"run_script:{slug}" if slug else None,
         )
+
+    async def call_payload(
+        self, payload: dict, *, metric_label: str | None = None
+    ) -> dict:
+        """Отправить уже подготовленный payload ``run_script`` в LuaWorker."""
+        return await self.bus.call("run_script", payload, metric_label=metric_label)
 
     async def run_service(
         self, script, action, acc, usvc, service, payment=None, filename=None,

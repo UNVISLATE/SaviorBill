@@ -22,8 +22,17 @@ class ScheduledTasksMngr:
         self.s = session
 
     def _is_postgres(self) -> bool:
-        bind = self.s.get_bind()
-        return bind is not None and bind.dialect.name == "postgresql"
+        try:
+            bind = self.s.get_bind()
+        except AttributeError:
+            return False
+        # AsyncMock/unit-test doubles may return a coroutine here; only a real
+        # sync bind has a dialect.
+        return (
+            bind is not None
+            and hasattr(bind, "dialect")
+            and bind.dialect.name == "postgresql"
+        )
 
     async def upsert(
         self,
@@ -34,8 +43,13 @@ class ScheduledTasksMngr:
         run_at: datetime,
         payload: dict[str, Any] | None = None,
         max_attempts: int = 5,
+        rearm: bool = True,
     ) -> None:
-        """Создать или перенести активную задачу по ``dedup_key`` в той же транзакции."""
+        """Создать или перенести активную задачу по ``dedup_key`` в той же транзакции.
+
+        ``rearm=False`` обновляет только уже ``pending``-задачу и не трогает
+        ``dispatched``/``processing`` (важно для внешней постановки доставки).
+        """
         now = utc_now()
         body = dict(payload or {})
         if self._is_postgres():
@@ -54,12 +68,12 @@ class ScheduledTasksMngr:
                 created_at=now,
                 updated_at=now,
             )
-            stmt = stmt.on_conflict_do_update(
-                index_elements=["dedup_key"],
-                index_where=text(
+            do_update_kwargs: dict[str, Any] = {
+                "index_elements": ["dedup_key"],
+                "index_where": text(
                     "dedup_key IS NOT NULL AND status IN ('pending', 'dispatched', 'processing')"
                 ),
-                set_={
+                "set_": {
                     "task_kind": task_kind,
                     "ref_id": ref_id,
                     "payload": body,
@@ -70,7 +84,12 @@ class ScheduledTasksMngr:
                     "version": ScheduledTaskModel.version + 1,
                     "updated_at": now,
                 },
-            )
+            }
+            if not rearm:
+                do_update_kwargs["where"] = text(
+                    "scheduled_tasks.status = 'pending'"
+                )
+            stmt = stmt.on_conflict_do_update(**do_update_kwargs)
             await self.s.execute(stmt)
             return
 
@@ -84,6 +103,8 @@ class ScheduledTasksMngr:
             .limit(1)
         )
         if existing is not None:
+            if not rearm and existing.status != "pending":
+                return
             existing.task_kind = task_kind
             existing.ref_id = ref_id
             existing.payload = body
@@ -121,6 +142,24 @@ class ScheduledTasksMngr:
             .values(
                 status="cancelled",
                 locked_until=None,
+                version=ScheduledTaskModel.version + 1,
+                updated_at=utc_now(),
+            )
+        )
+
+    async def reschedule(self, dedup_key: str, run_at: datetime) -> None:
+        """Вернуть активную (в т.ч. processing) задачу в pending с новым run_at."""
+        await self.s.execute(
+            update(ScheduledTaskModel)
+            .where(
+                ScheduledTaskModel.dedup_key == dedup_key,
+                ScheduledTaskModel.status.in_(_ACTIVE_STATUSES),
+            )
+            .values(
+                status="pending",
+                run_at=run_at,
+                locked_until=None,
+                last_error=None,
                 version=ScheduledTaskModel.version + 1,
                 updated_at=utc_now(),
             )
@@ -198,14 +237,45 @@ async def schedule_payment_recheck(
     )
 
 
-async def schedule_delivery_retry(
+async def schedule_delivery(
+    session: AsyncSession,
+    usvc_id: int,
+    run_at: datetime,
+    *,
+    payload: dict[str, Any] | None = None,
+    rearm: bool = False,
+) -> None:
+    """Поставить первичную доставку (или обновить pending, не трогая processing)."""
+    await ScheduledTasksMngr(session).upsert(
+        dedup_key=f"dlv:{usvc_id}",
+        task_kind="svc_deliver",
+        ref_id=usvc_id,
+        run_at=run_at,
+        payload=payload,
+        rearm=rearm,
+    )
+
+
+async def reschedule_delivery(
     session: AsyncSession, usvc_id: int, run_at: datetime
+) -> None:
+    await ScheduledTasksMngr(session).reschedule(f"dlv:{usvc_id}", run_at)
+
+
+async def schedule_delivery_retry(
+    session: AsyncSession,
+    usvc_id: int,
+    run_at: datetime,
+    *,
+    payload: dict[str, Any] | None = None,
 ) -> None:
     await ScheduledTasksMngr(session).upsert(
         dedup_key=f"dlv:{usvc_id}",
         task_kind="dlv_retry",
         ref_id=usvc_id,
         run_at=run_at,
+        payload=payload,
+        rearm=True,
     )
 
 
@@ -246,6 +316,8 @@ __all__ = [
     "schedule_service_expire",
     "cancel_service_expire",
     "schedule_payment_recheck",
+    "schedule_delivery",
+    "reschedule_delivery",
     "schedule_delivery_retry",
     "schedule_media_expire",
     "cancel_media_expire",

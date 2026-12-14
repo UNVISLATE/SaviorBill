@@ -45,6 +45,10 @@ local SIGNING_KEY = env("BUS_SIGNING_KEY", "")
 local MAX_SKEW_SEC = tonumber(env("BUS_SIGN_MAX_SKEW_SEC", "300"))
 -- Приблизительный потолок длины lua:results.
 local RESP_MAXLEN = tonumber(env("LUA_RESP_STREAM_MAXLEN", "10000"))
+-- Персональный ключ ответа (lua:resp:{cid}); TTL должен пережить timeout
+-- billing-вызова, но не копиться после падения caller'а.
+local RESP_KEY_PREFIX = env("LUA_RESP_KEY_PREFIX", "lua:resp:")
+local RESP_KEY_TTL = tonumber(env("LUA_RESP_KEY_TTL_SEC", "300"))
 -- Reclaim зависших задач: раз в LUA_RECLAIM_INTERVAL_SEC
 -- проверяем через XPENDING записи, которые провисели в PEL дольше
 -- LUA_RECLAIM_MIN_IDLE_MS без ack (например, консьюмер упал после XREADGROUP,
@@ -70,7 +74,7 @@ local METRICS_PREFIX = env("LUA_METRICS_PREFIX", "lua:metrics:")
 local METRICS_TTL_SEC = tonumber(env("LUA_METRICS_TTL_SEC", "60"))
 
 -- redis-lua не знает stream-команды из коробки — регистрируем их.
-for _, cmd in ipairs({ "xadd", "xack", "xgroup", "xreadgroup", "xclaim", "xpending", "xrange", "hset", "expire" }) do
+for _, cmd in ipairs({ "xadd", "xack", "xgroup", "xreadgroup", "xclaim", "xpending", "xrange", "hset", "expire", "rpush" }) do
   redis.commands[cmd] = redis.command(cmd:upper())
 end
 
@@ -280,10 +284,31 @@ local function map_to_args(map)
   return args
 end
 
--- Опубликовать подписанный ответ в RESP с ограничением длины стрима (MAXLEN).
-local function emit_response(client, fields)
+local function safe_resp_key(raw)
+  if type(raw) ~= "string" or raw == "" then
+    return ""
+  end
+  if raw:sub(1, #RESP_KEY_PREFIX) ~= RESP_KEY_PREFIX then
+    return ""
+  end
+  if #raw > 256 then
+    return ""
+  end
+  return raw
+end
+
+-- Публикует ответ в общий stream (для старых billing/наблюдаемости) и, если
+-- передан персональный ключ, кладёт копию туда с TTL.
+local function emit_response(client, fields, resp_key)
   local resp = sign_fields(fields)
   client:xadd(RESP, "MAXLEN", "~", tostring(RESP_MAXLEN), "*", table.unpack(map_to_args(resp)))
+  local key = safe_resp_key(resp_key)
+  if key ~= "" then
+    pcall(function()
+      client:rpush(key, cjson.encode(resp))
+      client:expire(key, RESP_KEY_TTL)
+    end)
+  end
 end
 
 local function handle(client, entry_id, map)
@@ -301,10 +326,12 @@ local function handle(client, entry_id, map)
     -- сообщение бесконечно).
     metrics.errors_total = metrics.errors_total + 1
     io.stderr:write("[luaworker] rejected task cid=" .. cid .. ": invalid signature\n")
-    emit_response(client, { cid = cid, ok = "0", data = cjson.encode("invalid signature"), traceparent = traceparent })
+    emit_response(client, { cid = cid, ok = "0", data = cjson.encode("invalid signature"), traceparent = traceparent }, "")
     client:xack(TASK, GROUP, entry_id)
     return
   end
+
+  local resp_key = map.resp_key or ""
 
   local lock_key = "lua:task:lock:" .. entry_id
   local locked = client:set(lock_key, CONSUMER, "NX", "EX", TASK_LOCK_TTL_SEC)
@@ -346,7 +373,7 @@ local function handle(client, entry_id, map)
     end
   end
 
-  emit_response(client, { cid = cid, ok = flag, data = data, traceparent = traceparent })
+  emit_response(client, { cid = cid, ok = flag, data = data, traceparent = traceparent }, resp_key)
   client:xack(TASK, GROUP, entry_id)
   client:del(lock_key)
 end
@@ -372,13 +399,19 @@ local function reclaim_once(client)
     elseif delivery_count and delivery_count > MAX_ATTEMPTS then
       -- Лимит попыток исчерпан — забираем cid для отчёта, ack без reclaim.
       local cid = ""
+      local resp_key = ""
       local ok_r, rows = pcall(function() return client:xrange(TASK, id, id) end)
       if ok_r and rows and rows[1] then
-        cid = fields_to_map(rows[1][2]).cid or ""
+        local task_map = fields_to_map(rows[1][2])
+        cid = task_map.cid or ""
+        local ok_s, sig_ok = pcall(verify_signed, task_map)
+        if ok_s and sig_ok then
+          resp_key = task_map.resp_key or ""
+        end
       end
       io.stderr:write("[luaworker] task " .. id .. " (cid=" .. cid .. ") exceeded max attempts\n")
       client:xack(TASK, GROUP, id)
-      emit_response(client, { cid = cid, ok = "0", data = cjson.encode("max_retries_exceeded") })
+      emit_response(client, { cid = cid, ok = "0", data = cjson.encode("max_retries_exceeded") }, resp_key)
     else
       local ok_c, claimed = pcall(function()
         return client:xclaim(TASK, GROUP, CONSUMER, RECLAIM_MIN_IDLE_MS, id)

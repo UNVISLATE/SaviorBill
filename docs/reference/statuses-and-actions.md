@@ -45,21 +45,22 @@ paid -> review (ошибка выдачи/promo)
 
 | Статус | Кто ставит | Кто читает | Значение |
 |---|---|---|---|
-| `pending` | `UserServicesMngr.create` | выдача, админка | Создана, ждёт оплаты/доставки. |
-| `provisioning` | Lua issuer (`state=provisioning`) | `exec_svc_provision_poll`, админка | Внешний ресурс создаётся асинхронно. |
-| `active` | `deliver` после успешной выдачи | каталог/профиль, expire, auto-renew | Услуга действует. |
+| `pending` | `UserServicesMngr.create`, retry async delivery | выдача, polling клиента, админка | Создана, ждёт оплаты/доставки или следующей попытки выдачи. |
+| `provisioning` | Lua issuer (`state=provisioning`) | `exec_svc_provision_poll_split`, админка | Внешний ресурс создаётся асинхронно. |
+| `active` | `deliver`/async delivery после успешной выдачи | каталог/профиль, expire, auto-renew | Услуга действует. |
 | `frozen` | `ServiceAction.FREEZE` | профиль, lifecycle | Временно заморожена. |
 | `stopped` | `ServiceAction.STOP` | профиль, lifecycle | Остановлена без отмены срока. |
 | `expired` | `BillingExecutor`/`expire` | профиль, lifecycle | Срок истёк. |
-| `failed` | `deliver` при ошибке, provisioning failed | retry delivery, админка | Выдача не удалась. |
+| `failed` | терминальная ошибка выдачи, provisioning failed | админка/review | Выдача не удалась; при retry статус остаётся `pending`. |
 | `cancelled` | `revoke` при refund, `cancel_unpaid` | админка, audit | Услуга отменена. |
 
 ### Где используется
 
 - `src/models/user_services.py` — `deliver`, `run_action`, `apply_renew`,
   `apply_upgrade`, `expire`, `revoke`.
-- `src/services/billing_executor.py` — `exec_svc_provision_poll`,
-  `exec_delivery_retry`, `exec_svc_expire`, `exec_svc_auto_renew`.
+- `src/services/billing_executor.py` — `exec_service_delivery`,
+  `exec_svc_provision_poll_split`, `exec_svc_expire_split`,
+  `exec_svc_apply_config_split`, `exec_svc_auto_renew`, legacy retry.
 - `src/api/v1/user/services.py` — пользовательские действия.
 - `src/api/v1/admin/orders.py` — ручная выдача.
 

@@ -49,6 +49,9 @@ Service scripts
 - ctx.action is the current lifecycle action.
 - Read the catalog service from ctx.service and the user service from
   ctx.user.service. Shared script settings are in ctx.lua.settings.
+- ctx.idempotency_key is stable for action="create" (usvc:<id>:create) across
+  retries/reclaims. create must be idempotent by this key and must not create a
+  second external service when called again with the same key.
 - Per-service settings are in ctx.service.settings; catalog params are in
   ctx.service.params.
 - For the same key, ctx.service.settings has priority over ctx.lua.settings.

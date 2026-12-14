@@ -97,30 +97,25 @@ async def test_missing_service_refund_is_queued_for_review(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_fulfillment_error_keeps_payment_paid_and_sets_review(monkeypatch):
+async def test_service_settle_enqueues_async_delivery(monkeypatch):
     mngr, acc, session = _mngr("balance")
     usvc = SimpleNamespace(
         id=10, service_id=2, status="pending", error=None, private_data={}
     )
     service = SimpleNamespace(id=2)
-    session.get = AsyncMock(side_effect=[usvc, service, usvc])
+    session.get = AsyncMock(side_effect=[usvc, service])
     monkeypatch.setattr("dependencies.payment.lock_account", AsyncMock(return_value=acc))
     monkeypatch.setattr("dependencies.payment.audit", AsyncMock())
     schedule = AsyncMock()
-    monkeypatch.setattr("dependencies.payment.schedule_delivery_retry", schedule)
-    monkeypatch.setattr(
-        "dependencies.payment.UserServicesMngr.deliver",
-        AsyncMock(side_effect=RuntimeError("lua down")),
-    )
+    monkeypatch.setattr("dependencies.payment.schedule_delivery", schedule)
     payment = _payment()
     payment.paid_at = None
 
     await mngr._settle(payment, {"paid": True})
 
-    assert payment.status == PayStatus.REVIEW
+    assert payment.status == PayStatus.PAID
     assert payment.paid_at is not None
-    assert usvc.status == "failed"
-    assert "lua down" in usvc.error
+    assert usvc.status == "pending"
     schedule.assert_awaited_once()
     session.commit.assert_awaited()
 
@@ -137,18 +132,21 @@ async def test_resume_fulfillment_marks_paid_payment(monkeypatch):
         expires_at=None,
     )
     service = SimpleNamespace(id=2)
-    session.get = AsyncMock(side_effect=[usvc, service])
-    monkeypatch.setattr("dependencies.payment.lock_account", AsyncMock(return_value=acc))
-    monkeypatch.setattr("dependencies.payment.audit", AsyncMock())
-    deliver = AsyncMock()
-    monkeypatch.setattr("dependencies.payment.UserServicesMngr.deliver", deliver)
     payment = _payment()
     payment.status = PayStatus.PAID
     payment.private_data = {}
+    session.get = AsyncMock(side_effect=[usvc, service])
+    monkeypatch.setattr("dependencies.payment.lock_account", AsyncMock(return_value=acc))
+    monkeypatch.setattr("dependencies.payment.audit", AsyncMock())
+    schedule = AsyncMock()
+    monkeypatch.setattr("dependencies.payment.schedule_delivery", schedule)
+    deliver = AsyncMock()
+    monkeypatch.setattr("dependencies.payment.UserServicesMngr.deliver", deliver)
 
     await mngr._resume_fulfillment(payment)
 
-    deliver.assert_awaited_once()
+    deliver.assert_not_awaited()
+    schedule.assert_awaited_once()
     assert payment.private_data["fulfilled_payment_id"] == payment.id
 
 

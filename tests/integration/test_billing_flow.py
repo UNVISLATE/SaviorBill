@@ -1,9 +1,15 @@
 """Интеграционные тесты биллинга: каталог, заказы, доставка, платежи, колбэк."""
 
+import asyncio
+
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from conftest import uniq, wait_until
+from models.scheduled_tasks import ScheduledTaskModel
+from services.scheduler_outbox import ScheduledTasksMngr
+from utils.datetime_utils import utc_now
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -13,6 +19,20 @@ CALLBACK_SECRET = "test-callback-secret"
 async def _auth(http, new_user):
     login, pwd, tokens = await new_user()
     return login, {"Authorization": f"Bearer {tokens['access_token']}"}
+
+
+async def _wait_order_active(http, hdr, usvc_id: int, timeout: float = 30.0):
+    async def _fetch():
+        r = await http.get(f"/api/v1/user/services/{usvc_id}", headers=hdr)
+        r.raise_for_status()
+        return r.json()
+
+    return await wait_until(
+        _fetch,
+        lambda body: body.get("status") in ("active", "failed"),
+        timeout=timeout,
+        interval=0.3,
+    )
 
 
 async def test_catalog_lists_seeded_service(http, seed):
@@ -76,8 +96,219 @@ async def test_order_key_delivery(http, new_user, seed, engine):
     )
     assert r.status_code in (200, 201), r.text
     body = r.json()
+    assert body["status"] in ("pending", "active")
+    body = await _wait_order_active(http, hdr, body["id"])
     assert body["status"] == "active"
     assert "key" in body["public_data"]
+
+
+async def test_create_service_idempotency_key(http, new_user, seed, engine):
+    sid = await seed.lua_service(price="5.00")
+    login, hdr = await _auth(http, new_user)
+    async with engine.begin() as c:
+        await c.execute(
+            text("UPDATE accounts SET balance=100 WHERE login=:l"), {"l": login}
+        )
+    header = {**hdr, "Idempotency-Key": uniq("idem")}
+    r1, r2 = await asyncio.gather(
+        http.post(
+            "/api/v1/user/services/create", json={"service_id": sid}, headers=header
+        ),
+        http.post(
+            "/api/v1/user/services/create", json={"service_id": sid}, headers=header
+        ),
+    )
+    assert r1.status_code == 201, r1.text
+    assert r2.status_code == 201, r2.text
+    assert r1.headers.get("location", "").endswith(f"/services/{r1.json()['id']}")
+    assert r2.json()["id"] == r1.json()["id"]
+    body = await _wait_order_active(http, hdr, r1.json()["id"])
+    assert body["status"] == "active"
+
+    async with engine.begin() as c:
+        balance = await c.scalar(
+            text("SELECT balance FROM accounts WHERE login=:l"), {"l": login}
+        )
+        count = await c.scalar(
+            text(
+                "SELECT count(*) FROM user_services us "
+                "JOIN accounts a ON a.id=us.account_id WHERE a.login=:l"
+            ),
+            {"l": login},
+        )
+    assert float(balance) == 95.0
+    assert count == 1
+
+    r3 = await http.post(
+        "/api/v1/user/services/create",
+        json={"service_id": sid + 100000},
+        headers=header,
+    )
+    assert r3.status_code == 409, r3.text
+
+
+async def test_tasklog_archive_consumer_writes_async(http, new_user, seed, engine):
+    async with engine.begin() as c:
+        before_id = await c.scalar(text("SELECT COALESCE(max(id), 0) FROM task_archive"))
+    sid = await seed.lua_service(price="1.00")
+    login, hdr = await _auth(http, new_user)
+    async with engine.begin() as c:
+        await c.execute(
+            text("UPDATE accounts SET balance=100 WHERE login=:l"), {"l": login}
+        )
+    r = await http.post(
+        "/api/v1/user/services/create", json={"service_id": sid}, headers=hdr
+    )
+    assert r.status_code == 201, r.text
+    await _wait_order_active(http, hdr, r.json()["id"])
+
+    async def _archived():
+        async with engine.begin() as c:
+            return await c.scalar(
+                text(
+                    "SELECT count(*) FROM task_archive "
+                    "WHERE id > :before AND kind='lua' "
+                    "AND operation='run_script' AND status='success'"
+                ),
+                {"before": before_id},
+            )
+
+    await wait_until(_archived, lambda n: (n or 0) > 0, timeout=20, interval=0.5)
+
+
+async def test_provider_service_purchase_callback_delivers_async(
+    http, new_user, seed, engine
+):
+    provider = await seed.pay_provider(secret=CALLBACK_SECRET)
+    sid = await seed.lua_service(price="5.00")
+    _login, hdr = await _auth(http, new_user)
+    r = await http.post(
+        "/api/v1/user/purchases/create",
+        json={
+            "target": "service",
+            "service_id": sid,
+            "provider": provider,
+        },
+        headers=hdr,
+    )
+    assert r.status_code in (200, 201), r.text
+    payment = r.json()
+    usvc_id = payment["user_svc_id"]
+    r = await http.post(
+        f"/api/v1/callback/payment/{provider}",
+        json={
+            "payment_id": payment["id"],
+            "success": True,
+            "sign": CALLBACK_SECRET,
+        },
+    )
+    assert r.status_code == 200, r.text
+    body = await _wait_order_active(http, hdr, usvc_id)
+    assert body["status"] == "active"
+    assert body["public_data"].get("message") == "hi"
+
+    async with engine.begin() as c:
+        pay_status = await c.scalar(
+            text("SELECT status FROM payments WHERE id=:i"),
+            {"i": payment["id"]},
+        )
+    assert pay_status == "paid"
+
+
+async def test_processing_lease_recovered_by_scheduler(
+    http, new_user, seed, engine
+):
+    sid = await seed.lua_service(price="1.00")
+    login, hdr = await _auth(http, new_user)
+    async with engine.begin() as c:
+        account_id = await c.scalar(
+            text("SELECT id FROM accounts WHERE login=:l"), {"l": login}
+        )
+        usvc_id = await c.scalar(
+            text(
+                "INSERT INTO user_services "
+                "(account_id, service_id, status, price, duration, private_data) "
+                "VALUES (:aid,:sid,'pending',1.00,3600,"
+                "CAST('{\"charged_via\":\"balance\"}' AS JSON)) RETURNING id"
+            ),
+            {"aid": account_id, "sid": sid},
+        )
+        await c.execute(
+            text(
+                "INSERT INTO scheduled_tasks "
+                "(dedup_key, task_kind, ref_id, payload, run_at, status, "
+                " attempts, max_attempts, locked_until, version, created_at, updated_at) "
+                "VALUES (:d,'svc_deliver',:rid,CAST('{\"via\":\"balance\"}' AS JSONB),"
+                " now() - interval '1 minute','processing',0,5,"
+                " now() - interval '1 minute',1,now(),now())"
+            ),
+            {"d": f"dlv:{usvc_id}", "rid": usvc_id},
+        )
+
+    async def _state():
+        async with engine.begin() as c:
+            return await c.scalar(
+                text("SELECT status FROM user_services WHERE id=:i"),
+                {"i": usvc_id},
+            )
+
+    body = await wait_until(
+        _state, lambda s: s == "active", timeout=60, interval=0.5
+    )
+    assert body == "active"
+
+
+async def test_outbox_enqueue_does_not_rearm_processing(engine):
+    sm = async_sessionmaker(engine, expire_on_commit=False)
+    key = uniq("dlv_test")
+    async with sm() as session:
+        mngr = ScheduledTasksMngr(session)
+        await mngr.upsert(
+            dedup_key=key,
+            task_kind="svc_deliver",
+            ref_id=1,
+            run_at=utc_now(),
+            rearm=False,
+        )
+        await session.commit()
+    async with sm() as session:
+        row = await session.scalar(
+            select(ScheduledTaskModel).where(ScheduledTaskModel.dedup_key == key)
+        )
+        assert row is not None
+        row.status = "processing"
+        await session.commit()
+    try:
+        async with sm() as session:
+            await ScheduledTasksMngr(session).upsert(
+                dedup_key=key,
+                task_kind="svc_deliver",
+                ref_id=1,
+                run_at=utc_now(),
+                rearm=False,
+            )
+            await session.commit()
+        async with sm() as session:
+            row = await session.scalar(
+                select(ScheduledTaskModel).where(ScheduledTaskModel.dedup_key == key)
+            )
+            assert row is not None and row.status == "processing"
+        async with sm() as session:
+            await ScheduledTasksMngr(session).reschedule(key, utc_now())
+            await session.commit()
+        async with sm() as session:
+            row = await session.scalar(
+                select(ScheduledTaskModel).where(ScheduledTaskModel.dedup_key == key)
+            )
+            assert row is not None and row.status == "pending"
+    finally:
+        async with sm() as session:
+            row = await session.scalar(
+                select(ScheduledTaskModel).where(ScheduledTaskModel.dedup_key == key)
+            )
+            if row is not None:
+                await session.delete(row)
+                await session.commit()
 
 
 async def test_order_lua_delivery_runs_script(http, new_user, seed, engine):
@@ -93,6 +324,8 @@ async def test_order_lua_delivery_runs_script(http, new_user, seed, engine):
     )
     assert r.status_code in (200, 201), r.text
     body = r.json()
+    assert body["status"] in ("pending", "active")
+    body = await _wait_order_active(http, hdr, body["id"])
     assert body["status"] == "active"
     # demo_service.lua читает service.params.message == "hi"
     assert body["public_data"].get("message") == "hi"
@@ -111,6 +344,8 @@ async def test_service_expiry_via_billing_loop(http, new_user, seed, engine):
     )
     assert r.status_code in (200, 201), r.text
     body = r.json()
+    assert body["status"] in ("pending", "active")
+    body = await _wait_order_active(http, hdr, body["id"])
     assert body["status"] == "active"
     assert body["expires_at"] is not None
     usvc_id = body["id"]
@@ -293,7 +528,8 @@ async def test_referral_bonus_credited_on_service_purchase(
         "/api/v1/user/services/create", json={"service_id": sid}, headers=inv_hdr
     )
     assert r.status_code in (200, 201), r.text
-    assert r.json()["status"] == "active"
+    body = await _wait_order_active(http, inv_hdr, r.json()["id"])
+    assert body["status"] == "active"
 
     # Рефереру начислено 10% от 10.00 = 1.00 на бонусный баланс.
     async with engine.begin() as c:
@@ -318,6 +554,7 @@ async def test_scheduler_cancels_task_on_service_delete(http, new_user, seed, en
     )
     assert r.status_code in (200, 201), r.text
     usvc_id = r.json()["id"]
+    await _wait_order_active(http, hdr, usvc_id)
 
     async with engine.begin() as c:
         task_status = await c.scalar(
