@@ -29,10 +29,12 @@ from services.catalog_cache import (
     get_cached_catalogs,
     get_cached_catalogs_raw,
     get_cached_catalog_ids,
+    get_cached_catalog_page,
     get_cached_service_entities,
     get_cached_service_raw,
     set_cached_catalogs,
     set_cached_catalog_ids,
+    set_cached_catalog_page,
     set_cached_service_entities,
 )
 from utils.pagination import PageParams, page_params, paginate
@@ -94,7 +96,7 @@ async def list_services(
     settings: SystemSettingsMngr = Depends(get_settings_reader),
     mngr: ServiceMngr = Depends(get_service_mngr),
     keys_mngr: ServiceKeysMngr = Depends(get_servicekeys_mngr),
-) -> Page[Service]:
+) -> Page[Service] | Response:
     """Активные услуги каталога (опц. в рамках одного каталога), постранично."""
     step_raw = await settings.get("catalog.public.limit_step", "10")
     step = int(step_raw) if step_raw and step_raw.isdigit() else 10
@@ -151,6 +153,12 @@ async def list_services(
     ttl_raw = await settings.get("cache.catalog.ttl_sec", "3600")
     ttl = int(ttl_raw) if ttl_raw and ttl_raw.isdigit() else 3600
 
+    page_raw = await get_cached_catalog_page(
+        vk, catalog_id, effective_limit, pp.offset
+    )
+    if page_raw is not None:
+        return Response(content=page_raw, media_type="application/json")
+
     # 1. Уровень 1: Индекс ID активных услуг каталога (Valkey)
     ids = await get_cached_catalog_ids(vk, catalog_id)
     if ids is None:
@@ -203,13 +211,25 @@ async def list_services(
         if sid in cached_entities
     ]
 
-    return Page(
+    page = Page(
         items=items,
         total=total,
         limit=effective_limit,
         offset=pp.offset,
         has_more=has_more,
     )
+    # Страницы с key-товарами не кэшируем готовым JSON: out_of_stock зависит
+    # от остатков и резервов ключей.
+    if not any(svc.delivery == Delivery.KEY for svc in items):
+        await set_cached_catalog_page(
+            vk,
+            catalog_id,
+            effective_limit,
+            pp.offset,
+            page.model_dump(mode="json"),
+            ttl_sec=ttl,
+        )
+    return page
 
 
 @router.get(

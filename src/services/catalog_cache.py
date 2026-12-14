@@ -16,6 +16,7 @@ KEY_PREFIX_TREE = "cache:catalog:tree"
 KEY_PREFIX_IDS = "cache:catalog:ids"
 KEY_PREFIX_SERVICE = "cache:catalog:service"
 KEY_PREFIX_SERVICES = "cache:catalog:services"
+KEY_PREFIX_PAGE = "cache:catalog:page"
 KEY_STATS_HITS = "cache:stats:hits"
 KEY_STATS_MISSES = "cache:stats:misses"
 KEY_STATS_INVALIDATIONS = "cache:stats:invalidations"
@@ -137,6 +138,44 @@ async def set_cached_catalog_ids(
         note_degraded("cache", exc)
 
 
+def _catalog_page_key(catalog_id: int | None, limit: int, offset: int) -> str:
+    cid = catalog_id if catalog_id is not None else "all"
+    return f"{KEY_PREFIX_PAGE}:{cid}:{limit}:{offset}"
+
+
+async def get_cached_catalog_page(
+    vk: valkey.Valkey, catalog_id: int | None, limit: int, offset: int
+) -> str | bytes | None:
+    """Вернуть готовый JSON страницы каталога (уровень 3)."""
+    try:
+        key = _catalog_page_key(catalog_id, limit, offset)
+        raw = await vk.get(key)
+        if raw is not None:
+            await vk.incr(KEY_STATS_HITS)
+            return raw
+        await vk.incr(KEY_STATS_MISSES)
+        return None
+    except VALKEY_ERRORS as exc:
+        note_degraded("cache", exc)
+        return None
+
+
+async def set_cached_catalog_page(
+    vk: valkey.Valkey,
+    catalog_id: int | None,
+    limit: int,
+    offset: int,
+    data: dict[str, Any],
+    ttl_sec: int = 180,
+) -> None:
+    """Сохранить готовую JSON-страницу каталога."""
+    try:
+        key = _catalog_page_key(catalog_id, limit, offset)
+        await vk.set(key, json.dumps(jsonable_encoder(data)), ex=ttl_sec)
+    except VALKEY_ERRORS as exc:
+        note_degraded("cache", exc)
+
+
 # ---------------------------------------------------------
 # Двухуровневый кэш: Уровень 2 (Сущности услуг / карточки)
 # ---------------------------------------------------------
@@ -229,8 +268,9 @@ async def invalidate_catalog_indexes(vk: valkey.Valkey) -> int:
     """Сбросить списки ID каталога (при создании/удалении услуг или смене категорий)."""
     try:
         keys_to_del: list[str] = []
-        async for k in vk.scan_iter(match=f"{KEY_PREFIX_IDS}:*", count=100):
-            keys_to_del.append(k if isinstance(k, str) else k.decode())
+        for pattern in (f"{KEY_PREFIX_IDS}:*", f"{KEY_PREFIX_PAGE}:*"):
+            async for k in vk.scan_iter(match=pattern, count=100):
+                keys_to_del.append(k if isinstance(k, str) else k.decode())
         deleted = 0
         if keys_to_del:
             deleted = await vk.delete(*keys_to_del)
