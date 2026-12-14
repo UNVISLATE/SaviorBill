@@ -6,6 +6,18 @@
 (`payment_providers.secrets_enc`) и OAuth-провайдеров
 (`oauth_providers.secrets_enc`).
 
+## Хеширование паролей (Argon2id)
+
+Пароли хешируются только Argon2id (`src/security/sec/pwd.py`). Пресет задаётся
+`ARGON2_PRESET` (`weak|owasp|medium|heavy|extreme|custom`, по умолчанию
+`medium`), лимит одновременных хешей — `ARGON2_CONCURRENCY` (`auto` или число).
+`auto` учитывает affinity и cgroup quota, а также memory-cap контейнера; сам
+`p` (parallelism) фиксирован пресетом и входит в хеш. Параметры применяются
+на старте приложения до bootstrap/init; `_DUMMY_HASH` пересоздаётся под
+текущий пресет. Старые хеши проверяются по параметрам внутри строки и
+перехешируются при успешном логине (`needs_rehash`), пароли не сбрасываются.
+Все инстансы должны иметь одинаковый `ARGON2_PRESET`.
+
 ## Внешние хранилища секретов
 
 `SECRETS_BACKEND=file` используется по умолчанию для локального и single-host

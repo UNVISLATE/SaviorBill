@@ -309,7 +309,7 @@ class TestChangePasswordBlockedWhenDisabled:
         await change_password(
             body, acc=acc, mngr=mngr, settings=settings, tokens=tokens
         )
-        mngr.s.commit.assert_awaited_once()
+        assert mngr.s.commit.await_count >= 1
         assert acc.pass_hash != hash_pass("old12345")  # updated to new hash
         # Смена пароля обрывает выданные сессии.
         tokens.revoke_all_sessions.assert_awaited_once_with(1)

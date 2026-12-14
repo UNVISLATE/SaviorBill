@@ -139,14 +139,10 @@ async def patch_me(
     data = body.model_dump(exclude_unset=True)
     oauth_mngr = UserOauthMngr(mngr.s)
 
-    if "login" in data and data["login"] != acc.login:
-        clash = await mngr.by_login(data["login"])
-        if clash is not None and clash.id != acc.id:
-            raise HTTPException(status.HTTP_409_CONFLICT, "login already taken")
-        acc.login = data["login"]
-
     if "email" in data and data["email"] != acc.email:
         new_email = data["email"]
+        # Освобождаем соединение до Argon2/2FA проверки.
+        await mngr.s.commit()
         await _assert_email_change_allowed(request, body, acc)
         if new_email:
             if await BannedEmailDomainsMngr(mngr.s).is_banned(new_email):
@@ -188,6 +184,12 @@ async def patch_me(
         if new_email and not confirmed:
             await verify.request_email(acc, force=True)
 
+    if "login" in data and data["login"] != acc.login:
+        clash = await mngr.by_login(data["login"])
+        if clash is not None and clash.id != acc.id:
+            raise HTTPException(status.HTTP_409_CONFLICT, "login already taken")
+        acc.login = data["login"]
+
     try:
         await mngr.s.commit()
     except IntegrityError:
@@ -217,6 +219,7 @@ async def change_password(
 ) -> None:
     if await resolve_reset_method(settings) == METHOD_DISABLED:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "password change is disabled")
+    await mngr.s.commit()
     if acc.has_pass:
         if not body.current_password or not await verify_pass_async(
             acc.pass_hash, body.current_password

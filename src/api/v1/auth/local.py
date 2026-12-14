@@ -87,29 +87,33 @@ async def register(
         body.email and await mngr.by_email(body.email)
     ):
         raise HTTPException(status.HTTP_409_CONFLICT, "account already exists")
+    # Освобождаем соединение до Argon2: хеширование не должно удерживать БД.
+    await mngr.s.commit()
 
-    acc = await mngr.create(
-        body.login, await hash_pass_async(body.password), body.email, ref_by=body.ref_code
-    )
+    hashed = await hash_pass_async(body.password)
+    acc = await mngr.create(body.login, hashed, body.email, ref_by=body.ref_code)
     try:
+        pair = await tokens.issue_tracked(
+            acc,
+            ip=client_ip(request),
+            user_agent=request.headers.get("user-agent"),
+            commit_session=False,
+        )
         await mngr.s.commit()
     except IntegrityError:
         # Две параллельные регистрации проходят проверку выше до того, как
         # любая из них закоммитится — уникальный индекс ловит вторую.
         await mngr.s.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "account already exists") from None
+    except AuthSessionLimitError:
+        await mngr.s.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "active session limit reached") from None
 
     # Триггеры регистрации (best-effort, не ломают регистрацию).
     await triggers.fire(
         TriggerEvent.USER_REGISTERED,
         {"user": {"id": acc.id, "login": acc.login, "email": acc.email}},
     )
-    try:
-        pair = await tokens.issue_tracked(
-            acc, ip=client_ip(request), user_agent=request.headers.get("user-agent")
-        )
-    except AuthSessionLimitError:
-        raise HTTPException(status.HTTP_409_CONFLICT, "active session limit reached") from None
     set_auth_cookies(
         response,
         tokens.cfg,
@@ -145,6 +149,8 @@ async def login(
     await guard.check(body.login, ip)
 
     acc = await mngr.by_login_or_email(body.login)
+    # Завершаем read-транзакцию: Argon2 не должен удерживать соединение из пула.
+    await mngr.s.commit()
     # Анти-тайминг: путь исполнения (и его длительность) одинаков независимо
     # от существования аккаунта — иначе раннее замыкание раскрывает через
     # разницу во времени ответа, что логин занят (user enumeration).
@@ -173,14 +179,18 @@ async def login(
     if needs_rehash(acc.pass_hash):
         acc.pass_hash = await hash_pass_async(body.password)
     await mngr.touch_login(acc)
-    await mngr.s.commit()
-    await guard.clear(body.login, ip)
     try:
         pair = await tokens.issue_tracked(
-            acc, ip=ip, user_agent=request.headers.get("user-agent")
+            acc,
+            ip=ip,
+            user_agent=request.headers.get("user-agent"),
+            commit_session=False,
         )
+        await mngr.s.commit()
     except AuthSessionLimitError:
+        await mngr.s.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "active session limit reached") from None
+    await guard.clear(body.login, ip)
     set_auth_cookies(
         response,
         tokens.cfg,

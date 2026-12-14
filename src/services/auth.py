@@ -118,6 +118,8 @@ class TokenSvc:
         acc: UserModel,
         ip: str | None = None,
         user_agent: str | None = None,
+        *,
+        commit_session: bool = True,
     ) -> TokenPair:
         """Выпустить пару токенов и завести запись об активной сессии.
 
@@ -130,7 +132,12 @@ class TokenSvc:
             claims = self._decode_refresh(pair.refresh_token)
             now = timestamp_now()
             await self._save_session(
-                acc.id, claims, ip=ip, user_agent=user_agent, created_at=now
+                acc.id,
+                claims,
+                ip=ip,
+                user_agent=user_agent,
+                created_at=now,
+                commit=commit_session,
             )
         except VALKEY_ERRORS as exc:
             note_degraded("session_tracking", exc)
@@ -148,6 +155,8 @@ class TokenSvc:
         ip: str | None,
         user_agent: str | None,
         created_at: int,
+        *,
+        commit: bool = True,
     ) -> None:
         if self.session is not None:
             now = datetime.now(timezone.utc)
@@ -181,7 +190,8 @@ class TokenSvc:
                     session_version=int(getattr(account, "auth_session_version", 0)),
                 )
             )
-            await self.session.commit()
+            if commit:
+                await self.session.commit()
             return
         key = f"{_SESSION}{account_id}:{claims.jti}"
         ttl = min(await self._session_ttl(), max(claims.exp - timestamp_now(), 1))

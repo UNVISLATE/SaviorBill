@@ -279,7 +279,7 @@ class TestPatchMeEmailRolePreservation:
             verify.request_email.assert_awaited_once_with(acc, force=True)
             # Crucial: set_role_key must NOT be called for owner!
             mngr.set_role_key.assert_not_called()
-            mngr.s.commit.assert_awaited_once()
+            assert mngr.s.commit.await_count >= 1
 
     @pytest.mark.asyncio
     async def test_regular_user_email_change_demotes_to_guest_if_unconfirmed(self) -> None:
@@ -332,5 +332,5 @@ class TestPatchMeEmailRolePreservation:
             verify.request_email.assert_awaited_once_with(acc, force=True)
             # For regular user, set_role_key to GUEST is expected if unconfirmed
             mngr.set_role_key.assert_awaited_once_with(acc, BaseRole.GUEST)
-            mngr.s.commit.assert_awaited_once()
+            assert mngr.s.commit.await_count >= 1
 

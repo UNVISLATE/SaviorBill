@@ -15,7 +15,7 @@ from dependencies.db import create_db_engine, create_db_sessionmaker
 from dependencies.valkey import create_valkey_client
 from models.roles import Role
 from models.user import UserModel
-from security.sec.pwd import hash_pass
+from security.sec.pwd import configure_argon2_from_config, hash_pass
 from services.audit import audit
 from services.auth import TokenSvc
 
@@ -138,6 +138,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
 async def _main(argv: list[str]) -> None:
     args = _parse_args(argv)
     cfg = AppConfig()
+    configure_argon2_from_config(cfg)
     engine = create_db_engine(
         cfg.db_url,
         pool_size=cfg.DB_POOL_SIZE,

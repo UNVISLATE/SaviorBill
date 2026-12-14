@@ -271,6 +271,7 @@ async def gdpr_delete(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "confirm must be true")
     assert_account_deletable(acc)
 
+    await mngr.s.commit()
     if acc.totp_enabled:
         if not body.totp_code or not await TotpSvc(
             make_secbox(request.app.state.settings)
