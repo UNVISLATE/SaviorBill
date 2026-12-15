@@ -234,6 +234,13 @@ async def serve(request: Request, token: str):
     )
 
 
+async def _cleanup_staged_source(storage: Storage, key: str) -> None:
+    if hasattr(storage, "release_orig"):
+        await storage.release_orig(key)
+    else:
+        storage._safe_unlink(storage.orig_path(key))
+
+
 async def _authorize_media_owner(
     request: Request, token: str
 ) -> tuple[int, bool, str]:
@@ -330,14 +337,22 @@ async def add_preview(
                 )
             await ipban.ban(vk, ip, cfg.ban_seconds)
             raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "file too large")
+        except Exception:
+            await _cleanup_staged_source(storage, f"{token}.preview_src")
+            raise
 
-    await vk.xadd(
-        cfg.task_stream,
-        sign_fields(
-            cfg.BUS_SIGNING_KEY,
-            inject_carrier({"op": "preview_add", "token": token, "source": source}),
-        ),
-    )
+    try:
+        await vk.xadd(
+            cfg.task_stream,
+            sign_fields(
+                cfg.BUS_SIGNING_KEY,
+                inject_carrier({"op": "preview_add", "token": token, "source": source}),
+            ),
+        )
+    except Exception:
+        if has_body:
+            await _cleanup_staged_source(storage, f"{token}.preview_src")
+        raise
     await task_log.record(
         kind="media", op="preview_add", token_or_cid=token, state="queued"
     )
@@ -389,11 +404,18 @@ async def replace_thumb(
             )
         await ipban.ban(vk, ip, cfg.ban_seconds)
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "file too large")
+    except Exception:
+        await _cleanup_staged_source(storage, f"{token}.thumb_src")
+        raise
 
-    await vk.xadd(
-        cfg.task_stream,
-        sign_fields(cfg.BUS_SIGNING_KEY, inject_carrier({"op": "thumb_replace", "token": token})),
-    )
+    try:
+        await vk.xadd(
+            cfg.task_stream,
+            sign_fields(cfg.BUS_SIGNING_KEY, inject_carrier({"op": "thumb_replace", "token": token})),
+        )
+    except Exception:
+        await _cleanup_staged_source(storage, f"{token}.thumb_src")
+        raise
     await task_log.record(
         kind="media", op="thumb_replace", token_or_cid=token, state="queued"
     )

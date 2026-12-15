@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 
 import valkey.asyncio as valkey
 
@@ -43,6 +44,7 @@ class MediaBus:
             inject_carrier(
                 {
                     "op": "delete",
+                    "token": f"delete-{uuid.uuid4().hex}",
                     "backend": backend,
                     "payload": json.dumps({"paths": paths}),
                 }

@@ -33,6 +33,10 @@ class _FakeVk:
         self.claimed: list[str] = []
         self.dlq: list[dict] = []
         self.status: dict[str, dict] = {}
+        self.locks: set[str] = set()
+
+    async def exists(self, key) -> int:  # noqa: ANN001
+        return 1 if key in self.locks else 0
 
     async def xpending_range(self, *_a, **_kw):
         return self._pending
@@ -128,3 +132,21 @@ async def test_reclaim_no_pending_is_noop():
     await worker.reclaim_once()
     assert vk.acked == []
     assert vk.claimed == []
+
+
+async def test_reclaim_skips_message_with_live_job_lock(monkeypatch):
+    rows = {"2-1": {"op": "convert", "token": "tok2"}}
+    pending = [{"message_id": "2-1", "times_delivered": 2}]
+    worker, vk, _ = _make_worker(pending, rows)
+    vk.locks.add("media:joblock:convert:tok2")
+    processed: list[str] = []
+
+    async def fake_process_one(msg_id, data):
+        processed.append(msg_id)
+
+    monkeypatch.setattr(worker, "_process_one", fake_process_one)
+    await worker.reclaim_once()
+
+    assert processed == []
+    assert vk.claimed == []
+    assert vk.acked == []

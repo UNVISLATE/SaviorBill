@@ -293,9 +293,10 @@ class Storage:
         self._safe_unlink(src_path)
         return True
 
-    async def delete(self, paths: list[str]) -> None:
-        """Удалить файлы из хранилища (best-effort)."""
-        if self.cfg.backend == "s3":
+    async def delete(self, paths: list[str], *, backend: str | None = None) -> None:
+        """Удалить файлы из хранилища (best-effort); backend — из задачи удаления."""
+        effective = (backend or self.cfg.backend or "fs").lower()
+        if effective == "s3":
             await self._s3_delete(paths)
         else:
             for key in paths:

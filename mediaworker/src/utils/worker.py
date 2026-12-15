@@ -436,14 +436,22 @@ class Worker:
             msg_id = item["message_id"]
             if msg_id in self._in_flight_msgs:
                 continue
+            rows = await self.vk.xrange(self.cfg.task_stream, msg_id, msg_id)
+            data = dict(rows[0][1]) if rows else {}
+            if not data:
+                continue
+            op = data.get("op", "?")
+            token = data.get("token", "unknown")
+            # Если job-lock ещё жив, исходный воркер реально работает (его
+            # heartbeat продлевает lock) — не забираем сообщение у живого
+            # обработчика даже при истёкшем idle.
+            if await self.vk.exists(job_lock_key(op, token)):
+                continue
             delivery_count = int(item.get("times_delivered", 1))
             if delivery_count > self.cfg.task_max_attempts:
-                rows = await self.vk.xrange(self.cfg.task_stream, msg_id, msg_id)
-                data = dict(rows[0][1]) if rows else {}
-                if data:
-                    await self._to_dlq(
-                        data, attempts=delivery_count, reason="max attempts exceeded (reclaim)"
-                    )
+                await self._to_dlq(
+                    data, attempts=delivery_count, reason="max attempts exceeded (reclaim)"
+                )
                 await self.vk.xack(self.cfg.task_stream, self.cfg.group, msg_id)
                 continue
             claimed = await self.vk.xclaim(
@@ -597,6 +605,13 @@ class Worker:
             self.storage._safe_unlink(path)
         self.storage._safe_unlink(src)
 
+    async def _discard_original(self, token: str, src: str | None = None) -> None:
+        """Удалить локальный оригинал и staging-объект (S3) после ошибки/отмены."""
+        if hasattr(self.storage, "release_orig"):
+            await self.storage.release_orig(token)
+        elif src:
+            self.storage._safe_unlink(src)
+
     async def _convert(self, data: dict) -> None:
         token = data["token"]
         tag = data.get("tag") or None
@@ -660,18 +675,18 @@ class Worker:
             if sniffed_kind == "video":
                 await self._set_status(
                     token,
-                    state="error",
+                    state="failed",
                     error="video not allowed for this account tier",
                 )
                 await self.task_log.record(
                     kind="media",
                     op="convert",
                     token_or_cid=token,
-                    state="error",
+                    state="failed",
                     detail="video not allowed for this account tier",
                     owner_id=owner_id or None,
                 )
-                self.storage._safe_unlink(src)
+                await self._discard_original(token, src)
                 return
 
         await self._set_status(token, state="processing", worker_id=self.consumer, instance_id=self.consumer)
@@ -741,7 +756,7 @@ class Worker:
                 on_progress=progress_sink,
                 on_stage=lambda stage: self.proc_log.set_stage(job_id, stage),
             )
-        except ConvertCancelled as exc:
+        except ConvertCancelled:
             await self._set_status(token, state="cancelled", error="Cancelled by administrator", worker_id=self.consumer)
             await self.task_log.record(
                 kind="media",
@@ -754,6 +769,7 @@ class Worker:
             )
             await self.proc_log.finish_job(job_id, "cancelled")
             self._cleanup_partial(token, src)
+            await self._discard_original(token, src)
             clear_cancelled_job(token)
             return
         except ConvertError as exc:
@@ -772,6 +788,7 @@ class Worker:
             # никогда не были опубликованы (put_final) и не попали в variants —
             # без явной чистки они бы остались висеть мусором навсегда.
             self._cleanup_partial(token, src)
+            await self._discard_original(token, src)
             return
 
         sizes: dict = {}
@@ -854,10 +871,8 @@ class Worker:
                     detail="storage quota exceeded", owner_id=owner_id or None,
                 )
                 await self.proc_log.finish_job(job_id, "failed")
-                if hasattr(self.storage, "release_orig"):
-                    await self.storage.release_orig(token)
-                else:
-                    self.storage._safe_unlink(src)
+                self._cleanup_partial(token, src)
+                await self._discard_original(token, src)
                 return
 
         result_variants = {
@@ -1078,8 +1093,16 @@ class Worker:
 
     async def _delete(self, data: dict) -> None:
         payload = json.loads(data.get("payload", "{}"))
-        paths = payload.get("paths", [])
-        if paths:
+        paths = [str(p) for p in payload.get("paths", []) if isinstance(p, str) and p]
+        if not paths:
+            return
+        backend = data.get("backend") or None
+        if backend and hasattr(self.storage, "delete"):
+            try:
+                await self.storage.delete(paths, backend=backend)
+            except TypeError:  # тестовые/упрощённые storage без backend-параметра
+                await self.storage.delete(paths)
+        else:
             await self.storage.delete(paths)
 
 

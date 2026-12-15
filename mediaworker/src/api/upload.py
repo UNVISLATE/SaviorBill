@@ -428,6 +428,12 @@ async def upload_file(request: Request, upload_token: str) -> dict:
             status.HTTP_403_FORBIDDEN, "video not allowed for this account tier"
         )
 
+    async def _cleanup_uploaded_orig() -> None:
+        if hasattr(storage, "release_orig"):
+            await storage.release_orig(media_token)
+        else:
+            storage._safe_unlink(storage.orig_path(media_token))
+
     try:
         size = await storage.save_stream(media_token, body, max_bytes)
         if hasattr(storage, "stage_orig"):
@@ -442,6 +448,9 @@ async def upload_file(request: Request, upload_token: str) -> dict:
         # Реальный объём превысил лимит — заголовок был фейковым → БАН.
         await ipban.ban(vk, ip, cfg.ban_seconds)
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "file too large")
+    except Exception:
+        await _cleanup_uploaded_orig()
+        raise
 
     try:
         await vk.hset(
@@ -478,10 +487,7 @@ async def upload_file(request: Request, upload_token: str) -> dict:
             ),
         )
     except VALKEY_ERRORS as exc:
-        if hasattr(storage, "release_orig"):
-            await storage.release_orig(media_token)
-        else:
-            storage._safe_unlink(storage.orig_path(media_token))
+        await _cleanup_uploaded_orig()
         raise _valkey_unavailable(exc) from None
     await task_log.record(
         kind="media", op="convert", token_or_cid=media_token, state="queued"

@@ -23,14 +23,12 @@ _PERM_MANAGE_ANY = "admin.media.manage_any"
 def _may_view_status(owner_id: str | None, acc_id: int, perms: dict | None) -> bool:
     """Может ли ``acc_id`` видеть статус медиа с записанным ``owner_id``.
 
-    ``owner_id`` из старых/аномальных записей может отсутствовать (пустая
-    строка в статус-хэше) — в этом случае не блокируем (не было владельца,
-    которому мы бы что-то не додали), но такое штатно не создаётся с тех пор,
-    как ``upload.py`` требует аутентификации на приёме файла.
+    Fail-closed: статус без владельца (старые/аномальные записи) видят только
+    операторы с правом управления любым медиа.
     """
-    if owner_id is None:
-        return True
-    if str(acc_id) == owner_id:
+    if not owner_id:
+        return has_perm(perms, _PERM_MANAGE_ANY)
+    if str(acc_id) == str(owner_id):
         return True
     return has_perm(perms, _PERM_MANAGE_ANY)
 
