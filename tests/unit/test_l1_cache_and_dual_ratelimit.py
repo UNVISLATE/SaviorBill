@@ -18,6 +18,7 @@ async def test_settings_l1_caches_hot_prefixes_and_skips_critical() -> None:
     vk = MagicMock()
     vk.get = AsyncMock(side_effect=["1", "code", "authenticated"])
     vk.set = AsyncMock()
+    vk.delete = AsyncMock()
     session = MagicMock()
     session.get = AsyncMock(return_value=None)
     session.add = MagicMock()

@@ -25,7 +25,7 @@ class EmailAction(BaseAction):
         :arg config: ``{template_id, to_field}``.
         :return: ``True`` если письмо отправлено.
         """
-        if not self.sender.configured:
+        if not await self.sender.is_configured():
             return False
 
         template_id = config.get("template_id")

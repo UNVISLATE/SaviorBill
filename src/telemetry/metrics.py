@@ -58,6 +58,11 @@ refresh_token_reuse_total = Counter(
     "Refresh tokens rejected because their jti was already consumed or revoked",
 )
 
+db_pool_timeouts_total = Counter(
+    "db_pool_timeouts_total",
+    "HTTP-запросы, завершившиеся 503 из-за таймаута пула соединений БД",
+)
+
 __all__ = [
     "worker_jobs_pending",
     "worker_jobs_reclaimed_total",
@@ -68,4 +73,5 @@ __all__ = [
     "dlq_pending",
     "trigger_failures_total",
     "refresh_token_reuse_total",
+    "db_pool_timeouts_total",
 ]

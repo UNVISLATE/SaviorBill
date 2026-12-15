@@ -63,6 +63,16 @@ def _attach_request_user(
     )
 
 
+async def _release_db_read(mngr: UserMngr) -> None:
+    """Завершить read-транзакцию после auth-чтения, чтобы не держать соединение пула."""
+    session = getattr(mngr, "s", None)
+    if session is None:
+        return
+    commit = getattr(session, "commit", None)
+    if commit is not None:
+        await commit()
+
+
 async def get_current_acc(
     request: Request,
     cred: HTTPAuthorizationCredentials | None = Depends(_bearer),
@@ -109,7 +119,6 @@ async def get_current_acc(
 
             if should_touch:
                 await app_tokens_mngr.touch(app_token.id, client_ip)
-                await session.commit()
 
             current_app_token_ctx.set(app_token)
             current_client_ip_ctx.set(client_ip)
@@ -132,6 +141,7 @@ async def get_current_acc(
                     status.HTTP_401_UNAUTHORIZED,
                     "app token creator is not allowed to use tokens",
                 )
+            await _release_db_read(mngr)
             _attach_request_user(request, creator)
             return creator
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid or revoked app token")
@@ -156,6 +166,7 @@ async def get_current_acc(
     # has_perm) на правах текущей роли — banned не хардкодится тут отдельно:
     # это просто роль, которую назначают при бане, без своих прав по
     # умолчанию. Если её правам явно дать конкретный perm — он будет работать.
+    await _release_db_read(mngr)
     _attach_request_user(request, acc)
     return acc
 

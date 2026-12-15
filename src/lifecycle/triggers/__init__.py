@@ -217,21 +217,43 @@ class TriggerDispatcher:
             )
             return 0
 
-        if not await self._allow_event(event):
-            return 0
-
-        token = _trigger_depth.set(depth + 1)
-        try:
-            return await self._fire_internal(event, ctx)
-        finally:
-            _trigger_depth.reset(token)
-
-    async def _fire_internal(self, event: str, ctx: dict) -> int:
         try:
             rows = await self.triggers.by_event(event)
         except Exception:  # noqa: BLE001
             log.exception("Trigger query failed for event '%s'", event)
             return 0
+
+        # In-process plugin subscribers (zero-impact isolation)
+        in_process = list(_IN_PROCESS_SUBSCRIBERS.get(event, []))
+        # Быстрый путь: нет триггеров и подписчиков — не тратим Valkey/настройки.
+        if not rows and not in_process:
+            return 0
+
+        if not await self._allow_event(event):
+            return 0
+
+        token = _trigger_depth.set(depth + 1)
+        try:
+            return await self._fire_internal(
+                event, ctx, rows=rows, in_process=in_process
+            )
+        finally:
+            _trigger_depth.reset(token)
+
+    async def _fire_internal(
+        self,
+        event: str,
+        ctx: dict,
+        *,
+        rows=None,
+        in_process=None,
+    ) -> int:
+        if rows is None:
+            try:
+                rows = await self.triggers.by_event(event)
+            except Exception:  # noqa: BLE001
+                log.exception("Trigger query failed for event '%s'", event)
+                return 0
 
         max_retries = _DEFAULT_MAX_RETRIES
         if self.settings is not None:
@@ -245,8 +267,8 @@ class TriggerDispatcher:
             except Exception:  # noqa: BLE001
                 log.exception("Trigger: failed to read triggers.max_retries")
 
-        # In-process plugin subscribers (zero-impact isolation)
-        in_process = list(_IN_PROCESS_SUBSCRIBERS.get(event, []))
+        if in_process is None:
+            in_process = list(_IN_PROCESS_SUBSCRIBERS.get(event, []))
         for sub_handler in in_process:
             try:
                 res = sub_handler(ctx)

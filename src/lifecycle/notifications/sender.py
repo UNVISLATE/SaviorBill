@@ -13,18 +13,36 @@ class EmailSender:
 
     def __init__(
         self,
-        mail: MailSvc,
+        mail,  # noqa: ANN001 — MailSvc | LuaMailSvc | async factory
         templates: EmailMngr,
         renderer: MailRenderer | None = None,
     ) -> None:
-        self.mail = mail
+        # Фабрика позволяет не строить транспорт (и не читать mail.*/smtp.* из БД)
+        # до реальной отправки письма.
+        self._mail_factory = (
+            mail
+            if mail is not None and callable(mail) and not hasattr(mail, "send")
+            else None
+        )
+        self.mail = None if self._mail_factory is not None else mail
         self.templates = templates
         self.renderer = renderer or MailRenderer()
 
+    async def _ensure_mail(self):
+        if self.mail is None:
+            if self._mail_factory is None:
+                raise RuntimeError("mail transport is not configured")
+            self.mail = await self._mail_factory()
+        return self.mail
+
     @property
     def configured(self) -> bool:
-        """Готов ли транспорт к отправке."""
-        return self.mail.configured
+        """Готов ли транспорт к отправке (для eager-транспорта)."""
+        return bool(self.mail is not None and self.mail.configured)
+
+    async def is_configured(self) -> bool:
+        """Готов ли транспорт (с резолвом lazy-фабрики)."""
+        return bool((await self._ensure_mail()).configured)
 
     async def send_template(
         self,
@@ -41,13 +59,16 @@ class EmailSender:
         (отправка не критична для основной операции).
         """
         tpl = await self.templates.by_slug(slug)
-        if tpl is None or not tpl.is_active or not (self.configured or from_email):
+        if tpl is None or not tpl.is_active:
+            return False
+        mail = await self._ensure_mail()
+        if not (mail.configured or from_email):
             return False
 
         body_tpl = await self.templates.read_body(tpl)
         subject = self.renderer.subject(tpl.subject, ctx)
         body = self.renderer.body(body_tpl, ctx, is_html=tpl.is_html)
-        await self.mail.send(
+        await mail.send(
             to,
             subject,
             body,
@@ -67,10 +88,11 @@ class EmailSender:
         from_name: str | None = None,
     ) -> None:
         """Отправить письмо по уже загруженному объекту шаблона."""
+        mail = await self._ensure_mail()
         body_tpl = await self.templates.read_body(tpl)
         subject = self.renderer.subject(tpl.subject, ctx)
         body = self.renderer.body(body_tpl, ctx, is_html=tpl.is_html)
-        await self.mail.send(
+        await mail.send(
             to,
             subject,
             body,

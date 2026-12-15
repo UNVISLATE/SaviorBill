@@ -60,8 +60,11 @@ async def get_dispatcher(
     :return: ``TriggerDispatcher``.
     """
     cfg: AppConfig = request.app.state.settings
-    mail = await build_mail_svc(settings)
-    return build_dispatcher(session, settings, bus, mail, cfg)
+
+    async def _mail_factory():
+        return await build_mail_svc(settings, cfg, bus=bus, session=session)
+
+    return build_dispatcher(session, settings, bus, _mail_factory, cfg)
 
 
 __all__ = ["build_dispatcher", "get_trigger_mngr", "get_dispatcher"]

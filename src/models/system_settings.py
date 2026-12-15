@@ -18,6 +18,10 @@ from core.settings_def import SettingDef, by_key, default_defs, seed_defs
 
 # Префикс ключей кэша настроек в Valkey.
 _CACHE = "settings:"
+# Общий (shared между инстансами) negative-cache отсутствующих несекретных
+# настроек: короткий TTL, инвалидируется через set()/invalidate().
+_MISS = "settings:miss:"
+_MISS_TTL_SEC = 8
 # Короткий in-process L1-кэш только для горячих non-critical ключей (снижает
 # число Valkey roundtrip'ов на каталоге и rate-limit без задержки критичных флагов).
 _L1_TTL_SEC = 3.0
@@ -119,9 +123,19 @@ class SystemSettingsMngr:
                         cached,
                     )
                 return cached
+            missing = await self.vk.get(_MISS + key)
+            if missing is not None:
+                if use_l1:
+                    _L1_CACHE[l1_key] = (
+                        time.monotonic() + min(_L1_TTL_SEC, self.cache_ttl),
+                        _L1_MISS,
+                    )
+                return default
 
         row = await self._db_get_row(key)
         if row is None or row.value is None:
+            if not known_secret and (row is None or not row.is_secret):
+                await self.vk.set(_MISS + key, "1", ex=_MISS_TTL_SEC)
             if use_l1:
                 _L1_CACHE[l1_key] = (time.monotonic() + min(_L1_TTL_SEC, self.cache_ttl), _L1_MISS)
             return default
@@ -214,14 +228,18 @@ class SystemSettingsMngr:
             row.is_secret = is_secret
         await self.s.flush()
 
-        if is_secret or str_value is None:
+        if is_secret:
             await self.vk.delete(_CACHE + key)
+        elif str_value is None:
+            await self.vk.delete(_CACHE + key, _MISS + key)
         else:
             await self.vk.set(_CACHE + key, str_value, ex=self.cache_ttl)
+            await self.vk.delete(_MISS + key)
 
     async def invalidate(self, key: str) -> None:
         """Сбросить кэш настройки (например, после внешней правки в БД)."""
-        await self.vk.delete(_CACHE + key)
+        _L1_CACHE.pop((id(self.vk), key), None)
+        await self.vk.delete(_CACHE + key, _MISS + key)
 
     # сидинг из окружения
     async def seed_from_env(self, cfg) -> list[str]:

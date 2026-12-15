@@ -9,8 +9,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from sqlalchemy.exc import TimeoutError as SATimeoutError
+
 from services.error_logger import log_request_error
 from services.security_monitor import is_ip_banned, ban_ip
+from telemetry.metrics import db_pool_timeouts_total
 from utils.request_context import current_trace_id_ctx, generate_trace_id
 
 log = logging.getLogger("saviorbill.tracker")
@@ -44,6 +47,7 @@ class RequestTrackerMiddleware:
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
+        self._last_pool_timeout_log = 0.0
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -112,17 +116,66 @@ class RequestTrackerMiddleware:
 
             # 3. Выполнение основного обработчика запроса
             status_code = 200
+            response_started = False
 
             async def send_wrapper(message: Message) -> None:
-                nonlocal status_code
+                nonlocal status_code, response_started
                 if message["type"] == "http.response.start":
                     status_code = message["status"]
+                    response_started = True
                     headers = MutableHeaders(scope=message)
                     headers["X-Trace-Id"] = trace_id
                 await send(message)
 
             try:
                 await self.app(scope, receive, send_wrapper)
+            except SATimeoutError as exc:
+                if response_started:
+                    raise
+                duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
+                db_pool_timeouts_total.inc()
+                now_mono = time.monotonic()
+                if now_mono - self._last_pool_timeout_log >= 5.0:
+                    self._last_pool_timeout_log = now_mono
+                    log.warning(
+                        "database pool timeout: %s %s (%s) after %.1fms",
+                        request.method,
+                        request.url.path,
+                        type(exc).__name__,
+                        duration_ms,
+                    )
+                    if vk is not None:
+                        user_id, user_login, user_role = _extract_user_telemetry(request)
+                        await log_request_error(
+                            vk,
+                            status_code=503,
+                            path=request.url.path,
+                            method=request.method,
+                            client_ip=client_ip,
+                            error_detail="database pool timeout",
+                            query_params=query_params,
+                            duration_ms=duration_ms,
+                            user_agent=user_agent,
+                            referer=referer,
+                            user_id=user_id,
+                            user_login=user_login,
+                            user_role=user_role,
+                            exception_type=type(exc).__name__,
+                            trace_id=trace_id,
+                        )
+                resp = JSONResponse(
+                    status_code=503,
+                    content={
+                        "detail": "database is temporarily overloaded, retry later",
+                        "trace_id": trace_id,
+                    },
+                    headers={
+                        "X-Trace-Id": trace_id,
+                        "Retry-After": "1",
+                    },
+                )
+                await resp(scope, receive, send)
+                return
             except Exception as exc:
                 duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
                 if vk is not None:

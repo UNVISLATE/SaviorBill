@@ -93,9 +93,11 @@ class BillingExecutor:
             session, self.vk, make_secbox(self.cfg), self.cfg.SETTINGS_CACHE_TTL
         )
         bus = await self._bus(session)
-        return build_dispatcher(
-            session, settings, bus, await build_mail_svc(settings), self.cfg
-        )
+
+        async def _mail_factory():
+            return await build_mail_svc(settings, self.cfg, bus=bus, session=session)
+
+        return build_dispatcher(session, settings, bus, _mail_factory, self.cfg)
 
     async def _pay_mngr(self, session: AsyncSession) -> PayMngr:
         box = make_secbox(self.cfg)
