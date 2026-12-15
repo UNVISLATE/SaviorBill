@@ -293,7 +293,14 @@ class Worker:
                 lock_key = None
                 should_ack = False
                 try:
-                    if not verify_fields(self.cfg.BUS_SIGNING_KEY, data):
+                    if not verify_fields(
+                        self.cfg.BUS_SIGNING_KEY,
+                        data,
+                        max_skew=int(
+                            getattr(self.cfg, "BUS_SIGN_MAX_SKEW_SEC", 86_400)
+                            or 86_400
+                        ),
+                    ):
                         # Задача с неверной/отсутствующей подписью — не исполняем:
                         # подделка или рассинхронизация BUS_SIGNING_KEY между
                         # сервисами. Ack без повтора (не через _on_failure/reclaim —

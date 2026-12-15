@@ -42,7 +42,9 @@ local LOG_PREFIX = env("LUA_LOG_PREFIX", "lua:log:")
 -- billing. Пустой = подпись отключена (dev-режим, совпадает с Python-стороной).
 local SIGNING_KEY = env("BUS_SIGNING_KEY", "")
 -- Окно допустимого расхождения времени (anti-replay), см. security/sec/bus_sign.py.
-local MAX_SKEW_SEC = tonumber(env("BUS_SIGN_MAX_SKEW_SEC", "300"))
+-- Задачи могут ждать в backlog дольше 5 минут, поэтому окно freshness для
+-- потоков совпадает с допустимым временем ожидания в очереди.
+local MAX_SKEW_SEC = tonumber(env("BUS_SIGN_MAX_SKEW_SEC", "86400"))
 -- Приблизительный потолок длины lua:results.
 local RESP_MAXLEN = tonumber(env("LUA_RESP_STREAM_MAXLEN", "10000"))
 -- Персональный ключ ответа (lua:resp:{cid}); TTL должен пережить timeout

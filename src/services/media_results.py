@@ -84,7 +84,13 @@ class MediaResults:
             log.exception("media-results: xack failed for msg=%s", msg_id)
 
     async def _process_entry(self, msg_id: object, data: dict) -> None:
-        if not verify_fields(self.cfg.BUS_SIGNING_KEY, data):
+        if not verify_fields(
+            self.cfg.BUS_SIGNING_KEY,
+            data,
+            max_skew=int(
+                getattr(self.cfg, "BUS_SIGN_MAX_SKEW_SEC", 86_400) or 86_400
+            ),
+        ):
             # Результат с неверной/отсутствующей подписью — не доверяем
             # содержимому: не пишем в БД, ack и лог.
             bus_signature_rejected_total.labels(bus="media_results").inc()

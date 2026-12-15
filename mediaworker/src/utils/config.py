@@ -67,6 +67,7 @@ class Config(BaseSettings):
     # HMAC-ключ подписи сообщений media:tasks/media:results —
     # общий с billing. Пустой = подпись отключена (dev-режим).
     BUS_SIGNING_KEY: str = Field(default="")
+    BUS_SIGN_MAX_SKEW_SEC: int = Field(default=86_400)
 
     # --- Журнал тасков (наблюдаемость, независима от OTEL) ---
     # Кольцевой буфер записей на kind ("media") + TTL всего списка.

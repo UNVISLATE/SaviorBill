@@ -182,7 +182,13 @@ class BillingTaskConsumer:
         async with self._sem:
             ack = False
             try:
-                if not verify_fields(self.cfg.BUS_SIGNING_KEY, data):
+                if not verify_fields(
+                    self.cfg.BUS_SIGNING_KEY,
+                    data,
+                    max_skew=int(
+                        getattr(self.cfg, "BUS_SIGN_MAX_SKEW_SEC", 86_400) or 86_400
+                    ),
+                ):
                     bus_signature_rejected_total.labels(bus="billing_ready").inc()
                     log.warning("billing-consumer: message %s rejected (bad sig)", msg_id)
                     ack = True

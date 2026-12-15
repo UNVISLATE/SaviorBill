@@ -211,6 +211,10 @@ class AppConfig(BaseSettings):
     # отключена (dev-режим); в проде (DEBUG=false) пустое значение — fail-fast
     # (bootstrap/safety.py), т.к. без подписи стрим не является trust-boundary.
     BUS_SIGNING_KEY: str = Field(default="")
+    # Окно freshness для HMAC-подписи сообщений в очередях (streams): задача
+    # может пролежать в backlog дольше 5 минут, поэтому ts сверяется с окном
+    # ожидания очереди, а не с коротким RPC-таймаутом.
+    BUS_SIGN_MAX_SKEW_SEC: int = Field(default=86_400, ge=300, le=604_800)
 
     # Billing executor & scheduler outbox stream
     BILLING_EXECUTOR_ENABLED: bool = Field(default=True)
