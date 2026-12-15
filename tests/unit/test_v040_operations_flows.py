@@ -504,6 +504,62 @@ async def test_auto_renew_compensation_reschedules_and_emits_failure(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_service_upgrade_operation_applies_new_config(monkeypatch):
+    op = _op(
+        id=8,
+        kind=OperationKind.SERVICE_UPGRADE,
+        status=OperationStatus.PROCESSING,
+        target_id=10,
+        account_id=1,
+        request_payload={
+            "source": "balance",
+            "new_config": {"tier": {"code": "pro"}, "settings": {}},
+            "new_price": "200.00",
+            "old_config": {"tier": {"code": "basic"}},
+            "old_price": "100.00",
+        },
+    )
+    usvc = SimpleNamespace(
+        id=10,
+        account_id=1,
+        service_id=2,
+        status=UsvcStatus.ACTIVE,
+        expires_at=utc_now() + timedelta(days=1),
+        duration=3600,
+        price=Decimal("100.00"),
+        order_config={"tier": {"code": "basic"}},
+        pending_order_config=None,
+        pending_apply_at=None,
+        private_data={},
+    )
+    svc = SimpleNamespace(
+        id=2,
+        price=Decimal("100.00"),
+        duration=3600,
+        price_type=PriceType.TIERED,
+        pricing_config={},
+        delivery=Delivery.KEY,
+        is_active=True,
+        settings={},
+    )
+    acc = SimpleNamespace(id=1, login="u1", balance=Decimal("0"), bonus_balance=Decimal("0"))
+    state = State(op=op, usvc=usvc, service=svc, acc=acc)
+    ex = FakeExecutor(usvc_mngr=SimpleNamespace(schedule_auto_renew_if_enabled=AsyncMock()))
+    monkeypatch.setattr(
+        "services.service_operations.lock_account", AsyncMock(return_value=acc)
+    )
+    monkeypatch.setattr("services.service_operations.audit", AsyncMock())
+
+    await operation_flows.run_operation(ex, FakeSM(state), 8)
+
+    assert op.status == OperationStatus.SUCCEEDED
+    assert usvc.order_config == {"tier": {"code": "pro"}, "settings": {}}
+    assert usvc.price == Decimal("200.00")
+    tasks = [o for o in state.added if isinstance(o, ScheduledTaskModel)]
+    assert any(t.task_kind == "svc_expire" for t in tasks)
+
+
+@pytest.mark.asyncio
 async def test_enqueue_trigger_event_writes_transactional_outbox(monkeypatch):
     captured: dict = {}
 
