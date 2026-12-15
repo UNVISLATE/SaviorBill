@@ -46,3 +46,9 @@ deploy/Caddyfile
 deploy/setup.sh
 deploy/.env.example
 deploy/docker-compose.yml
+
+# Нужны только test-stage Dockerfile (pytest -m unit в образе); в runtime не копируются.
+!deploy/setup.sh
+!deploy/docker-compose.yml
+!deploy/.env.example
+!.dockerignore

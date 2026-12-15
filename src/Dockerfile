@@ -33,6 +33,8 @@ RUN pip install --no-cache-dir -r requirements-dev.txt
 
 COPY deploy/test/pytest.ini /app/pytest.ini
 COPY tests/ /app/tests/
+COPY deploy/docker-compose.yml deploy/setup.sh deploy/.env.example /app/deploy/
+COPY .dockerignore /app/.dockerignore
 
 ENV DB_PASS=build
 

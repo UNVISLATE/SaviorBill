@@ -51,9 +51,12 @@ def run_migrations_offline() -> None:
 def _do_run(connection) -> None:
     locked = False
     if connection.dialect.name == "postgresql":
+        # Session-level advisory lock persists across transactions; commit it
+        # immediately so it does not become the outer transaction of migrations.
         connection.execute(
             text("SELECT pg_advisory_lock(hashtext('saviorbill_alembic_migrations'))")
         )
+        connection.commit()
         locked = True
     try:
         context.configure(
@@ -61,13 +64,18 @@ def _do_run(connection) -> None:
         )
         with context.begin_transaction():
             context.run_migrations()
+        # Explicitly commit the migration transaction before releasing the lock;
+        # otherwise the rollback in finally would discard a fresh install.
+        if connection.in_transaction():
+            connection.commit()
     finally:
+        if connection.in_transaction():
+            connection.rollback()
         if locked:
-            if connection.in_transaction():
-                connection.rollback()
             connection.execute(
                 text("SELECT pg_advisory_unlock(hashtext('saviorbill_alembic_migrations'))")
             )
+            connection.commit()
 
 
 async def run_migrations_online() -> None:
