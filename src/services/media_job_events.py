@@ -71,26 +71,33 @@ class MediaJobEvents:
                 pass
             self._task = None
 
-    async def _process_entry(self, msg_id: object, data: dict) -> None:
+    async def _safe_ack(self, msg_id: object) -> None:
         try:
-            if not verify_fields(self.cfg.BUS_SIGNING_KEY, data):
-                bus_signature_rejected_total.labels(bus="media_job_events").inc()
-                log.warning(
-                    "media-job-events: сообщение %s отклонено — "
-                    "неверная подпись",
-                    msg_id,
-                )
-                return
-            with span_from_carrier("media.job_event.consume", data):
-                await self._handle(data)
-        except Exception:  # noqa: BLE001 — одна запись не валит цикл
-            log.exception("media-job-events: recording error")
-        finally:
             await self.vk.xack(
                 self.cfg.MEDIA_JOB_EVENTS_STREAM,
                 self.cfg.MEDIA_JOB_EVENTS_GROUP,
                 msg_id,
             )
+        except Exception:  # noqa: BLE001 — PEL/reclaim повторит доставку
+            log.exception("media-job-events: xack failed for msg=%s", msg_id)
+
+    async def _process_entry(self, msg_id: object, data: dict) -> None:
+        if not verify_fields(self.cfg.BUS_SIGNING_KEY, data):
+            bus_signature_rejected_total.labels(bus="media_job_events").inc()
+            log.warning(
+                "media-job-events: сообщение %s отклонено — "
+                "неверная подпись",
+                msg_id,
+            )
+            await self._safe_ack(msg_id)
+            return
+        try:
+            with span_from_carrier("media.job_event.consume", data):
+                await self._handle(data)
+        except Exception:  # noqa: BLE001 — не ack-аем ошибку обработки
+            log.exception("media-job-events: recording error msg=%s", msg_id)
+            return
+        await self._safe_ack(msg_id)
 
     async def _reclaim_pending(self, consumer: str) -> None:
         """Забрать зависшие в PEL события джоб после перезапуска/сбоя."""

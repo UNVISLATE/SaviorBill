@@ -67,6 +67,6 @@ async def test_fulfill_skips_when_payment_left_paid():
     await mngr._fulfill(payment, None, Decimal("10"))
 
     session.get.assert_awaited_once_with(
-        UserPaymentsModel, 1, with_for_update=True
+        UserPaymentsModel, 1, populate_existing=True, with_for_update=True
     )
     session.scalar.assert_not_awaited()

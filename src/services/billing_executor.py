@@ -830,7 +830,7 @@ class BillingExecutor:
         ):
             return
         acc = await lock_account(session, row.account_id)
-        usvc = await session.get(UserServicesModel, usvc_id, with_for_update=True)
+        usvc = await session.get(UserServicesModel, usvc_id, populate_existing=True, with_for_update=True)
         if (
             usvc is None
             or usvc.status != UsvcStatus.FAILED
@@ -1134,7 +1134,7 @@ class BillingExecutor:
         if row is None or row.status != UsvcStatus.PROVISIONING:
             return
         acc = await lock_account(session, row.account_id)
-        usvc = await session.get(UserServicesModel, usvc_id, with_for_update=True)
+        usvc = await session.get(UserServicesModel, usvc_id, populate_existing=True, with_for_update=True)
         if usvc is None or usvc.status != UsvcStatus.PROVISIONING or acc is None:
             return
 
@@ -1344,7 +1344,7 @@ class BillingExecutor:
         if row.status in (UsvcStatus.CANCELLED, UsvcStatus.EXPIRED, UsvcStatus.FAILED):
             return
         acc = await lock_account(session, row.account_id)
-        usvc = await session.get(UserServicesModel, usvc_id, with_for_update=True)
+        usvc = await session.get(UserServicesModel, usvc_id, populate_existing=True, with_for_update=True)
         if (
             usvc is None
             or usvc.pending_order_config is None
@@ -1395,7 +1395,7 @@ class BillingExecutor:
         if row is None or not getattr(row, "auto_renew", False):
             return
         acc = await lock_account(session, row.account_id)
-        usvc = await session.get(UserServicesModel, usvc_id, with_for_update=True)
+        usvc = await session.get(UserServicesModel, usvc_id, populate_existing=True, with_for_update=True)
         if usvc is None or acc is None or not getattr(usvc, "auto_renew", False):
             return
         if usvc.status != UsvcStatus.ACTIVE:
@@ -1499,7 +1499,7 @@ class BillingExecutor:
         self, session: AsyncSession, usvc: UserServicesModel
     ) -> None:
         locked = (
-            await session.get(UserServicesModel, usvc.id, with_for_update=True)
+            await session.get(UserServicesModel, usvc.id, populate_existing=True, with_for_update=True)
             if hasattr(session, "get")
             else None
         )

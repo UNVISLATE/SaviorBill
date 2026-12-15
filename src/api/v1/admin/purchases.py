@@ -328,7 +328,7 @@ async def refund_payment(
     acc: UserModel = Depends(get_current_acc),
     vk: Valkey = Depends(get_valkey_client),
 ) -> PaymentAdmin:
-    pay = await session.get(UserPaymentsModel, payment_id, with_for_update=True)
+    pay = await session.get(UserPaymentsModel, payment_id, populate_existing=True, with_for_update=True)
     if pay is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "payment not found")
 

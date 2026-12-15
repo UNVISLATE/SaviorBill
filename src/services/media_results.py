@@ -73,41 +73,43 @@ class MediaResults:
                 pass
             self._task = None
 
-    async def _process_entry(self, msg_id: object, data: dict) -> None:
+    async def _safe_ack(self, msg_id: object) -> None:
         try:
-            if not verify_fields(self.cfg.BUS_SIGNING_KEY, data):
-                # Результат с неверной/отсутствующей подписью — не
-                # доверяем содержимому: подделка
-                # или рассинхронизация BUS_SIGNING_KEY между
-                # сервисами. Не пишем в БД, просто ack и лог.
-                bus_signature_rejected_total.labels(bus="media_results").inc()
-                log.warning(
-                    "media-results: сообщение %s отклонено — "
-                    "неверная подпись",
-                    msg_id,
-                )
-                await self.vk.xack(
-                    self.cfg.MEDIA_RESULT_STREAM,
-                    self.cfg.MEDIA_RESULT_GROUP,
-                    msg_id,
-                )
-                return
-            with span_from_carrier("media.result.consume", data):
-                await self._handle(msg_id, data)
             await self.vk.xack(
                 self.cfg.MEDIA_RESULT_STREAM,
                 self.cfg.MEDIA_RESULT_GROUP,
                 msg_id,
             )
+        except Exception:  # noqa: BLE001 — claim не снимаем, PEL повторит
+            log.exception("media-results: xack failed for msg=%s", msg_id)
+
+    async def _process_entry(self, msg_id: object, data: dict) -> None:
+        if not verify_fields(self.cfg.BUS_SIGNING_KEY, data):
+            # Результат с неверной/отсутствующей подписью — не доверяем
+            # содержимому: не пишем в БД, ack и лог.
+            bus_signature_rejected_total.labels(bus="media_results").inc()
+            log.warning(
+                "media-results: сообщение %s отклонено — неверная подпись",
+                msg_id,
+            )
+            await self._safe_ack(msg_id)
+            return
+        try:
+            with span_from_carrier("media.result.consume", data):
+                await self._handle(msg_id, data)
         except Exception:  # noqa: BLE001 — одна запись не валит цикл
-            log.exception("media-results: recording error")
-            exhausted = await self._on_failure(msg_id, data)
-            if exhausted:
-                await self.vk.xack(
-                    self.cfg.MEDIA_RESULT_STREAM,
-                    self.cfg.MEDIA_RESULT_GROUP,
-                    msg_id,
+            log.exception("media-results: recording error msg=%s", msg_id)
+            try:
+                exhausted = await self._on_failure(msg_id, data)
+            except Exception:  # noqa: BLE001 — оставляем в PEL
+                log.exception(
+                    "media-results: failed to record failure msg=%s", msg_id
                 )
+                return
+            if exhausted:
+                await self._safe_ack(msg_id)
+            return
+        await self._safe_ack(msg_id)
 
     async def _reclaim_pending(self, consumer: str) -> None:
         """Повторно забрать зависшие в PEL сообщения после временного сбоя."""

@@ -449,7 +449,7 @@ class PayMngr:
         # Перечитываем и блокируем платёж перед мутацией: пока мы ждали
         # ответ скрипта (сеть), его мог обработать параллельный
         # callback/recheck/refund.
-        payment = await self.s.get(UserPaymentsModel, payment.id, with_for_update=True)
+        payment = await self.s.get(UserPaymentsModel, payment.id, populate_existing=True, with_for_update=True)
         if payment.status in (
             PayStatus.PAID,
             PayStatus.FAILED,
@@ -500,7 +500,7 @@ class PayMngr:
         if payment.target != PayTarget.SERVICE or payment.user_svc_id is None:
             return
         usvc = await self.s.get(
-            UserServicesModel, payment.user_svc_id, with_for_update=True
+            UserServicesModel, payment.user_svc_id, populate_existing=True, with_for_update=True
         )
         if usvc is None or usvc.status not in (UsvcStatus.PENDING, UsvcStatus.FAILED):
             return
@@ -603,7 +603,7 @@ class PayMngr:
 
         # Как и в recheck — блокируем и перечитываем статус перед мутацией
         # (сеть к провайдеру уже отработала без удержания лока).
-        payment = await self.s.get(UserPaymentsModel, payment.id, with_for_update=True)
+        payment = await self.s.get(UserPaymentsModel, payment.id, populate_existing=True, with_for_update=True)
         if payment.status != PayStatus.REFUNDING:
             return payment  # уже обработан конкурентным запросом — идемпотентно
 
@@ -1117,7 +1117,7 @@ class PayMngr:
         платежа запрещено.
         """
         payment = await self.s.get(
-            UserPaymentsModel, payment_id, with_for_update=True
+            UserPaymentsModel, payment_id, populate_existing=True, with_for_update=True
         )
         if payment is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "payment not found")
@@ -1140,7 +1140,7 @@ class PayMngr:
         usvc = None
         if payment.user_svc_id:
             usvc = await self.s.get(
-                UserServicesModel, payment.user_svc_id, with_for_update=True
+                UserServicesModel, payment.user_svc_id, populate_existing=True, with_for_update=True
             )
             if usvc is not None and usvc.status in (
                 UsvcStatus.ACTIVE,
@@ -1205,7 +1205,7 @@ class PayMngr:
         # уже ушёл в REFUNDING/REVIEW, выдача не начинается.
         if hasattr(payment, "_sa_instance_state"):
             locked = await self.s.get(
-                UserPaymentsModel, payment.id, with_for_update=True
+                UserPaymentsModel, payment.id, populate_existing=True, with_for_update=True
             )
             if locked is None:
                 return
@@ -1214,7 +1214,7 @@ class PayMngr:
                 return
         if payment.target == PayTarget.SERVICE and payment.user_svc_id:
             usvc = await self.s.get(
-                UserServicesModel, payment.user_svc_id, with_for_update=True
+                UserServicesModel, payment.user_svc_id, populate_existing=True, with_for_update=True
             )
             if usvc is None:
                 await self._handle_missing_service(

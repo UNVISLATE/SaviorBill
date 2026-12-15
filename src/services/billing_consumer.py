@@ -192,10 +192,21 @@ class BillingTaskConsumer:
                 log.exception("billing-consumer: unhandled error for msg=%s", msg_id)
                 try:
                     task_id = int(data.get("task_id") or "")
+                    msg_version = int(data.get("version") or 1)
                 except ValueError:
                     task_id = None
+                    msg_version = None
                 if task_id is not None:
-                    ack = await self._handle_failure(task_id, exc)
+                    try:
+                        ack = await self._handle_failure(
+                            task_id, exc, msg_version=msg_version
+                        )
+                    except Exception:  # noqa: BLE001
+                        log.exception(
+                            "billing-consumer: failure handler crashed for msg=%s",
+                            msg_id,
+                        )
+                        ack = False
                 else:
                     # Cron/мусор без задачи: повтор не поможет, фиксируем как обработанное.
                     ack = True
@@ -256,6 +267,11 @@ class BillingTaskConsumer:
                     return True
 
                 task.status = "processing"
+                task.locked_until = utc_now() + timedelta(
+                    seconds=max(
+                        30, int(getattr(self.cfg, "BILLING_TASK_LEASE_SEC", 180))
+                    )
+                )
                 task.updated_at = utc_now()
                 await session.flush()
 
@@ -275,7 +291,9 @@ class BillingTaskConsumer:
                 await session.commit()
         except Exception as exc:  # noqa: BLE001
             log.exception("billing-consumer: task %s (%s) failed", task_id, task_kind)
-            return await self._handle_failure(task_id, exc)
+            return await self._handle_failure(
+                task_id, exc, msg_version=msg_version
+            )
 
         if media_deletes:
             bus = self.executor.media_bus()
@@ -367,7 +385,9 @@ class BillingTaskConsumer:
                 stored_kind,
                 ref_id,
             )
-            return await self._handle_failure(task_id, exc)
+            return await self._handle_failure(
+                task_id, exc, msg_version=msg_version
+            )
         finally:
             heartbeat.cancel()
             await asyncio.gather(heartbeat, return_exceptions=True)
@@ -389,10 +409,11 @@ class BillingTaskConsumer:
                     task.last_error = None
                     task.updated_at = utc_now()
                     await session.commit()
-        except Exception:  # noqa: BLE001 - lease recovery will retry
+        except Exception:  # noqa: BLE001 - leave in PEL; lease recovery will retry
             log.exception(
-                "billing-consumer: failed to finalize delivery task=%s", task_id
+                "billing-consumer: failed to finalize split task=%s", task_id
             )
+            return False
         return True
 
     async def _handle_cron(self, task_kind: str) -> None:
@@ -442,8 +463,11 @@ class BillingTaskConsumer:
         log.warning("billing-consumer: unknown task_kind=%s ref_id=%s", task_kind, ref_id)
         return []
 
-    async def _handle_failure(self, task_id: int, exc: Exception) -> bool:
+    async def _handle_failure(
+        self, task_id: int, exc: Exception, *, msg_version: int | None = None
+    ) -> bool:
         err_text = f"{type(exc).__name__}: {exc}"[:1000]
+        dlq_payload: dict | None = None
         try:
             async with self.sm() as session:
                 task = await session.scalar(
@@ -452,6 +476,13 @@ class BillingTaskConsumer:
                     .with_for_update()
                 )
                 if task is None:
+                    return True
+                # Терминальную/уже перепланированную задачу не трогаем: ошибка
+                # post-commit side-effect или устаревшего сообщения не должна
+                # возвращать done/dead-задачу в retry.
+                if task.status not in ("dispatched", "processing", "pending"):
+                    return True
+                if msg_version is not None and task.version != msg_version:
                     return True
                 task.attempts += 1
                 task.last_error = err_text
@@ -462,42 +493,53 @@ class BillingTaskConsumer:
 
                 if task.attempts >= task.max_attempts:
                     task.status = "dead"
-                    await self.vk.xadd(
-                        self.cfg.BILLING_QUEUE_DLQ,
-                        {
-                            "task_id": str(task.id),
-                            "dedup_key": task.dedup_key or "",
-                            "task_kind": task.task_kind,
-                            "ref_id": str(task.ref_id or ""),
-                            "member": task.dedup_key or f"task:{task.id}",
-                            "attempts": str(task.attempts),
-                            "error": err_text,
-                            "at": now.isoformat(),
-                        },
-                        maxlen=1000,
-                        approximate=True,
-                    )
-                    try:
-                        await audit(
-                            session,
-                            action="tasks.dlq.enqueued",
-                            target_type="dlq",
-                            target_id=task.dedup_key or str(task.id),
-                            result="warn",
-                            meta={"task_id": task.id, "attempts": task.attempts, "queue": "billing"},
-                        )
-                    except Exception:  # noqa: BLE001
-                        log.exception("billing-consumer: failed to audit DLQ")
+                    dlq_payload = {
+                        "task_id": str(task.id),
+                        "dedup_key": task.dedup_key or "",
+                        "task_kind": task.task_kind,
+                        "ref_id": str(task.ref_id or ""),
+                        "member": task.dedup_key or f"task:{task.id}",
+                        "attempts": str(task.attempts),
+                        "error": err_text,
+                        "at": now.isoformat(),
+                    }
                 else:
                     backoff = _RETRY_BASE_SEC * (2 ** min(task.attempts - 1, 5))
                     task.status = "pending"
                     task.run_at = now + timedelta(seconds=backoff)
+                    await session.commit()
+                    return True
 
+                try:
+                    await audit(
+                        session,
+                        action="tasks.dlq.enqueued",
+                        target_type="dlq",
+                        target_id=task.dedup_key or str(task.id),
+                        result="warn",
+                        meta={"task_id": task.id, "attempts": task.attempts, "queue": "billing"},
+                    )
+                except Exception:  # noqa: BLE001
+                    log.exception("billing-consumer: failed to audit DLQ")
                 await session.commit()
-            return True
         except Exception:  # noqa: BLE001
             log.exception("billing-consumer: failed to persist failure for task=%s", task_id)
             return False
+
+        if dlq_payload is not None:
+            try:
+                await self.vk.xadd(
+                    self.cfg.BILLING_QUEUE_DLQ,
+                    dlq_payload,
+                    maxlen=1000,
+                    approximate=True,
+                )
+            except Exception:  # noqa: BLE001 - not acked; will be retried/reclaimed
+                log.exception(
+                    "billing-consumer: failed to publish DLQ task=%s", task_id
+                )
+                return False
+        return True
 
 
 __all__ = ["BillingTaskConsumer"]
