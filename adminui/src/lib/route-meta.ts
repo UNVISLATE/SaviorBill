@@ -29,6 +29,8 @@ export const routeMeta: RouteMeta[] = [
   { path: "/orders", title: "Заказы" },
   { path: "/purchases", title: "Платежи" },
   { path: "/promo", title: "Промокоды" },
+  { path: "/operations", title: "Очередь" },
+  { path: "/operations/jobs", title: "Асинхронные операции" },
 
   { path: "/providers", title: "Провайдеры" },
   { path: "/providers/payment", title: "Платежи" },

@@ -9,6 +9,12 @@ import { useAuth } from "@/hooks/use-auth"
 import { useProfileDialog } from "@/hooks/use-profile-dialog"
 import { useInstanceCurrency } from "@/lib/currency"
 import { useDataTableQuery } from "@/hooks/use-data-table"
+import {
+  isOperationActive,
+  OPERATION_STATUS_VARIANT,
+  useAsyncOperation,
+  type AsyncOperationJob,
+} from "@/hooks/use-async-operation"
 import { DataTable, type DataTableColumn } from "@/components/data-table/DataTable"
 import { UserPickerDialog } from "@/components/users/UserPickerDialog"
 import { TabbedDialog } from "@/components/common/TabbedDialog"
@@ -32,6 +38,7 @@ interface Order {
   service_id: number
   account_id: number
   payment_id: number | null
+  operation_id?: number | null
   status: string
   price: string
   discount: string
@@ -64,30 +71,67 @@ const STATUS_VARIANT: Record<string, "default" | "outline" | "destructive" | "se
   cancelled: "destructive",
 }
 
-function OrderDetailDialog({ order, onOpenChange }: { order: Order; onOpenChange: (v: boolean) => void }) {
+function OrderDetailDialog({
+  order: initialOrder,
+  onOpenChange,
+}: {
+  order: Order
+  onOpenChange: (v: boolean) => void
+}) {
   const [activeTab, setActiveTab] = useState<string>("info")
+  const [opId, setOpId] = useState<number | null>(null)
   const { openUserProfile } = useProfileDialog()
   const { symbol } = useInstanceCurrency()
   const { can } = useAuth()
   const qc = useQueryClient()
 
+  const { data: liveOrder } = useQuery<Order>({
+    queryKey: ["admin-order", initialOrder.id],
+    queryFn: async () =>
+      (await api.get<Order>(`/v1/admin/orders/${initialOrder.id}`)).data,
+    initialData: initialOrder,
+    refetchInterval: (q) => {
+      const status = (q.state.data ?? initialOrder).status
+      return status === "pending" || status === "provisioning" ? 1500 : false
+    },
+  })
+  const order = liveOrder ?? initialOrder
+  const op = useAsyncOperation(opId, [
+    ["admin-orders"],
+    ["admin-order", initialOrder.id],
+    ["admin-order-direct", String(initialOrder.id)],
+    ["admin-operation-jobs"],
+  ])
+  const opRunning = opId != null && (op.data ? isOperationActive(op.data.status) : true)
+
+  const invalidateOrder = () => {
+    void qc.invalidateQueries({ queryKey: ["admin-orders"] })
+    void qc.invalidateQueries({ queryKey: ["admin-order", initialOrder.id] })
+    void qc.invalidateQueries({ queryKey: ["admin-order-direct", String(initialOrder.id)] })
+  }
+
   const action = useMutation({
     mutationFn: async (name: "stop" | "start" | "freeze" | "unfreeze") =>
-      api.post(`/v1/admin/orders/${order.id}/action`, { action: name }),
-    onSuccess: () => {
-      toastSuccess("Действие выполнено")
-      void qc.invalidateQueries({ queryKey: ["admin-orders"] })
-      onOpenChange(false)
+      (
+        await api.post<AsyncOperationJob>(`/v1/admin/orders/${initialOrder.id}/action`, {
+          action: name,
+        })
+      ).data,
+    onSuccess: (result) => {
+      setOpId(result.id)
+      toastSuccess("Действие поставлено в очередь")
+      invalidateOrder()
     },
     onError: (e: unknown) => toastError("Не удалось выполнить действие", getErrorDetail(e)),
   })
 
   const retry = useMutation({
-    mutationFn: async () => api.post(`/v1/admin/orders/${order.id}/retry`),
-    onSuccess: () => {
-      toastSuccess("Повтор выдачи запланирован")
-      void qc.invalidateQueries({ queryKey: ["admin-orders"] })
-      onOpenChange(false)
+    mutationFn: async () =>
+      (await api.post<AsyncOperationJob>(`/v1/admin/orders/${initialOrder.id}/retry`)).data,
+    onSuccess: (result) => {
+      setOpId(result.id)
+      toastSuccess("Повтор выдачи поставлен в очередь")
+      invalidateOrder()
     },
     onError: (e: unknown) => toastError("Не удалось повторить выдачу", getErrorDetail(e)),
   })
@@ -230,6 +274,18 @@ function OrderDetailDialog({ order, onOpenChange }: { order: Order; onOpenChange
             </div>
           )}
 
+          {opId != null && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border/80 bg-card/60 p-3 text-xs">
+              <span className="text-muted-foreground">Операция #{opId}:</span>
+              <Badge variant={OPERATION_STATUS_VARIANT[op.data?.status ?? "pending"] ?? "outline"}>
+                {op.data?.status ?? "pending"}
+              </Badge>
+              {op.data?.error_message && (
+                <span className="text-destructive">{op.data.error_message}</span>
+              )}
+            </div>
+          )}
+
           {canAct && ["failed", "provisioning", "active", "stopped", "frozen"].includes(order.status) && (
             <div className="rounded-xl border border-border/80 bg-card/60 p-4 space-y-3">
               <span className="text-xs text-muted-foreground font-medium block">Действия</span>
@@ -239,7 +295,7 @@ function OrderDetailDialog({ order, onOpenChange }: { order: Order; onOpenChange
                     size="sm"
                     variant="outline"
                     onClick={() => retry.mutate()}
-                    disabled={retry.isPending}
+                    disabled={retry.isPending || opRunning}
                   >
                     <RefreshCw className={retry.isPending ? "size-3.5 animate-spin" : "size-3.5"} />
                     Повторить выдачу
@@ -250,7 +306,7 @@ function OrderDetailDialog({ order, onOpenChange }: { order: Order; onOpenChange
                     size="sm"
                     variant="outline"
                     onClick={() => retry.mutate()}
-                    disabled={retry.isPending}
+                    disabled={retry.isPending || opRunning}
                   >
                     <RefreshCw className={retry.isPending ? "size-3.5 animate-spin" : "size-3.5"} />
                     Проверить создание
@@ -258,21 +314,21 @@ function OrderDetailDialog({ order, onOpenChange }: { order: Order; onOpenChange
                 )}
                 {order.status === "active" && (
                   <>
-                    <Button size="sm" variant="outline" onClick={() => action.mutate("stop")} disabled={action.isPending}>
+                    <Button size="sm" variant="outline" onClick={() => action.mutate("stop")} disabled={action.isPending || opRunning}>
                       <Pause className="size-3.5" /> Остановить
                     </Button>
-                    <Button size="sm" variant="outline" onClick={() => action.mutate("freeze")} disabled={action.isPending}>
+                    <Button size="sm" variant="outline" onClick={() => action.mutate("freeze")} disabled={action.isPending || opRunning}>
                       <Snowflake className="size-3.5" /> Заморозить
                     </Button>
                   </>
                 )}
                 {order.status === "stopped" && (
-                  <Button size="sm" variant="outline" onClick={() => action.mutate("start")} disabled={action.isPending}>
+                  <Button size="sm" variant="outline" onClick={() => action.mutate("start")} disabled={action.isPending || opRunning}>
                     <Play className="size-3.5" /> Запустить
                   </Button>
                 )}
                 {order.status === "frozen" && (
-                  <Button size="sm" variant="outline" onClick={() => action.mutate("unfreeze")} disabled={action.isPending}>
+                  <Button size="sm" variant="outline" onClick={() => action.mutate("unfreeze")} disabled={action.isPending || opRunning}>
                     <Play className="size-3.5" /> Разморозить
                   </Button>
                 )}
@@ -326,10 +382,11 @@ function GrantServiceDialog({ open, onOpenChange }: { open: boolean; onOpenChang
         charge,
       }),
     onSuccess: () => {
-      toastSuccess("Услуга выдана")
+      toastSuccess("Заказ создан, выдача поставлена в очередь")
       onOpenChange(false)
       reset()
       void qc.invalidateQueries({ queryKey: ["admin-orders"] })
+      void qc.invalidateQueries({ queryKey: ["admin-operation-jobs"] })
     },
     onError: (e: unknown) => toastError("Не удалось выдать услугу", getErrorDetail(e)),
   })

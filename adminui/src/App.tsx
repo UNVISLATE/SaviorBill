@@ -29,6 +29,7 @@ const MediaLibraryPage = lazy(() => import("@/pages/media/MediaLibraryPage").the
 const OrdersPage = lazy(() => import("@/pages/orders/OrdersPage").then((m) => ({ default: m.OrdersPage })))
 const PurchasesPage = lazy(() => import("@/pages/purchases/PurchasesPage").then((m) => ({ default: m.PurchasesPage })))
 const OperationsPage = lazy(() => import("@/pages/operations/OperationsPage").then((m) => ({ default: m.OperationsPage })))
+const AsyncOperationsPage = lazy(() => import("@/pages/operations/AsyncOperationsPage").then((m) => ({ default: m.AsyncOperationsPage })))
 const PromoPage = lazy(() => import("@/pages/promo/PromoPage").then((m) => ({ default: m.PromoPage })))
 const TriggersPage = lazy(() => import("@/pages/triggers/TriggersPage").then((m) => ({ default: m.TriggersPage })))
 const EmailTemplatesPage = lazy(() => import("@/pages/email/EmailTemplatesPage").then((m) => ({ default: m.EmailTemplatesPage })))
@@ -88,6 +89,7 @@ export function App() {
                 <Route path="/orders" element={<OrdersPage />} />
                 <Route path="/purchases" element={<PurchasesPage />} />
                 <Route path="/operations" element={<OperationsPage />} />
+                <Route path="/operations/jobs" element={<AsyncOperationsPage />} />
                 <Route path="/promo" element={<PromoPage />} />
                 <Route path="/triggers" element={<TriggersPage />} />
                 <Route path="/emailtemplate" element={<EmailTemplatesPage />} />

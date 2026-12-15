@@ -1,11 +1,16 @@
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ExternalLink, RefreshCw, Undo2 } from "lucide-react"
+import { ExternalLink, RefreshCw, Undo2, Wallet } from "lucide-react"
 
 import { api } from "@/api/api.ts"
 import { getErrorDetail } from "@/lib/api-error.ts"
 import { useAuth } from "@/hooks/use-auth"
 import { useDataTableQuery } from "@/hooks/use-data-table"
+import {
+  OPERATION_STATUS_VARIANT,
+  useAsyncOperation,
+  type AsyncOperationJob,
+} from "@/hooks/use-async-operation"
 import { DataTable, type DataTableColumn } from "@/components/data-table/DataTable"
 import { Badge } from "@/components/shadsnui/badge"
 import { Button, buttonVariants } from "@/components/shadsnui/button"
@@ -35,6 +40,7 @@ interface Payment {
   private_data: Record<string, unknown>
   payment_url: string | null
   check_available: boolean
+  operation_id?: number | null
   created_at: string
 }
 
@@ -71,30 +77,75 @@ const STATUS_VARIANT: Record<string, "default" | "outline" | "destructive" | "se
   cancelled: "outline",
 }
 
-function PaymentDetailDialog({ payment, onOpenChange }: { payment: Payment; onOpenChange: (v: boolean) => void }) {
+function PaymentDetailDialog({
+  payment: initialPayment,
+  onOpenChange,
+}: {
+  payment: Payment
+  onOpenChange: (v: boolean) => void
+}) {
   const { can } = useAuth()
   const qc = useQueryClient()
   const canRecheck = can("purchases.recheck")
   const canRefund = can("purchases.refund")
+  const [opId, setOpId] = useState<number | null>(null)
+
+  const { data: livePayment } = useQuery<Payment>({
+    queryKey: ["admin-payment", initialPayment.id],
+    queryFn: async () =>
+      (await api.get<Payment>(`/v1/admin/purchases/${initialPayment.id}`)).data,
+    initialData: initialPayment,
+    refetchInterval: (q) => {
+      const status = q.state.data?.status
+      return status === "pending" || status === "refunding" ? 2000 : false
+    },
+  })
+  const payment = livePayment ?? initialPayment
+  const op = useAsyncOperation(opId, [
+    ["admin-payments"],
+    ["admin-payment", initialPayment.id],
+    ["admin-operation-jobs"],
+  ])
 
   const recheck = useMutation({
-    mutationFn: async () => api.post(`/v1/admin/purchases/${payment.id}/recheck`),
-    onSuccess: () => {
-      toastSuccess("Статус платежа обновлён")
+    mutationFn: async () =>
+      (await api.post<AsyncOperationJob>(`/v1/admin/purchases/${payment.id}/recheck`)).data,
+    onSuccess: (result) => {
+      setOpId(result.id)
+      toastSuccess("Проверка платежа поставлена в очередь")
       void qc.invalidateQueries({ queryKey: ["admin-payments"] })
-      onOpenChange(false)
+      void qc.invalidateQueries({ queryKey: ["admin-payment", initialPayment.id] })
     },
     onError: (e: unknown) => toastError("Не удалось проверить платёж", getErrorDetail(e)),
   })
 
   const refund = useMutation({
-    mutationFn: async () => api.post(`/v1/admin/purchases/${payment.id}/refund`),
-    onSuccess: () => {
-      toastSuccess("Возврат оформлен")
+    mutationFn: async () =>
+      (await api.post<AsyncOperationJob>(`/v1/admin/purchases/${payment.id}/refund`)).data,
+    onSuccess: (result) => {
+      setOpId(result.id)
+      toastSuccess("Возврат через провайдера поставлен в очередь")
       void qc.invalidateQueries({ queryKey: ["admin-payments"] })
-      onOpenChange(false)
+      void qc.invalidateQueries({ queryKey: ["admin-payment", initialPayment.id] })
     },
     onError: (e: unknown) => toastError("Не удалось оформить возврат", getErrorDetail(e)),
+  })
+
+  const refundToBalance = useMutation({
+    mutationFn: async () =>
+      (
+        await api.post<AsyncOperationJob>(
+          `/v1/admin/purchases/${payment.id}/refund-to-balance`,
+        )
+      ).data,
+    onSuccess: (result) => {
+      setOpId(result.id)
+      toastSuccess("Возврат на баланс поставлен в очередь")
+      void qc.invalidateQueries({ queryKey: ["admin-payments"] })
+      void qc.invalidateQueries({ queryKey: ["admin-payment", initialPayment.id] })
+    },
+    onError: (e: unknown) =>
+      toastError("Не удалось вернуть на баланс", getErrorDetail(e)),
   })
 
   return (
@@ -148,6 +199,12 @@ function PaymentDetailDialog({ payment, onOpenChange }: { payment: Payment; onOp
               <p className="text-xs text-muted-foreground">ID у провайдера</p>
               <p className="truncate font-mono text-xs">{payment.external_id ?? "—"}</p>
             </div>
+            {payment.operation_id != null && (
+              <div>
+                <p className="text-xs text-muted-foreground">Операция</p>
+                <p className="font-mono text-xs">#{payment.operation_id}</p>
+              </div>
+            )}
             {payment.payment_url && (
               <div className="col-span-2">
                 <p className="text-xs text-muted-foreground">Ссылка на оплату</p>
@@ -168,6 +225,17 @@ function PaymentDetailDialog({ payment, onOpenChange }: { payment: Payment; onOp
               {JSON.stringify(payment.private_data, null, 2)}
             </pre>
           </div>
+          {opId != null && (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs">
+              <span className="text-muted-foreground">Операция #{opId}:</span>
+              <Badge variant={OPERATION_STATUS_VARIANT[op.data?.status ?? "pending"] ?? "outline"}>
+                {op.data?.status ?? "pending"}
+              </Badge>
+              {op.data?.error_message && (
+                <span className="text-destructive">{op.data.error_message}</span>
+              )}
+            </div>
+          )}
         </div>
         <DialogFooter>
           {payment.status === "pending" && payment.payment_url && (
@@ -190,6 +258,17 @@ function PaymentDetailDialog({ payment, onOpenChange }: { payment: Payment; onOp
               <Undo2 className="size-4" /> Возврат
             </Button>
           )}
+          {canRefund &&
+            payment.target === "service" &&
+            (payment.status === "paid" || payment.status === "review") && (
+              <Button
+                variant="outline"
+                disabled={refundToBalance.isPending}
+                onClick={() => refundToBalance.mutate()}
+              >
+                <Wallet className="size-4" /> На баланс
+              </Button>
+            )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

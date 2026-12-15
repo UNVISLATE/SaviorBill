@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
+import { Link } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Ban,
@@ -15,12 +16,18 @@ import { api } from "@/api/api.ts"
 import { getErrorDetail, getErrorStatus } from "@/lib/api-error.ts"
 import { useAuth } from "@/hooks/use-auth"
 import { useOperationsSocketConnected } from "@/hooks/use-admin-operations-feed"
+import {
+  isOperationActive,
+  OPERATION_STATUS_VARIANT,
+  useAsyncOperation,
+  type AsyncOperationJob,
+} from "@/hooks/use-async-operation"
 import { useProfileDialog } from "@/hooks/use-profile-dialog"
 import { useDataTableQuery } from "@/hooks/use-data-table"
 import { DataTable, type DataTableColumn } from "@/components/data-table/DataTable"
 import { DataPropertySheet } from "@/components/common/DataPropertySheet"
 import { Badge } from "@/components/shadsnui/badge"
-import { Button } from "@/components/shadsnui/button"
+import { Button, buttonVariants } from "@/components/shadsnui/button"
 import { Checkbox } from "@/components/shadsnui/checkbox"
 import { TabbedDialog } from "@/components/common/TabbedDialog"
 import {
@@ -448,6 +455,13 @@ export function OperationsPage() {
   const [resolution, setResolution] = useState("resolved")
   const [tab, setTab] = useState("general")
   const [showClosed, setShowClosed] = useState(false)
+  const [activeOpId, setActiveOpId] = useState<number | null>(null)
+  const activeOp = useAsyncOperation(activeOpId, [
+    ["admin-operations"],
+    ["admin-operations-summary"],
+    ["admin-payments"],
+    ["admin-operation-jobs"],
+  ])
   const canResolve = can("operations.resolve")
   const canRecheck = can("purchases.recheck")
   const canRefund = can("purchases.refund")
@@ -489,6 +503,7 @@ export function OperationsPage() {
     void qc.invalidateQueries({ queryKey: ["admin-operations"] })
     void qc.invalidateQueries({ queryKey: ["admin-operations-summary"] })
     void qc.invalidateQueries({ queryKey: ["admin-payments"] })
+    void qc.invalidateQueries({ queryKey: ["admin-operation-jobs"] })
   }
 
   const refreshSelected = async (taskId: number) => {
@@ -502,6 +517,13 @@ export function OperationsPage() {
       }
     }
   }
+
+  const activeOpStatus = activeOp.data?.status
+  useEffect(() => {
+    if (activeOpId == null || !activeOpStatus || isOperationActive(activeOpStatus)) return
+    if (selected) void refreshSelected(selected.id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeOpId, activeOpStatus])
 
   const resolve = useMutation({
     mutationFn: async ({ task, resolution: res, notes: n }: ResolveActionVars) =>
@@ -534,33 +556,45 @@ export function OperationsPage() {
 
   const recheck = useMutation({
     mutationFn: async ({ paymentId }: PaymentActionVars) =>
-      api.post(`/v1/admin/purchases/${paymentId}/recheck`),
-    onSuccess: async () => {
-      toastSuccess("Платёж перепроверен")
+      (
+        await api.post<AsyncOperationJob>(
+          `/v1/admin/purchases/${paymentId}/recheck`,
+        )
+      ).data,
+    onSuccess: (op) => {
+      setActiveOpId(op.id)
+      toastSuccess("Проверка платежа поставлена в очередь")
       invalidate()
-      if (selected) await refreshSelected(selected.id)
     },
     onError: (e: unknown) => toastError("Не удалось проверить платёж", getErrorDetail(e)),
   })
 
   const refund = useMutation({
     mutationFn: async ({ paymentId }: PaymentActionVars) =>
-      api.post(`/v1/admin/purchases/${paymentId}/refund`),
-    onSuccess: async () => {
-      toastSuccess("Возврат через провайдера инициирован")
+      (
+        await api.post<AsyncOperationJob>(
+          `/v1/admin/purchases/${paymentId}/refund`,
+        )
+      ).data,
+    onSuccess: (op) => {
+      setActiveOpId(op.id)
+      toastSuccess("Возврат через провайдера поставлен в очередь")
       invalidate()
-      if (selected) await refreshSelected(selected.id)
     },
     onError: (e: unknown) => toastError("Не удалось оформить возврат", getErrorDetail(e)),
   })
 
   const refundToBalance = useMutation({
     mutationFn: async ({ paymentId }: PaymentActionVars) =>
-      api.post(`/v1/admin/purchases/${paymentId}/refund-to-balance`),
-    onSuccess: async () => {
-      toastSuccess("Средства зачислены на баланс")
+      (
+        await api.post<AsyncOperationJob>(
+          `/v1/admin/purchases/${paymentId}/refund-to-balance`,
+        )
+      ).data,
+    onSuccess: (op) => {
+      setActiveOpId(op.id)
+      toastSuccess("Возврат на баланс поставлен в очередь")
       invalidate()
-      if (selected) await refreshSelected(selected.id)
     },
     onError: (e: unknown) =>
       toastError("Не удалось вернуть на баланс", getErrorDetail(e)),
@@ -753,12 +787,31 @@ export function OperationsPage() {
   return (
     <TooltipProvider delay={0}>
       <div className="space-y-4">
-        <div>
-          <h1 className="text-xl font-semibold">Очередь</h1>
-        <p className="text-xs text-muted-foreground">
-          Платежи, возвраты и выдача, которые требуют решения. Обновляется автоматически.
-        </p>
-      </div>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-semibold">Очередь</h1>
+            <p className="text-xs text-muted-foreground">
+              Платежи, возвраты и выдача, которые требуют решения. Обновляется автоматически.
+            </p>
+            {activeOp.data && (
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span>Операция #{activeOp.data.id}:</span>
+                <Badge variant={OPERATION_STATUS_VARIANT[activeOp.data.status] ?? "outline"}>
+                  {activeOp.data.status}
+                </Badge>
+                {activeOp.data.error_message && (
+                  <span className="text-destructive">{activeOp.data.error_message}</span>
+                )}
+              </div>
+            )}
+          </div>
+          <Link
+            to="/operations/jobs"
+            className={buttonVariants({ variant: "outline", size: "sm" })}
+          >
+            Асинхронные операции
+          </Link>
+        </div>
 
       <div className="grid gap-3 sm:grid-cols-4">
         <div className="rounded-lg border bg-card px-4 py-3">
