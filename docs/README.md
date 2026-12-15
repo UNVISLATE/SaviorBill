@@ -4,6 +4,7 @@
 
 ## Подсистемы
 
+- [`architecture.md`](architecture.md) — процессы, границы сервисов, scheduler и контракт фоновых задач.
 - [`services.md`](services.md) — каталог услуг, модели ценообразования (Service Engine 2.0), валидация и контекст заказа.
 - [`payments.md`](payments.md) — платёжный поток, провайдеры и callback API.
 - [`media.md`](media.md) — загрузка и обработка медиафайлов.
