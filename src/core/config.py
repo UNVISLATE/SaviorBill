@@ -276,6 +276,9 @@ class AppConfig(BaseSettings):
     # (last-delivered-id + минимальный pending) всех consumer group.
     STREAM_RETENTION_ENABLED: bool = Field(default=True)
     STREAM_RETENTION_INTERVAL_SEC: int = Field(default=30, ge=5, le=3600)
+    # Фоновый сборщик эксплуатационных метрик пула/очередей/стримов/Argon2.
+    OBSERVABILITY_COLLECTOR_ENABLED: bool = Field(default=True)
+    OBSERVABILITY_INTERVAL_SEC: int = Field(default=15, ge=5, le=300)
 
     # Account SSE (realtime account events; polling remains the fallback).
     SSE_ENABLED: bool = Field(default=True)

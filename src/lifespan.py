@@ -20,6 +20,7 @@ from security.sec.pwd import configure_argon2_from_config
 from telemetry.task_log import TaskLog
 from telemetry.otel import instrument_sqlalchemy, instrument_valkey
 from telemetry.instance_metrics import LuaMetricsCollector, SelfMetricsPusher
+from telemetry.runtime_metrics import RuntimeMetricsCollector
 
 from plugins.manager import PluginMngr
 from api import api_router
@@ -103,6 +104,14 @@ async def lifespan(app: FastAPI):
     )
     await app.state.stream_retention.start()
 
+    app.state.runtime_metrics = RuntimeMetricsCollector(
+        app.state.db_sessionmaker,
+        app.state.db_engine,
+        app.state.valkey,
+        config,
+    )
+    await app.state.runtime_metrics.start()
+
     # Консьюмер результатов конвертации медиа (mediaworker -> billing пишет в БД).
     app.state.media_results = MediaResults(
         app.state.db_sessionmaker,
@@ -167,6 +176,7 @@ async def lifespan(app: FastAPI):
             await app.state.lua_metrics.stop()
         await app.state.media_job_events.stop()
         await app.state.media_results.stop()
+        await app.state.runtime_metrics.stop()
         await app.state.stream_retention.stop()
         await app.state.task_log_archiver.stop()
         await app.state.billing_consumer.stop()

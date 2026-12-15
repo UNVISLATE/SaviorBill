@@ -13,6 +13,8 @@ from typing import Any
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
 
+from telemetry import metrics as _metrics
+
 log = logging.getLogger("saviorbill.pwd")
 
 # memory_kib, time_cost, parallelism
@@ -214,6 +216,7 @@ def configure_argon2(
     ph = PasswordHasher(time_cost=time_c, memory_cost=mem, parallelism=par)
     _ph = ph
     _ARGON2_CONCURRENCY = _parse_concurrency(concurrency, mem)
+    _metrics.argon2_concurrency.set(_ARGON2_CONCURRENCY)
     _ARGON2_SEMAPHORE = None
     _ARGON2_SEMAPHORE_LOOP = None
     _DUMMY_HASH = None
@@ -285,13 +288,21 @@ def dummy_hash() -> str:
 async def hash_pass_async(raw: str) -> str:
     """Хеширование в threadpool с ограничением concurrency."""
     async with _get_semaphore():
-        return await asyncio.to_thread(hash_pass, raw)
+        _metrics.argon2_active.inc()
+        try:
+            return await asyncio.to_thread(hash_pass, raw)
+        finally:
+            _metrics.argon2_active.dec()
 
 
 async def verify_pass_async(pass_hash: str, raw: str) -> bool:
     """Проверка пароля в threadpool с ограничением concurrency."""
     async with _get_semaphore():
-        return await asyncio.to_thread(verify_pass, pass_hash, raw)
+        _metrics.argon2_active.inc()
+        try:
+            return await asyncio.to_thread(verify_pass, pass_hash, raw)
+        finally:
+            _metrics.argon2_active.dec()
 
 
 __all__ = [

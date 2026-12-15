@@ -63,6 +63,77 @@ db_pool_timeouts_total = Counter(
     "HTTP-запросы, завершившиеся 503 из-за таймаута пула соединений БД",
 )
 
+db_pool_checkout_seconds = Histogram(
+    "db_pool_checkout_seconds",
+    "Время ожидания/получения соединения из SQLAlchemy pool",
+    buckets=(0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0),
+)
+
+db_pool_connections = Gauge(
+    "db_pool_connections",
+    "Состояние SQLAlchemy пула соединений",
+    ["state"],
+)
+
+orders_pending_total = Gauge(
+    "orders_pending_total",
+    "Заказы user_services в pending/provisioning",
+)
+
+orders_pending_oldest_age_seconds = Gauge(
+    "orders_pending_oldest_age_seconds",
+    "Возраст самого старого заказа в pending/provisioning (сек)",
+)
+
+scheduled_tasks_total = Gauge(
+    "scheduled_tasks_total",
+    "Задачи scheduled_tasks по статусам",
+    ["status"],
+)
+
+scheduled_tasks_lease_expired_total = Gauge(
+    "scheduled_tasks_lease_expired_total",
+    "Задачи dispatched/processing с истёкшим locked_until",
+)
+
+stream_length = Gauge(
+    "stream_length",
+    "XLEN Valkey Stream",
+    ["stream"],
+)
+
+stream_pending = Gauge(
+    "stream_pending",
+    "PEL pending consumer group",
+    ["stream", "group"],
+)
+
+stream_backlog = Gauge(
+    "stream_backlog",
+    "Необработанный backlog consumer group: lag + pending",
+    ["stream", "group"],
+)
+
+lua_resp_keys = Gauge(
+    "lua_resp_keys",
+    "Количество персональных ключей ответов lua:resp:*",
+)
+
+lua_resp_keys_without_ttl = Gauge(
+    "lua_resp_keys_without_ttl",
+    "Ключи lua:resp:* без положительного TTL (утечка)",
+)
+
+argon2_active = Gauge(
+    "argon2_active",
+    "Активные операции Argon2id в процессе",
+)
+
+argon2_concurrency = Gauge(
+    "argon2_concurrency",
+    "Настроенный лимит concurrency Argon2id",
+)
+
 __all__ = [
     "worker_jobs_pending",
     "worker_jobs_reclaimed_total",
@@ -74,4 +145,17 @@ __all__ = [
     "trigger_failures_total",
     "refresh_token_reuse_total",
     "db_pool_timeouts_total",
+    "db_pool_checkout_seconds",
+    "db_pool_connections",
+    "orders_pending_total",
+    "orders_pending_oldest_age_seconds",
+    "scheduled_tasks_total",
+    "scheduled_tasks_lease_expired_total",
+    "stream_length",
+    "stream_pending",
+    "stream_backlog",
+    "lua_resp_keys",
+    "lua_resp_keys_without_ttl",
+    "argon2_active",
+    "argon2_concurrency",
 ]
