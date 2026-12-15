@@ -3,9 +3,12 @@
 -- Один скрипт обрабатывает все действия платежа. Ядро передаёт:
 --   ctx = {
 --     action  = "create" | "callback" | "check" | "refund",
+--     idempotency_key = "pay:<id>:<action>", -- стабилен для retry/reclaim операции
+--     lua     = { id, slug, name, kind, actions, settings },
 --     user    = { id, login, email, ... },
 --     payment = {
---       id, amount, currency, target, user_svc_id, external_id, return_url,
+--       id, amount, currency, base_amount, base_currency, fx_rate,
+--       target, user_svc_id, external_id, return_url,
 --       provider_data = { slug, secrets = {...}, extra = {...}, currency },
 --     },
 --     request = { method, ip, headers = {...}, query = {...}, body = {...} },
@@ -16,9 +19,12 @@
 -- handle(ctx) обязан вернуть { public = {...}, private = {...} }:
 --   create   → public.pay_url, private.external_id
 --   callback → private.ok (подпись валидна), private.paid|failed,
---              private.payment_id | private.external_id (для сверки)
---   check    → private.ok, private.paid|failed, private.external_id
+--              private.paid_amount/paid_currency, private.payment_id | external_id
+--   check    → private.ok, private.paid|failed, private.paid_amount/paid_currency,
+--              private.external_id
 --   refund   → private.ok, private.refunded
+-- Повторный create/refund с тем же ctx.idempotency_key не должен создавать
+-- второе внешнее действие (используйте ключ в idempotency-заголовке провайдера).
 --
 -- ВАЖНО: callback (вебхук) — доверенный канал: скрипт сам проверяет подпись,
 -- ядро полагается на его ответ. check инициируется ядром и должен
@@ -45,7 +51,8 @@ local function do_create(ctx)
   local settings = prov.secrets or {}
   log("create payment", pay.id, "provider", prov.slug)
   -- Боевая интеграция: POST в API провайдера с ключами из settings.
-  local ext = string.format("pay_%s_%d", tostring(pay.id or 0), os.time())
+  -- external_id стабилен для retry: привязан к платежу, а не ко времени.
+  local ext = string.format("pay_%s", tostring(pay.id or 0))
   local base = pay.return_url or (settings.pay_base or "https://example.test/pay")
   -- Демонстрация кэша: помним external_id по нашему payment.id (TTL 1 час).
   if pay.id then
@@ -77,12 +84,15 @@ local function do_callback(ctx)
   elseif settings.secret ~= nil and payload.sign ~= nil then
     ok = (tostring(payload.sign) == tostring(settings.secret))
   end
+  local paid = truthy(payload.success)
   return {
     public = {},
     private = {
       ok = ok,
-      paid = truthy(payload.success),
+      paid = paid,
       failed = truthy(payload.failed),
+      paid_amount = paid and payload.amount ~= nil and tostring(payload.amount) or nil,
+      paid_currency = paid and payload.amount ~= nil and tostring(payload.currency or "RUB") or nil,
       payment_id = payload.payment_id,
       external_id = payload.external_id,
     },
@@ -94,7 +104,13 @@ local function do_check(ctx)
   local pay = ctx.payment or {}
   return {
     public = {},
-    private = { ok = true, paid = false, external_id = pay.external_id },
+    private = {
+      ok = true,
+      paid = false,
+      paid_amount = tostring(pay.amount or "0"),
+      paid_currency = tostring(pay.currency or "RUB"),
+      external_id = pay.external_id,
+    },
   }
 end
 

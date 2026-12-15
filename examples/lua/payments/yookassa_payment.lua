@@ -3,7 +3,7 @@
 -- Обрабатывает действия платежа по ctx.action:
 --   create   — создание платежа (сценарий redirect), возвращает confirmation_url;
 --   callback — вебхук payment.succeeded (тело в ctx.request.body);
---   check    — перепроверка статуса ядром (billing-loop / ручной recheck);
+--   check    — перепроверка статуса ядром (плановый recheck / ручной recheck);
 --   refund   — возврат средств.
 --
 -- Секреты (ctx.payment.provider_data.secrets):
@@ -18,6 +18,13 @@
 -- оператором через LUA_HTTP_CAFILE, а не ослаблением проверки в скрипте.
 
 local M = {}
+
+local function urlencode(s)
+  s = tostring(s or "")
+  return (s:gsub("[^%w%-_%.~]", function(c)
+    return string.format("%%%02X", string.byte(c))
+  end))
+end
 
 local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 local function b64(data)
@@ -53,7 +60,7 @@ end
 -- Запрос статуса платежа у ЮKassa по его id.
 local function fetch_status(s, ext)
   local resp = http({
-    url = "https://api.yookassa.ru/v3/payments/" .. tostring(ext),
+    url = "https://api.yookassa.ru/v3/payments/" .. urlencode(ext),
     method = "GET",
     headers = { ["authorization"] = auth_header(s) },
   })
@@ -72,12 +79,15 @@ local function verify(ctx, ext)
   if data == nil then
     return { public = {}, private = { ok = false } }
   end
+  local amount = data.amount or {}
   return {
     public = {},
     private = {
       ok = true,
       paid = (data.status == "succeeded"),
       failed = (data.status == "canceled"),
+      paid_amount = amount.value ~= nil and tostring(amount.value) or nil,
+      paid_currency = amount.value ~= nil and tostring(amount.currency or "RUB") or nil,
       payment_id = (data.metadata or {}).payment_id,
       external_id = data.id or ext,
       status = data.status,
@@ -109,7 +119,7 @@ local function do_create(ctx)
     method = "POST",
     headers = {
       ["authorization"] = auth_header(s),
-      ["idempotence-key"] = "sb-" .. tostring(pay.id) .. "-" .. tostring(os.time()),
+      ["idempotence-key"] = tostring(ctx.idempotency_key or ("sb-" .. tostring(pay.id) .. "-create")),
       ["content-type"] = "application/json",
     },
     body = body,
@@ -152,7 +162,7 @@ local function do_refund(ctx)
     method = "POST",
     headers = {
       ["authorization"] = auth_header(s),
-      ["idempotence-key"] = "sb-rf-" .. tostring(pay.id) .. "-" .. tostring(os.time()),
+      ["idempotence-key"] = tostring(ctx.idempotency_key or ("sb-rf-" .. tostring(pay.id) .. "-refund")),
       ["content-type"] = "application/json",
     },
     body = body,

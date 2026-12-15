@@ -14,11 +14,8 @@
 --       from_email = "noreply@myshop.com",
 --       from_name  = "SaviorBill Shop",
 --     },
---     config = {
---       api_key  = "...", -- токен API smtp.bz (или в lua.secrets.api_key)
---       endpoint = "https://api.smtp.bz/v1/smtp/send",
---     },
---     lua = { settings = {...}, secrets = {...} }
+--     config = { endpoint = "..." }, -- несекретные параметры действия/канала
+--     lua = { settings = {...}, secrets = { api_key = "..." } }
 --   }
 --
 -- Возвращает:
@@ -28,14 +25,16 @@ local M = {}
 
 function M.handle(ctx)
   local email = ctx.email or {}
-  local config = ctx.config or (ctx.lua and ctx.lua.secrets) or {}
+  local config = ctx.config or {}
+  local secrets = (ctx.lua and ctx.lua.secrets) or {}
 
-  local api_key = config.api_key or (ctx.lua and ctx.lua.secrets and ctx.lua.secrets.api_key)
+  local api_key = secrets.api_key or config.api_key
   if not api_key or api_key == "" then
-    return { ok = false, error = "smtp.bz api_key is not configured in config/secrets" }
+    return { ok = false, error = "smtp.bz api_key is not configured in ctx.lua.secrets" }
   end
 
-  local endpoint = config.endpoint or "https://api.smtp.bz/v1/smtp/send"
+  local endpoint = secrets.endpoint or config.endpoint
+    or "https://api.smtp.bz/v1/smtp/send"
 
   local payload = {
     from = email.from_email,
@@ -46,7 +45,7 @@ function M.handle(ctx)
     name = email.from_name,
   }
 
-  local resp = http.request({
+  local resp = http({
     url = endpoint,
     method = "POST",
     headers = {
@@ -54,7 +53,6 @@ function M.handle(ctx)
       ["Content-Type"] = "application/json",
     },
     body = json.encode(payload),
-    timeout = 10,
   })
 
   if not resp or not resp.ok then

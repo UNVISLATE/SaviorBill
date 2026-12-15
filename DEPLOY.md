@@ -43,7 +43,8 @@
 └──────────────┘       └──────────────┘       └──────────────┘       └──────────────┘
 ```
 
-* **billing** (FastAPI): ядро системы, REST API, авторизация (JWT RS256), планировщик жизненного цикла и списаний (`BillingLoop`), работа с PostgreSQL.
+* **billing** (FastAPI): ядро системы, REST API, авторизация (JWT RS256), асинхронные операции и фоновый consumer задач `scheduled_tasks` (`BillingTaskConsumer`/`BillingExecutor`), работа с PostgreSQL.
+* **scheduler** (Go): Active-Passive диспетчер transactional outbox `scheduled_tasks` (advisory lock), публикует due-задачи в Valkey Stream и восстанавливает просроченные lease.
 * **adminui** (Nginx Alpine): независимый легковесный контейнер панели управления (React 19, TypeScript, Tailwind CSS, Monaco Editor). Отдаёт статику с кэшированием и SPA-маршрутизацией.
 * **luaworker** (Lua 5.4 / LuaJIT): изолированная среда исполнения скриптов жизненного цикла услуг (`create`, `renew`, `freeze`, `unfreeze`, `delete`), обработки триггеров остатков, интеграций с внешними API и фоновых задач. Получает задания из шины `lua:tasks` в Valkey. **Масштабируется горизонтально.**
 * **mediaworker** (Python/FastAPI): микросервис загрузки и сжатия картинок (WebP/WebM) и аватарок. Получает задачи из `media:tasks`.

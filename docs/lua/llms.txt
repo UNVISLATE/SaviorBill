@@ -45,13 +45,17 @@ Available sandbox APIs
   real external service.
 
 Service scripts
-- kind=service; common actions are create, renew, stop, delete, freeze.
+- kind=service; common actions are create, renew, reconfigure, upgrade, stop,
+  delete, freeze, poll, custom.<key>.
 - ctx.action is the current lifecycle action.
 - Read the catalog service from ctx.service and the user service from
   ctx.user.service. Shared script settings are in ctx.lua.settings.
-- ctx.idempotency_key is stable for action="create" (usvc:<id>:create) across
-  retries/reclaims. create must be idempotent by this key and must not create a
-  second external service when called again with the same key.
+- Order parameters are in ctx.order (amount, currency, tier, group, components,
+  form, plus old_config/new_config for reconfigure/upgrade).
+- ctx.idempotency_key is stable across retries/reclaims: usvc:<id>:create for
+  create, and usvc:<id>:<action>:op:<operation_id> for operation-driven actions
+  (stop/start/freeze/unfreeze/delete/renew/upgrade/auto_renew). Scripts must be
+  idempotent by this key and must not create a second external service/action.
 - Per-service settings are in ctx.service.settings; catalog params are in
   ctx.service.params.
 - For the same key, ctx.service.settings has priority over ctx.lua.settings.
@@ -67,9 +71,14 @@ Service scripts
 
 Payment scripts
 - kind=payment; actions are create and callback, with optional check and refund.
-- ctx.action selects the operation.
+- ctx.action selects the operation. ctx.idempotency_key is pay:<id>:<action> and
+  stays stable across retries/reclaims; use it as the provider idempotency key
+  and keep external_id stable on repeated create/refund calls.
 - Payment data is in ctx.payment. Provider secrets are in
   ctx.payment.provider_data.secrets; non-secret configuration is in extra.
+- For action="callback" the Lua check runs before a DB transaction, so
+  ctx.payment is a placeholder (id=0); identify the payment from the webhook
+  request and return private.payment_id or private.external_id.
 - Currencies and amounts (CRITICAL):
   * create receives ctx.payment.amount and ctx.payment.currency already converted
     by the billing core into the provider's currency at a frozen exchange rate.
@@ -77,6 +86,8 @@ Payment scripts
     created invoice.
   * callback and check must return private.paid_amount and private.paid_currency
     (the exact confirmed amount and currency reported by the external gateway).
+    If omitted, billing falls back to the invoice amount/currency for legacy
+    compatibility; new scripts must always return the actual values.
     The billing core converts paid_amount back to base_currency using the payment's
     locked fx_rate (preventing FX fluctuation exploits and handling partial payments).
 - callback receives ctx.request. The common endpoint accepts GET and POST;
@@ -84,21 +95,31 @@ Payment scripts
   and POST values are in ctx.request.body. Query is a decoded dictionary, not a
   raw query string. Validate the provider webhook or re-check the provider API
   before reporting payment success.
-- create returns public.pay_url and private.external_id.
+- create returns public.pay_url and private.external_id. The endpoint itself
+  returns 201 pending with operation_id; Lua create runs in the billing worker
+  and pay_url becomes available via GET /user/purchases/{id} / SSE.
 - callback/check return private.ok and a payment result such as paid, failed,
   paid_amount, paid_currency, payment_id, or external_id.
-- refund returns private.ok and private.refunded.
+- refund returns private.ok and private.refunded; admin refund is a 202 async
+  operation executed by the worker outside any DB transaction.
+- URL-encode provider identifiers used in URL paths (external_id, usernames).
+- OIDC auth scripts: pass ctx.nonce in the authorize request and validate the
+  nonce claim from the id_token against ctx.expected_nonce in callback.
 - Do not trust client return_url, callback body, or provider-facing identifiers
   without validation.
 - Payment callbacks must be idempotent: repeated notifications must not produce
   a second business effect.
 
 Trigger scripts
-- kind=trigger receives ctx.event, ctx.config, ctx.data, and ctx.lua.
+- kind=trigger receives ctx.event, ctx.config, ctx.data, and ctx.lua
+  (ctx.lua.settings and, when configured, ctx.lua.secrets).
+- Actions are executed from the transactional trigger event-outbox with
+  retry/backoff/DLQ; outer DB transactions are released before Lua/SMTP calls.
 - Use ctx.config for administrator-provided action configuration.
 - Return { public = {}, private = { ok = true, ... } } on successful handling.
 - A missing webhook configuration may be a valid no-op if the trigger contract
-  says so; an external failure must be represented explicitly.
+  says so; an external failure must raise error(...) so the event is retried
+  instead of being silently lost.
 
 FX scripts
 - The action is rates.

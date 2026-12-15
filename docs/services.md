@@ -51,18 +51,66 @@
 
 ## Передача параметров заказа в Lua (`ctx.order`)
 
-При доставке и исполнении жизненного цикла услуги (`create`, `renew`, `freeze`, `unfreeze`, `delete`) исполнитель LuaWorker получает полный контекст заказа:
+При доставке и исполнении жизненного цикла услуги (`create`, `renew`, `reconfigure`, `upgrade`, `freeze`, `unfreeze`, `stop`, `delete`, `poll`, `custom.*`) исполнитель LuaWorker получает полный контекст заказа:
 ```lua
+ctx.action = "create" | "renew" | "reconfigure" | "upgrade" | "stop" | "delete" | "freeze" | "poll" | "custom.<key>"
+ctx.idempotency_key = "usvc:123:create" -- или usvc:<id>:<action>:op:<operation_id>
+ctx.lua = { id, slug, name, kind, actions, settings }
 ctx.order = {
-    id = 123,
-    service_id = "uuid-...",
-    price_type = "configurable",     -- fixed | custom | tiered | configurable
-    custom_amount = 500.0,
-    tier_code = "pro_month",
-    components = { vcpu = 4, ram_gb = 16 },
+    amount = "500.00",
+    currency = "RUB",
+    tier = { code = "pro_month", title = "Pro", duration_seconds = 2592000 },
+    group = { code = "vps", title = "VPS" },
+    components = { vcpu = 4, ram_gb = 16 },   -- нормализованные значения
     form = { steam_login = "player1" },
-    effective_settings = { ... }     -- финальный конфиг ресурсов после слияния
+    old_config = { ... },                     -- только при reconfigure/upgrade
+    new_config = { ... },                     -- только при reconfigure/upgrade
 }
+ctx.service = {
+    id, slug, name, price, duration, params,
+    settings = { ... },   -- эффективные настройки услуги (после слияния с тарифом/компонентами)
+    actions = { ... },    -- действия, объявленные Lua-скриптом
+}
+ctx.user = { id, login, email, service = { ... }, payment = <id | nil> }
 ```
 
 Скрипт Lua может безопасно использовать поля `ctx.order.form` и `ctx.order.components` для автоматического провижининга во внешних API (Pterodactyl, Proxmox, панели хостинга, игровые боты).
+
+## Асинхронные операции ЖЦ (v0.4.0)
+
+HTTP-контракт услуг переведён на единый durable-контур операций: таблица
+`operations` + transactional outbox `scheduled_tasks(task_kind="operation")`.
+HTTP-обработчик никогда не вызывает LuaWorker синхронно и не удерживает
+DB-транзакцию на время внешнего вызова.
+
+| Эндпоинт | Ответ | Что происходит |
+|---|---|---|
+| `POST /api/v1/user/services/create` | `201 Created`, `Location`, `Order` (`status=pending`, `operation_id`) | Под `lock_account` списывается цена/резервируется промокод, создаётся заказ `pending`, операция `service.create` и outbox `svc_deliver`; `Idempotency-Key` возвращает тот же заказ. |
+| `POST /api/v1/user/services/{id}/action` | `202 Accepted`, `Location: /api/v1/user/operations/{op}`, `Operation` | Валидация статуса/прав/step-up (`custom.*`), затем операция `service.action` + outbox. Поддерживается `Idempotency-Key`. Worker выполняет Lua вне DB, применяет `state/expires_at/product_key`, отменяет/перепланирует `svc_expire`/`svc_auto_renew`/`cfg:*`, публикует `order.updated`/`operation.updated` и event-outbox `service.custom_action`. |
+| `POST /api/v1/user/services/{id}/renew` | `202 Accepted`, `Location`, `Operation` | В accept-транзакции под `lock_account`: расчёт quote, списание баланса/бонусов (`charged_bonus`/`charged_balance` в `request_payload`), резерв промокода, операция `service.renew` + outbox. Worker выполняет Lua `renew` (+`reconfigure` при смене конфигурации) вне DB, затем применяет продление и перепланирует истечение/автопродление. При терминальной ошибке компенсатор возвращает списание и снимает резерв промокода; для provider-paid renew платёж переводится в `review` + admin-задача. |
+| `POST /api/v1/user/services/{id}/upgrade` | `202 Accepted`, `Location`, `Operation` | Prorated delta списывается в accept-транзакции; worker применяет Lua `upgrade` и новый `order_config`/цену. Ошибка → возврат списания (или `review` для provider-paid). |
+| `PATCH /api/v1/user/services/{id}/auto-renew` | `200 OK`, `Order` | Синхронно меняет флаг и планирует/отменяет `svc_auto_renew`. Само продление — split-задача worker'а: проверка, списание и операция `service.auto_renew` + outbox; недостаток баланса увеличивает `auto_renew_attempts`, перепланирует повтор и ставит event-outbox `service.auto_renew.failed`. Успех сбрасывает attempts и ставит `service.auto_renew.success`. |
+| `POST /api/v1/promocodes/redeem` (`kind=service`) | `201 Created`, `Location`, `PromoResult` (`operation_id`, `status=pending`) | Создаёт pending-заказ, резервирует код, операцию `promo.redeem_service` и outbox `svc_deliver`; выдача идёт worker'ом. |
+| `POST /api/v1/admin/orders/{id}/action` | `202 Accepted`, `OperationAdmin` | Операция `service.action` с `actor_id=admin`. |
+| `POST /api/v1/admin/orders/{id}/retry` | `202 Accepted`, `OperationAdmin` | Операция `service.retry`: `provisioning` → `svc_provision_poll`; `failed` → `svc_deliver` с `force=true` (доставка не блокируется прежним `delivery_credit`, попытки сбрасываются). |
+| `POST /api/v1/admin/orders/grant` | `201 Created`, `Location` | Pending-заказ, операция `service.create` + outbox `svc_deliver`; при `charge=true` списание идёт в accept-транзакции. |
+
+Общие правила контура:
+
+- Одна активная операция (`pending`/`processing`) на `(target_type, target_id)`;
+  повторный запрос без `Idempotency-Key` во время активной операции получает
+  `409`. С `Idempotency-Key` возвращается существующая операция (при другом
+  теле запроса — `409`).
+- `BillingTaskConsumer` забирает `operation`-задачи с lease + heartbeat,
+  выполняет `prepare -> Lua/внешний вызов вне DB -> apply`, фиксирует
+  `result_payload`/`error_*`. Ошибки Lua/провайдера ретраятся с backoff до
+  `max_attempts`; после `dead` операция переводится в `failed`/`review` и
+  компенсируется в транзакции consumer'а.
+- SSE-события `order.updated`, `operation.updated`, `payment.updated` —
+  best-effort подсказки; источник истины — `GET`-эндпоинты заказа, платежа и
+  `GET /api/v1/user/operations/{id}` / `GET /api/v1/admin/operations/jobs/{id}`.
+- Триггеры (`order.created`, `payment.paid`, `service.delivered`,
+  `service.auto_renew.*` и т.д.) пишутся в event-outbox
+  (`scheduled_tasks(task_kind="trigger_event")`) в той же транзакции, что и
+  бизнес-изменение; worker исполняет Lua/email-действия вне DB с retry/DLQ.
+  Каталог событий — `src/lifecycle/triggers/events.py`.

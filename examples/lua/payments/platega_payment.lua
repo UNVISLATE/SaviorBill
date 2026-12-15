@@ -3,7 +3,7 @@
 -- Обрабатывает действия платежа по ctx.action:
 --   create   — создание транзакции (/transaction/process), возвращает redirect;
 --   callback — вебхук статуса транзакции (тело в ctx.request.body);
---   check    — перепроверка статуса ядром (billing-loop / ручной recheck);
+--   check    — перепроверка статуса ядром (плановый recheck / ручной recheck);
 --   refund   — отмена/возврат транзакции.
 --
 -- Секреты (ctx.payment.provider_data.secrets): merchant_id, secret.
@@ -20,6 +20,13 @@
 -- через LUA_HTTP_CAFILE без отключения верификации в скрипте.
 
 local M = {}
+
+local function urlencode(s)
+  s = tostring(s or "")
+  return (s:gsub("[^%w%-_%.~]", function(c)
+    return string.format("%%%02X", string.byte(c))
+  end))
+end
 
 local function secrets(ctx)
   return ((ctx.payment or {}).provider_data or {}).secrets or {}
@@ -48,7 +55,7 @@ local function verify(ctx, txn, pid)
   end
   local tpl = ex.status_url_tpl or "https://app.platega.io/transaction/%s"
   local resp = http({
-    url = string.format(tpl, tostring(txn)),
+    url = string.format(tpl, urlencode(txn)),
     method = "GET",
     headers = {
       ["x-merchantid"] = tostring(s.merchant_id),
@@ -60,12 +67,15 @@ local function verify(ctx, txn, pid)
   end
   local data = json.decode(resp.body) or {}
   local status = data.status
+  local details = data.paymentDetails or data.details or {}
   return {
     public = {},
     private = {
       ok = true,
       paid = is_paid(status, ex),
       failed = (status == "CANCELED" or status == "FAILED" or status == "DECLINED"),
+      paid_amount = details.amount ~= nil and tostring(details.amount) or nil,
+      paid_currency = details.amount ~= nil and tostring(details.currency or "RUB") or nil,
       payment_id = pid,
       external_id = txn,
       status = status,
@@ -130,7 +140,7 @@ local function do_refund(ctx)
     return { public = {}, private = { ok = false } }
   end
   local resp = http({
-    url = "https://app.platega.io/transaction/" .. tostring(pay.external_id) .. "/cancel",
+    url = "https://app.platega.io/transaction/" .. urlencode(pay.external_id) .. "/cancel",
     method = "POST",
     headers = {
       ["x-merchantid"] = tostring(s.merchant_id),

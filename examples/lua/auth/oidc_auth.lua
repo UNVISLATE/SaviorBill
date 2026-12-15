@@ -93,6 +93,20 @@ local function userinfo(ctx, access_token)
   return json.decode(resp.body) or {}
 end
 
+local function jwt_payload(token)
+  local seg = string.match(tostring(token or ""), "^[^%.]+%.([^%.]+)%.")
+  if not seg then
+    return nil
+  end
+  local pad = string.rep("=", (4 - (#seg % 4)) % 4)
+  local ok, raw = pcall(crypto.base64_decode, seg .. pad)
+  if not ok or not raw then
+    return nil
+  end
+  local ok2, obj = pcall(json.decode, raw)
+  return ok2 and obj or nil
+end
+
 local function do_callback(ctx)
   assert(ctx.code, "oauth: отсутствует code")
   local tokens = exchange(ctx)
@@ -103,8 +117,12 @@ local function do_callback(ctx)
   if ui == nil or not (ui.sub or ui.id) then
     return { private = { ok = false } }
   end
-  if ctx.expected_nonce and ui.nonce and ui.nonce ~= ctx.expected_nonce then
-    return { private = { ok = false, error = "nonce mismatch" } }
+  if ctx.expected_nonce then
+    local claims = jwt_payload(tokens.id_token)
+    local nonce = claims and claims.nonce or ui.nonce
+    if nonce ~= ctx.expected_nonce then
+      return { private = { ok = false, error = "nonce mismatch" } }
+    end
   end
   return {
     private = {

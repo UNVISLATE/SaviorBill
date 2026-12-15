@@ -5,14 +5,15 @@
 -- может, например, отправить уведомление во внешний webhook (Telegram-бот,
 -- корпоративный чат, CRM) или выполнить любую другую интеграцию.
 --
--- Контракт (см. schemas/lua/trigger.py):
+-- Контракт (см. lua/schemas/trigger.py):
 --   ctx = {
---     event  = "user.registered" | "service.delivered" | "payment.succeeded" | ...,
+--     event  = "user.registered" | "service.delivered" | "payment.paid" | ...,
 --     config = { ... },   -- полная конфигурация действия триггера (из админки)
 --     data   = { ... },   -- данные, из-за которых сработал триггер
+--     lua    = { id, settings, ... },
 --   }
--- handle возвращает таблицу { public = {...}, private = {...} } (результат
--- ядром не интерпретируется — важен факт успешного исполнения).
+-- Триггеры исполняются из event-outbox (retry/DLQ): внешняя ошибка должна
+-- выбрасываться через error(...), чтобы событие было повторено, а не потеряно.
 --
 -- Конфигурация действия (ctx.config.*):
 --   webhook_url  — (опц.) URL, на который отправить POST с телом события;
@@ -46,11 +47,14 @@ function M.handle(ctx)
     headers = { ["content-type"] = "application/json" },
     body = payload,
   })
+  if not resp or not resp.ok or not resp.status or resp.status >= 300 then
+    error("notify trigger: webhook failed (" .. tostring(resp and resp.status) .. ")")
+  end
 
   return {
     public = {},
     private = {
-      ok = resp.ok and resp.status and resp.status < 300 or false,
+      ok = true,
       event = event,
       sent = true,
       status = resp.status,
