@@ -95,6 +95,48 @@ async def test_f02_settle_underpayment_and_currency_mismatch():
 
 
 @pytest.mark.asyncio
+async def test_f01_balance_settle_credits_under_single_lock_commit():
+    session = AsyncMock()
+    session.flush = AsyncMock()
+    session.commit = AsyncMock()
+    mngr = PayMngr(session, bus=MagicMock(), box=MagicMock())
+
+    payment = UserPaymentsModel(
+        id=12,
+        account_id=5,
+        provider="testprov",
+        amount=Decimal("100.00"),
+        base_amount=Decimal("100.00"),
+        currency="RUB",
+        target=PayTarget.BALANCE,
+        status=PayStatus.PENDING,
+        private_data={},
+        public_data={},
+    )
+    acc = UserModel(
+        id=5,
+        login="u",
+        balance=Decimal("10.00"),
+        bonus_balance=Decimal("0"),
+    )
+    commit_balances: list[Decimal] = []
+
+    async def _commit():
+        commit_balances.append(acc.balance)
+
+    session.commit = AsyncMock(side_effect=_commit)
+
+    with patch("dependencies.payment.lock_account", AsyncMock(return_value=acc)) as lock:
+        await mngr._settle(payment, {"paid": True, "paid_amount": "100.00", "paid_currency": "RUB"})
+
+    assert payment.status == PayStatus.PAID
+    assert acc.balance == Decimal("110.00")
+    # Ровно один commit, и к нему баланс уже начислен под удержанной блокировкой.
+    assert commit_balances == [Decimal("110.00")]
+    lock.assert_awaited_once_with(session, 5)
+
+
+@pytest.mark.asyncio
 async def test_f02_credited_amount_caps_overpaid_balance():
     session = AsyncMock()
     session.add = MagicMock()

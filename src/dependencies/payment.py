@@ -1506,6 +1506,20 @@ class PayMngr:
             await self.s.commit()
             return
 
+        # Пополнение баланса: начисление и commit строго в одной транзакции под
+        # lock_account FOR UPDATE. Иначе повторный коммит отпускает блокировку,
+        # и параллельное списание теряет начисление (lost update).
+        if payment.target == PayTarget.BALANCE:
+            if acc is not None:
+                acc.balance += credited
+            payment.private_data = {
+                **(payment.private_data or {}),
+                "fulfilled_payment_id": payment.id,
+            }
+            await self.s.flush()
+            await self.s.commit()
+            return
+
         # Для renew/upgrade фиксируем оплату до Lua, чтобы ошибка выдачи не
         # откатывала подтверждение провайдера.
         await self.s.commit()
