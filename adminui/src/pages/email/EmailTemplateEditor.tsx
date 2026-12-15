@@ -81,6 +81,9 @@ function interpolateVariables(text: string): string {
   return res
 }
 
+const PREVIEW_CSP =
+  "default-src 'none'; img-src http: https: data:; style-src 'unsafe-inline'; font-src data:;"
+
 function buildEmailDocument(content: string, isHtml: boolean): string {
   const interpolated = interpolateVariables(content)
 
@@ -89,6 +92,7 @@ function buildEmailDocument(content: string, isHtml: boolean): string {
 <html>
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">
   <style>
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -114,6 +118,7 @@ function buildEmailDocument(content: string, isHtml: boolean): string {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">
   <style>
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -131,7 +136,10 @@ function buildEmailDocument(content: string, isHtml: boolean): string {
 </html>`
   }
 
-  return interpolated
+  return interpolated.replace(
+    /<head([^>]*)>/i,
+    `<head$1>\n  <meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">`,
+  )
 }
 
 export function EmailTemplateEditor({
@@ -317,7 +325,8 @@ export function EmailTemplateEditor({
   function handleOpenNewTab() {
     const blob = new Blob([previewDocument], { type: "text/html;charset=utf-8" })
     const url = URL.createObjectURL(blob)
-    window.open(url, "_blank")
+    window.open(url, "_blank", "noopener,noreferrer")
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
   }
 
   return (
@@ -622,7 +631,7 @@ export function EmailTemplateEditor({
                     title="Email Live Preview"
                     srcDoc={previewDocument}
                     className="size-full border-0 bg-white"
-                    sandbox="allow-same-origin"
+                    sandbox=""
                   />
                 </div>
               </div>

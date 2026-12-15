@@ -65,7 +65,11 @@ export function ProfileTwoFASection() {
   useEffect(() => {
     if (!setup) return
     let cancelled = false
-    QRCode.toDataURL(setup.otpauth_url, { width: 220, margin: 1 })
+    QRCode.toDataURL(setup.otpauth_url, {
+      width: 220,
+      margin: 4,
+      errorCorrectionLevel: "H",
+    })
       .then((url) => {
         if (!cancelled) setQrDataUrl(url)
       })

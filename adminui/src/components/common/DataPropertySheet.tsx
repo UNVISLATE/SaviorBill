@@ -1,4 +1,5 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
+import QRCodeLib from "qrcode"
 import { Check, Copy, ExternalLink, QrCode } from "lucide-react"
 import { Button } from "@/components/shadsnui/button"
 import { Badge } from "@/components/shadsnui/badge"
@@ -18,6 +19,49 @@ function isUrl(val: string): boolean {
 
 function isConfigString(val: string): boolean {
   return /^(vless|vmess|ss|trojan|wireguard|wg):\/\//i.test(val)
+}
+
+function ConfigQrPopover({ value }: { value: string }) {
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    QRCodeLib.toDataURL(value, {
+      errorCorrectionLevel: "H",
+      margin: 4,
+      width: 220,
+      color: { dark: "#09090b", light: "#ffffff" },
+    })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url)
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [value])
+
+  return (
+    <Popover>
+      <PopoverTrigger render={<Button size="icon" variant="outline" className="size-7 shrink-0" title="QR-код" />}>
+        <QrCode className="size-3.5" />
+      </PopoverTrigger>
+      <PopoverContent className="w-auto p-4 flex flex-col items-center gap-2">
+        {qrDataUrl ? (
+          <img
+            src={qrDataUrl}
+            alt="QR Code"
+            className="size-44 rounded-md bg-white p-1"
+          />
+        ) : (
+          <div className="size-44 rounded-md bg-muted" />
+        )}
+        <span className="text-[11px] text-muted-foreground">Сканируйте приложением</span>
+      </PopoverContent>
+    </Popover>
+  )
 }
 
 function ValueRenderer({ value }: { value: unknown }) {
@@ -88,19 +132,7 @@ function ValueRenderer({ value }: { value: unknown }) {
             >
               {copied ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />}
             </Button>
-            <Popover>
-              <PopoverTrigger render={<Button size="icon" variant="outline" className="size-7 shrink-0" title="QR-код" />}>
-                <QrCode className="size-3.5" />
-              </PopoverTrigger>
-              <PopoverContent className="w-auto p-4 flex flex-col items-center gap-2">
-                <img
-                  src={`https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(value)}`}
-                  alt="QR Code"
-                  className="size-44 rounded-md bg-white p-1"
-                />
-                <span className="text-[11px] text-muted-foreground">Сканируйте приложением</span>
-              </PopoverContent>
-            </Popover>
+            <ConfigQrPopover value={value} />
           </div>
         </div>
       )
