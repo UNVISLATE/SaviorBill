@@ -43,6 +43,11 @@ def unregister_in_process_subscribers(handlers: list[Any]) -> None:
         _IN_PROCESS_SUBSCRIBERS[ev] = [h for h in _IN_PROCESS_SUBSCRIBERS[ev] if h not in handlers]
 
 
+def has_in_process_subscribers(event: str) -> bool:
+    """Есть ли in-process подписчики плагинов на событие."""
+    return bool(_IN_PROCESS_SUBSCRIBERS.get(event))
+
+
 _KNOWN_OPERATORS = {"eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "contains", "regex"}
 
 
@@ -200,11 +205,12 @@ class TriggerDispatcher:
             log.exception("Trigger anti-loop: error checking rate limit for '%s'", event)
         return True
 
-    async def fire(self, event: str, ctx: dict) -> int:
+    async def fire(self, event: str, ctx: dict, *, rows=None) -> int:
         """Execute all matching triggers for the domain event.
 
         :arg event: domain event name.
         :arg ctx: event context dictionary.
+        :arg rows: заранее загруженные активные триггеры события (опционально).
         :return: number of successfully executed trigger actions.
         """
         depth = _trigger_depth.get()
@@ -217,11 +223,12 @@ class TriggerDispatcher:
             )
             return 0
 
-        try:
-            rows = await self.triggers.by_event(event)
-        except Exception:  # noqa: BLE001
-            log.exception("Trigger query failed for event '%s'", event)
-            return 0
+        if rows is None:
+            try:
+                rows = await self.triggers.by_event(event)
+            except Exception:  # noqa: BLE001
+                log.exception("Trigger query failed for event '%s'", event)
+                return 0
 
         # In-process plugin subscribers (zero-impact isolation)
         in_process = list(_IN_PROCESS_SUBSCRIBERS.get(event, []))
@@ -348,4 +355,5 @@ __all__ = [
     "dig",
     "register_in_process_subscriber",
     "unregister_in_process_subscribers",
+    "has_in_process_subscribers",
 ]

@@ -77,7 +77,9 @@ class BillingTaskConsumer:
                 pass
             self._task = None
 
-    async def _reclaim_pending(self, consumer: str) -> None:
+    async def _reclaim_pending(
+        self, consumer: str, count: int | None = None
+    ) -> list[tuple[object, dict]]:
         """Забрать из PEL сообщения, зависшие после падения процесса."""
         try:
             res = await self.vk.xautoclaim(
@@ -88,45 +90,92 @@ class BillingTaskConsumer:
                     self.cfg, "BILLING_RECLAIM_IDLE_MS", 120_000
                 ),
                 start_id="0-0",
-                count=max(1, self.cfg.BILLING_CONCURRENCY),
+                count=max(1, count if count is not None else self.cfg.BILLING_CONCURRENCY),
             )
             entries = res[1] if isinstance(res, (list, tuple)) and len(res) >= 2 else []
-            for msg_id, raw_data in entries or []:
-                await self._process_entry(msg_id, raw_data)
+            return list(entries or [])
         except asyncio.CancelledError:
             raise
         except Exception:
             log.exception("billing-consumer: reclaim_pending error")
+            return []
+
+    @staticmethod
+    def _log_task_result(task: asyncio.Task) -> None:
+        try:
+            task.result()
+        except asyncio.CancelledError:
+            pass
+        except Exception:  # noqa: BLE001
+            log.exception("billing-consumer: background task failed")
 
     async def _run(self) -> None:
         consumer = self.cfg.instance_id
-        while not self._stopped:
-            await self._reclaim_pending(consumer)
-            try:
-                resp = await self.vk.xreadgroup(
-                    self.cfg.BILLING_READY_GROUP,
-                    consumer,
-                    {self.cfg.BILLING_READY_STREAM: ">"},
-                    count=max(1, self.cfg.BILLING_CONCURRENCY),
-                    block=5000,
-                )
-            except asyncio.CancelledError:
-                raise
-            except (valkey.TimeoutError, asyncio.TimeoutError):
-                continue
-            except Exception as exc:  # noqa: BLE001
-                log.exception("billing-consumer: read error")
-                if "NOGROUP" in str(exc):
-                    await self._ensure_group()
-                await asyncio.sleep(2)
-                continue
+        cap = max(1, int(self.cfg.BILLING_CONCURRENCY))
+        inflight: set[asyncio.Task] = set()
+        try:
+            while not self._stopped:
+                for task in list(inflight):
+                    if task.done():
+                        inflight.discard(task)
+                        self._log_task_result(task)
+                while len(inflight) >= cap:
+                    done, _ = await asyncio.wait(
+                        inflight, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    for task in done:
+                        inflight.discard(task)
+                        self._log_task_result(task)
 
-            coros = []
-            for _stream, entries in resp or []:
-                for msg_id, raw_data in entries:
-                    coros.append(self._process_entry(msg_id, raw_data))
-            if coros:
-                await asyncio.gather(*coros)
+                free = cap - len(inflight)
+                if free > 0:
+                    for msg_id, raw_data in await self._reclaim_pending(
+                        consumer, count=free
+                    ):
+                        if len(inflight) >= cap:
+                            break
+                        task = asyncio.create_task(
+                            self._process_entry(msg_id, raw_data),
+                            name=f"billing-consumer-{msg_id}",
+                        )
+                        inflight.add(task)
+                    free = cap - len(inflight)
+                    if free <= 0:
+                        continue
+
+                try:
+                    resp = await self.vk.xreadgroup(
+                        self.cfg.BILLING_READY_GROUP,
+                        consumer,
+                        {self.cfg.BILLING_READY_STREAM: ">"},
+                        count=max(1, free),
+                        block=5000,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except (valkey.TimeoutError, asyncio.TimeoutError):
+                    continue
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("billing-consumer: read error")
+                    if "NOGROUP" in str(exc):
+                        await self._ensure_group()
+                    await asyncio.sleep(2)
+                    continue
+
+                for _stream, entries in resp or []:
+                    for msg_id, raw_data in entries:
+                        if len(inflight) >= cap:
+                            break
+                        task = asyncio.create_task(
+                            self._process_entry(msg_id, raw_data),
+                            name=f"billing-consumer-{msg_id}",
+                        )
+                        inflight.add(task)
+        finally:
+            for task in inflight:
+                task.cancel()
+            if inflight:
+                await asyncio.gather(*inflight, return_exceptions=True)
 
     async def _process_entry(self, msg_id: object, raw_data: dict) -> None:
         data = {_s(k): _s(v) for k, v in raw_data.items()}

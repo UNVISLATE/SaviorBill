@@ -88,11 +88,12 @@ class BillingExecutor:
             signing_key=self.cfg.BUS_SIGNING_KEY,
         )
 
-    async def _dispatcher(self, session: AsyncSession):
+    async def _dispatcher(self, session: AsyncSession, *, bus: LuaBus | None = None):
         settings = SystemSettingsMngr(
             session, self.vk, make_secbox(self.cfg), self.cfg.SETTINGS_CACHE_TTL
         )
-        bus = await self._bus(session)
+        if bus is None:
+            bus = await self._bus(session)
 
         async def _mail_factory():
             return await build_mail_svc(settings, self.cfg, bus=bus, session=session)
@@ -119,10 +120,14 @@ class BillingExecutor:
             recheck_after_sec=recheck_after,
         )
 
-    async def _usvc_mngr(self, session: AsyncSession) -> UserServicesMngr:
-        dispatcher = await self._dispatcher(session)
+    async def _usvc_mngr(
+        self, session: AsyncSession, *, bus: LuaBus | None = None
+    ) -> UserServicesMngr:
+        if bus is None:
+            bus = await self._bus(session)
+        dispatcher = await self._dispatcher(session, bus=bus)
         return UserServicesMngr(
-            session, await self._bus(session), make_secbox(self.cfg), dispatcher=dispatcher
+            session, bus, make_secbox(self.cfg), dispatcher=dispatcher
         )
 
     def media_bus(self) -> MediaBus:
@@ -150,6 +155,7 @@ class BillingExecutor:
         bus = None
         delivery_kind = None
         blocked_reason = None
+        account_id: int | None = None
 
         try:
             async with sm() as session:
@@ -165,6 +171,7 @@ class BillingExecutor:
                     return
                 if (row.private_data or {}).get("delivery_credit"):
                     return
+                account_id = row.account_id
                 service = await session.get(ServiceModel, row.service_id)
                 if service is None:
                     blocked_reason = "service_not_found"
@@ -179,13 +186,14 @@ class BillingExecutor:
                         if acc is None:
                             blocked_reason = "account_not_found"
                         else:
-                            mngr = await self._usvc_mngr(session)
+                            if bus is None:
+                                bus = await self._bus(session)
                             issuer = get_issuer(
                                 service.delivery,
                                 session,
-                                mngr.bus,
-                                mngr.box,
-                                dispatcher=mngr.dispatcher,
+                                bus,
+                                None,
+                                dispatcher=None,
                             )
                             if isinstance(issuer, LuaService):
                                 if payment_id is not None:
@@ -193,7 +201,6 @@ class BillingExecutor:
                                 plan = await issuer.prepare_action(
                                     row, service, acc, action
                                 )
-                                bus = mngr.bus
                             else:
                                 blocked_reason = "delivery_kind_mismatch"
                     elif blocked_reason is None and delivery_kind != Delivery.KEY:
@@ -227,20 +234,13 @@ class BillingExecutor:
 
         trigger_event: str | None = None
         trigger_ctx: dict | None = None
+        trigger_rows: list = []
         order_event: dict | None = None
+        if account_id is None:
+            return
         try:
             async with sm() as session:
-                row = await session.get(UserServicesModel, usvc_id)
-                if row is None:
-                    return
-                if row.status in (
-                    UsvcStatus.ACTIVE,
-                    UsvcStatus.PROVISIONING,
-                    UsvcStatus.CANCELLED,
-                    UsvcStatus.EXPIRED,
-                ):
-                    return
-                acc = await lock_account(session, row.account_id)
+                acc = await lock_account(session, account_id)
                 usvc = await session.scalar(
                     select(UserServicesModel)
                     .where(UserServicesModel.id == usvc_id)
@@ -254,6 +254,8 @@ class BillingExecutor:
                     UsvcStatus.CANCELLED,
                     UsvcStatus.EXPIRED,
                 ):
+                    return
+                if (usvc.private_data or {}).get("delivery_credit"):
                     return
 
                 if payment_id is not None:
@@ -281,15 +283,25 @@ class BillingExecutor:
                     raise RuntimeError("service_not_found")
                 if delivery_kind is not None and service.delivery != delivery_kind:
                     raise RuntimeError("delivery_kind_changed")
-                mngr = await self._usvc_mngr(session)
+                if bus is None:
+                    bus = await self._bus(session)
+                box = make_secbox(self.cfg)
+                dispatcher = (
+                    await self._dispatcher(session, bus=bus)
+                    if service.delivery == Delivery.KEY
+                    else None
+                )
+                mngr = UserServicesMngr(
+                    session, bus, box, dispatcher=dispatcher
+                )
 
                 if service.delivery == Delivery.KEY:
                     issuer = get_issuer(
                         service.delivery,
                         session,
-                        mngr.bus,
-                        mngr.box,
-                        dispatcher=mngr.dispatcher,
+                        bus,
+                        box,
+                        dispatcher=dispatcher,
                     )
                     await issuer.issue(usvc, service, acc)
                 elif service.delivery == Delivery.LUA:
@@ -361,6 +373,17 @@ class BillingExecutor:
                         "order": {"id": usvc.id, "service_id": service.id},
                         "user": {"id": acc.id, "login": acc.login},
                     }
+                if trigger_event:
+                    from models.triggers import TriggerModel
+
+                    trigger_rows = list(
+                        await session.scalars(
+                            select(TriggerModel).where(
+                                TriggerModel.event == trigger_event,
+                                TriggerModel.is_active.is_(True),
+                            )
+                        )
+                    )
                 await session.commit()
         except Exception as exc:  # noqa: BLE001 - apply error -> retry/compensate
             log.exception("delivery apply failed usvc=%s", usvc_id)
@@ -376,13 +399,20 @@ class BillingExecutor:
                 order_event["status"],
             )
         if trigger_event and trigger_ctx:
-            await self._fire_delivery_trigger(sm, trigger_event, trigger_ctx)
+            from lifecycle.triggers import has_in_process_subscribers
+
+            if trigger_rows or has_in_process_subscribers(trigger_event):
+                await self._fire_delivery_trigger(
+                    sm, trigger_event, trigger_ctx, rows=trigger_rows
+                )
 
     async def _fire_delivery_trigger(
         self,
         sm: async_sessionmaker[AsyncSession],
         event: str,
         ctx: dict,
+        *,
+        rows=None,
     ) -> None:
         try:
             from lifecycle.triggers import TriggerEvent
@@ -394,7 +424,7 @@ class BillingExecutor:
             }.get(event, event)
             async with sm() as session:
                 dispatcher = await self._dispatcher(session)
-                await dispatcher.fire(event_name, ctx)
+                await dispatcher.fire(event_name, ctx, rows=rows)
                 await session.commit()
         except Exception:  # noqa: BLE001 - triggers are best-effort
             log.exception("delivery trigger %s failed", event)
