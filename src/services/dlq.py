@@ -133,8 +133,6 @@ class DeadLetters:
                 await self.vk.xadd(
                     spec.target_key,
                     sign_fields(self.cfg.BUS_SIGNING_KEY, payload),
-                    maxlen=10000,
-                    approximate=True,
                 )
             else:
                 member = data.get("member")
@@ -159,8 +157,6 @@ class DeadLetters:
             await self.vk.xadd(
                 spec.target_key,
                 sign_fields(self.cfg.BUS_SIGNING_KEY, payload),
-                maxlen=self.cfg.MEDIA_TASK_STREAM_MAXLEN,
-                approximate=True,
             )
 
         await self.vk.xdel(spec.dead_key, entry_id)

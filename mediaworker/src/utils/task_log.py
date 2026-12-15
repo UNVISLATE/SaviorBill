@@ -85,8 +85,6 @@ class TaskLog:
                     self.signing_key,
                     payload,
                 ),
-                maxlen=self.job_events_maxlen,
-                approximate=True,
             )
 
     async def tail(self, kind: str, limit: int = 100) -> list[dict]:

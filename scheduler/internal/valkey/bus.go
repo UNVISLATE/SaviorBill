@@ -150,10 +150,10 @@ func (b *Bus) PendingBacklog(ctx context.Context) (int64, error) {
 
 func (b *Bus) PublishReady(ctx context.Context, fields map[string]string) error {
 	signed := SignFields(b.signingKey, fields, time.Now().UTC())
+	// Очистка потока выполняется безопасным retention по ack/last-delivered-id;
+	// приблизительный MAXLEN при XADD мог бы удалить ещё не прочитанные задачи.
 	args := &redis.XAddArgs{
 		Stream: b.stream,
-		MaxLen: 10000,
-		Approx: true,
 		Values: signed,
 	}
 	return b.client.XAdd(ctx, args).Err()

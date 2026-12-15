@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from dependencies.db import create_db_engine, create_db_sessionmaker
 from dependencies.valkey import create_valkey_client
 from services.billing_consumer import BillingTaskConsumer
+from services.stream_retention import StreamRetention
 from services.task_log_archive import TaskLogArchiver
 from services.media_results import MediaResults
 from services.media_job_events import MediaJobEvents
@@ -96,6 +97,12 @@ async def lifespan(app: FastAPI):
     )
     await app.state.task_log_archiver.start()
 
+    app.state.stream_retention = StreamRetention(
+        app.state.valkey,
+        config,
+    )
+    await app.state.stream_retention.start()
+
     # Консьюмер результатов конвертации медиа (mediaworker -> billing пишет в БД).
     app.state.media_results = MediaResults(
         app.state.db_sessionmaker,
@@ -160,6 +167,7 @@ async def lifespan(app: FastAPI):
             await app.state.lua_metrics.stop()
         await app.state.media_job_events.stop()
         await app.state.media_results.stop()
+        await app.state.stream_retention.stop()
         await app.state.task_log_archiver.stop()
         await app.state.billing_consumer.stop()
         await app.state.valkey.aclose()

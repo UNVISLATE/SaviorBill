@@ -381,8 +381,6 @@ class Worker:
             await self.vk.xadd(
                 self.cfg.task_stream,
                 sign_fields(self.cfg.BUS_SIGNING_KEY, fresh),
-                maxlen=self.cfg.task_stream_maxlen,
-                approximate=True,
             )
 
     async def _to_dlq(self, data: dict, *, attempts: int, reason: str) -> None:
@@ -582,8 +580,6 @@ class Worker:
         await self.vk.xadd(
             self.cfg.result_stream,
             sign_fields(self.cfg.BUS_SIGNING_KEY, inject_carrier(fields)),
-            maxlen=self.cfg.result_stream_maxlen,
-            approximate=True,
         )
 
     def _cleanup_partial(self, token: str, src: str) -> None:

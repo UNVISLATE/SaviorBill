@@ -110,8 +110,6 @@ class LuaBus:
         await self.vk.xadd(
             self.task_stream,
             task_fields,
-            maxlen=self.task_stream_maxlen,
-            approximate=True,
         )
         if self.task_log:
             await self.task_log.record(
@@ -273,8 +271,6 @@ class LuaBus:
         await self.vk.xadd(
             self.task_stream,
             task_fields,
-            maxlen=self.task_stream_maxlen,
-            approximate=True,
         )
         if self.task_log:
             # fire-and-forget: ответа не ждём никогда, пишем только "sent".

@@ -272,6 +272,10 @@ class AppConfig(BaseSettings):
     TASKLOG_ARCHIVE_GROUP: str = Field(default="tasklog:archivers")
     TASKLOG_ARCHIVE_BATCH: int = Field(default=100, ge=1, le=500)
     TASKLOG_ARCHIVE_BLOCK_MS: int = Field(default=2000, ge=100, le=30_000)
+    # Безопасный retention Valkey Streams: XTRIM MINID только по acked
+    # (last-delivered-id + минимальный pending) всех consumer group.
+    STREAM_RETENTION_ENABLED: bool = Field(default=True)
+    STREAM_RETENTION_INTERVAL_SEC: int = Field(default=30, ge=5, le=3600)
 
     # Account SSE (realtime account events; polling remains the fallback).
     SSE_ENABLED: bool = Field(default=True)
@@ -300,6 +304,7 @@ class AppConfig(BaseSettings):
     MEDIA_QUOTA_VIDEO_BYTES: int = Field(default=2_147_483_648)  # 2 GiB
     # Стрим задач медиа (конвертация/удаление) в Valkey.
     MEDIA_TASK_STREAM: str = Field(default="media:tasks")
+    MEDIA_GROUP: str = Field(default="mediaworkers")
     # Приблизительный потолок длины media:tasks (см. LUA_TASK_STREAM_MAXLEN выше).
     MEDIA_TASK_STREAM_MAXLEN: int = Field(default=10_000)
     # Стрим результатов конвертации: mediaworker публикует готовое медиа, billing

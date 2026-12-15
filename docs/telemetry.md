@@ -97,3 +97,23 @@ Streams. Чтобы одна трасса в Jaeger покрывала все с
 `GET /api/v1/media/{token}/ops/{op}/status`, админ-списки) — единый
 источник состояния устраняет класс багов «в списке один статус, по
 конкретной джобе — другой» (см. `docs/media.md` §"Единая state machine").
+
+## Retention Valkey Streams и TaskArchive
+
+- `StreamRetention` (`STREAM_RETENTION_ENABLED`, `STREAM_RETENTION_INTERVAL_SEC`)
+  периодически чистит task-стримы (`billing:tasks:ready`, `lua:tasks`,
+  `media:tasks`, `media:results`, `media:job_events`, `tasklog:archive`)
+  через `XTRIM MINID` строго по подтверждённым записям: граница — минимум
+  `last-delivered-id` всех consumer group и минимальный `pending`-id каждой
+  группы. Недоставленные и PEL-сообщения не удаляются. Одновременно чистит
+  только один инстанс (Valkey lock), остальные — no-op.
+- Продюсеры больше не используют приблизительный `MAXLEN` на task-стримах,
+  чтобы не потерять ещё не прочитанные задачи; `lua:results` остаётся
+  ограниченным dual-write-буфером (`LUA_RESP_STREAM_MAXLEN`), а персональные
+  ответы `lua:resp:{cid}` имеют TTL `LUA_RESP_KEY_TTL_SEC` и удаляются
+  потребителем после чтения.
+- `task_archive.event_id` остаётся nullable для legacy-строк, созданных до
+  миграции `0010_v031_performance` (в seed их 271). Все новые записи
+  (`TaskArchiveMngr.record`/`record_many`, включая архиватор `tasklog:archive`)
+  всегда получают уникальный `event_id`; `ON CONFLICT DO NOTHING` по
+  unique-индексу защищает от дублей при редоставке.

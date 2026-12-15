@@ -51,8 +51,6 @@ class MediaBus:
         await self.vk.xadd(
             self.task_stream,
             fields,
-            maxlen=self.task_stream_maxlen,
-            approximate=True,
         )
 
     async def enqueue_integrity_check(self, token: str) -> None:
@@ -64,8 +62,6 @@ class MediaBus:
         await self.vk.xadd(
             self.task_stream,
             fields,
-            maxlen=self.task_stream_maxlen,
-            approximate=True,
         )
 
     async def status(self, token: str) -> dict | None:

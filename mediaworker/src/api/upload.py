@@ -476,8 +476,6 @@ async def upload_file(request: Request, upload_token: str) -> dict:
                     }
                 ),
             ),
-            maxlen=cfg.task_stream_maxlen,
-            approximate=True,
         )
     except VALKEY_ERRORS as exc:
         if hasattr(storage, "release_orig"):

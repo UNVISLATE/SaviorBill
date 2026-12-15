@@ -337,8 +337,6 @@ async def add_preview(
             cfg.BUS_SIGNING_KEY,
             inject_carrier({"op": "preview_add", "token": token, "source": source}),
         ),
-        maxlen=cfg.task_stream_maxlen,
-        approximate=True,
     )
     await task_log.record(
         kind="media", op="preview_add", token_or_cid=token, state="queued"
@@ -395,8 +393,6 @@ async def replace_thumb(
     await vk.xadd(
         cfg.task_stream,
         sign_fields(cfg.BUS_SIGNING_KEY, inject_carrier({"op": "thumb_replace", "token": token})),
-        maxlen=cfg.task_stream_maxlen,
-        approximate=True,
     )
     await task_log.record(
         kind="media", op="thumb_replace", token_or_cid=token, state="queued"

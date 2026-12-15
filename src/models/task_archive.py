@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
+import uuid
 
 from sqlalchemy import (
     BigInteger,
@@ -37,6 +38,8 @@ class TaskArchiveModel(Base):
         nullable=False,
     )
 
+    # Nullable только для legacy-строк до 0010; все новые записи получают
+    # уникальный event_id (см. TaskArchiveMngr.record / record_many).
     event_id: Mapped[str | None] = mapped_column(
         String(64), unique=True, nullable=True
     )
@@ -89,7 +92,7 @@ class TaskArchiveMngr:
         event_id: str | None = None,
     ) -> TaskArchiveModel:
         entry = TaskArchiveModel(
-            event_id=event_id,
+            event_id=event_id or uuid.uuid4().hex,
             task_id=task_id,
             kind=kind,
             operation=operation,
