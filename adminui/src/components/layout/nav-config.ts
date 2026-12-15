@@ -1,4 +1,5 @@
 import {
+  ClipboardList,
   CreditCard,
   FolderTree,
   Gauge,
@@ -88,6 +89,7 @@ export const navGroups: NavGroup[] = [
       { title: "Скрипты", url: "/lua", icon: ScrollText, anyPerm: ["lua.read", "lua"] },
       { title: "Триггеры", url: "/triggers", icon: Zap, anyPerm: ["triggers.read", "triggers"] },
       { title: "Email-шаблоны", url: "/emailtemplate", icon: Mail, anyPerm: ["email.read", "email"] },
+      { title: "Операции", url: "/operations/jobs", icon: ClipboardList, anyPerm: ["operations.read", "operations"] },
     ],
   },
   {
