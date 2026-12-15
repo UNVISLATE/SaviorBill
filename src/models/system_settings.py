@@ -115,7 +115,21 @@ class SystemSettingsMngr:
                 _L1_CACHE.pop(l1_key, None)
 
         if not known_secret:
-            cached = await self.vk.get(_CACHE + key)
+            cached = None
+            missing = None
+            mget = getattr(self.vk, "mget", None)
+            pair = None
+            if mget is not None:
+                try:
+                    pair = await mget([_CACHE + key, _MISS + key])
+                except TypeError:
+                    pair = None
+            if isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                cached, missing = pair[0], pair[1]
+            else:
+                cached = await self.vk.get(_CACHE + key)
+                if cached is None:
+                    missing = await self.vk.get(_MISS + key)
             if cached is not None:
                 if use_l1:
                     _L1_CACHE[l1_key] = (
@@ -123,7 +137,6 @@ class SystemSettingsMngr:
                         cached,
                     )
                 return cached
-            missing = await self.vk.get(_MISS + key)
             if missing is not None:
                 if use_l1:
                     _L1_CACHE[l1_key] = (

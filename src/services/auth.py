@@ -138,6 +138,7 @@ class TokenSvc:
                 user_agent=user_agent,
                 created_at=now,
                 commit=commit_session,
+                session_version=int(getattr(acc, "auth_session_version", 0) or 0),
             )
         except VALKEY_ERRORS as exc:
             note_degraded("session_tracking", exc)
@@ -157,26 +158,33 @@ class TokenSvc:
         created_at: int,
         *,
         commit: bool = True,
+        session_version: int | None = None,
     ) -> None:
         if self.session is not None:
             now = datetime.now(timezone.utc)
             max_active = await self._session_max_active()
-            account = await self.session.scalar(
-                select(UserModel)
-                .where(UserModel.id == account_id)
-                .with_for_update(of=UserModel)
-            )
-            if account is None:
-                raise HTTPException(status.HTTP_401_UNAUTHORIZED, "account unavailable")
-            active_count = await self.session.scalar(
-                select(func.count(AuthSessionModel.id)).where(
-                    AuthSessionModel.account_id == account_id,
-                    AuthSessionModel.revoked_at.is_(None),
-                    AuthSessionModel.expires_at > now,
+            # При отсутствии лимита активных сессий не блокируем аккаунт и не
+            # считаем сессии: версия уже прочитана при логине/ротации.
+            if max_active is not None or session_version is None:
+                account = await self.session.scalar(
+                    select(UserModel)
+                    .where(UserModel.id == account_id)
+                    .with_for_update(of=UserModel)
                 )
-            )
-            if max_active is not None and int(active_count or 0) >= max_active:
-                raise AuthSessionLimitError
+                if account is None:
+                    raise HTTPException(status.HTTP_401_UNAUTHORIZED, "account unavailable")
+                if session_version is None:
+                    session_version = int(getattr(account, "auth_session_version", 0))
+            if max_active is not None:
+                active_count = await self.session.scalar(
+                    select(func.count(AuthSessionModel.id)).where(
+                        AuthSessionModel.account_id == account_id,
+                        AuthSessionModel.revoked_at.is_(None),
+                        AuthSessionModel.expires_at > now,
+                    )
+                )
+                if int(active_count or 0) >= max_active:
+                    raise AuthSessionLimitError
             digest = self._session_digest(claims.jti)
             self.session.add(
                 AuthSessionModel(
@@ -187,7 +195,7 @@ class TokenSvc:
                     expires_at=datetime.fromtimestamp(claims.exp, tz=timezone.utc),
                     ip=ip,
                     user_agent=user_agent,
-                    session_version=int(getattr(account, "auth_session_version", 0)),
+                    session_version=int(session_version or 0),
                 )
             )
             if commit:
@@ -471,7 +479,12 @@ class TokenSvc:
         pair = self.issue(acc)
         new_claims = self._decode_refresh(pair.refresh_token)
         await self._save_session(
-            acc.id, new_claims, ip=ip, user_agent=user_agent, created_at=created_at
+            acc.id,
+            new_claims,
+            ip=ip,
+            user_agent=user_agent,
+            created_at=created_at,
+            session_version=int(getattr(acc, "auth_session_version", 0) or 0),
         )
         return acc, pair
 

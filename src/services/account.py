@@ -39,7 +39,7 @@ async def lock_account(session: AsyncSession, account_id: int) -> UserModel | No
 
 async def account_response(acc: UserModel, session: AsyncSession) -> Account:
     """Собрать полный ответ профиля (с slugs привязанных OAuth-провайдеров)."""
-    conns = await UserOauthMngr(session).list_for_account(acc.id)
+    oauth_providers = await UserOauthMngr(session).list_provider_slugs(acc.id)
     referred_by_login: str | None = None
     if acc.referred_by is not None:
         referred_by_login = await session.scalar(
@@ -55,7 +55,7 @@ async def account_response(acc: UserModel, session: AsyncSession) -> Account:
         )
     return Account.from_account(
         acc,
-        oauth_providers=[c.provider for c in conns],
+        oauth_providers=oauth_providers,
         referred_by_login=referred_by_login,
         referral_count=referral_count,
     )

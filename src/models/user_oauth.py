@@ -89,6 +89,14 @@ class UserOauthMngr:
         )
         return list(rows)
 
+    async def list_provider_slugs(self, account_id: int) -> list[str]:
+        rows = await self.s.scalars(
+            select(UserOauthModel.provider)
+            .where(UserOauthModel.account_id == account_id)
+            .order_by(UserOauthModel.id)
+        )
+        return [str(r) for r in rows]
+
     async def create(
         self,
         account_id: int,
