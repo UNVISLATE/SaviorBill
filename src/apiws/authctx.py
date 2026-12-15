@@ -13,6 +13,7 @@ from models.user import UserMngr, UserModel
 from security.rbac import has_perm
 from security.sec import jwt as jwtu
 from security.sec.cookies import ACCESS_COOKIE
+from services.auth import is_access_session_active
 from utils.degrade import VALKEY_ERRORS, note_degraded
 
 # Периодичность повторной проверки токена/прав уже открытого соединения
@@ -149,11 +150,29 @@ async def authenticate_ws(ws: WebSocket) -> tuple[UserModel, int] | None:
             await ws.close(code=4401)
             return None
 
+        sid = claims.extra.get("sid")
+        token_sv = claims.extra.get("session_version")
         async with ws.app.state.db_sessionmaker() as session:
             acc = await UserMngr(session).by_id(int(claims.sub))
+            if acc is not None and (sid is not None or token_sv is not None):
+                active = await is_access_session_active(
+                    session,
+                    account_id=int(claims.sub),
+                    sid=str(sid) if sid else None,
+                    account_session_version=getattr(acc, "auth_session_version", 0),
+                    token_session_version=token_sv,
+                )
+                if not active:
+                    acc = None
         if acc is None:
             await ws.close(code=4401)
             return None
+        if sid is not None:
+            try:
+                setattr(acc, "_auth_sid", str(sid))
+                setattr(acc, "_auth_session_version", token_sv)
+            except (AttributeError, TypeError):
+                pass
         return acc, int(claims.exp)
     finally:
         await _release_preauth_slot(ws)
@@ -183,6 +202,9 @@ async def watch_session(
     acc_id: int,
     exp: int,
     required_perm: str | tuple[str, ...],
+    *,
+    session_id: str | None = None,
+    token_session_version: int | None = None,
 ) -> None:
     """Фоновая задача: пока соединение живо, периодически перепроверять, что
     токен ещё не истёк и право не отозвано.
@@ -201,6 +223,18 @@ async def watch_session(
                 return
             async with ws.app.state.db_sessionmaker() as session:
                 acc = await UserMngr(session).by_id(acc_id)
+                if acc is not None and (
+                    session_id is not None or token_session_version is not None
+                ):
+                    active = await is_access_session_active(
+                        session,
+                        account_id=acc_id,
+                        sid=session_id,
+                        account_session_version=getattr(acc, "auth_session_version", 0),
+                        token_session_version=token_session_version,
+                    )
+                    if not active:
+                        acc = None
             if acc is None:
                 await ws.close(code=4401)
                 return

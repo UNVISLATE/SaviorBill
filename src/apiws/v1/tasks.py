@@ -43,7 +43,16 @@ async def tail_tasks(ws: WebSocket, kind: str) -> None:
     task_log = ws.app.state.task_log
     await ws.send_json({"type": "backlog", "items": await task_log.tail(kind, 100)})
 
-    watchdog = asyncio.create_task(watch_session(ws, acc.id, exp, _REQUIRED_PERM))
+    watchdog = asyncio.create_task(
+        watch_session(
+            ws,
+            acc.id,
+            exp,
+            _REQUIRED_PERM,
+            session_id=getattr(acc, "_auth_sid", None),
+            token_session_version=getattr(acc, "_auth_session_version", None),
+        )
+    )
     vk = ws.app.state.valkey
     pubsub = vk.pubsub()
     listener: asyncio.Task | None = None

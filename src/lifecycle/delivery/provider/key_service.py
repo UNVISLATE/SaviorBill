@@ -12,7 +12,12 @@ from utils.datetime_utils import utc_now
 class KeyService(BaseIssuer):
     """Берёт первый свободный ключ услуги и помечает его использованным."""
 
-    async def action(self, usvc, service, acc, action: str) -> None:  # noqa: ANN001
+    async def run_action(self, usvc, service, acc, action: str) -> None:  # noqa: ANN001
+        if action == "renew":
+            raise HTTPException(
+                status.HTTP_402_PAYMENT_REQUIRED,
+                "renewal requires a new paid order",
+            )
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             "lifecycle actions are not supported for key services",

@@ -50,7 +50,16 @@ async def stream_stats(ws: WebSocket) -> None:
     reader = asyncio.create_task(
         _read_interval_updates(ws, state, cfg.SYSTEM_STATS_WS_MIN_SEC, cfg.SYSTEM_STATS_WS_MAX_SEC)
     )
-    watchdog = asyncio.create_task(watch_session(ws, acc.id, exp, _REQUIRED_PERM))
+    watchdog = asyncio.create_task(
+        watch_session(
+            ws,
+            acc.id,
+            exp,
+            _REQUIRED_PERM,
+            session_id=getattr(acc, "_auth_sid", None),
+            token_session_version=getattr(acc, "_auth_session_version", None),
+        )
+    )
     broadcaster = ws.app.state.stats_broadcaster
     try:
         while True:

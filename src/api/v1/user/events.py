@@ -16,13 +16,12 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from valkey.exceptions import TimeoutError as ValkeyTimeoutError
 
-from models.auth_sessions import AuthSessionModel
 from models.user import UserMngr
 from security.rbac import has_perm
 from security.sec import jwt as jwtu
 from security.sec.cookies import ACCESS_COOKIE
 from services.account_events import account_event_channel
-from utils.datetime_utils import utc_now
+from services.auth import is_access_session_active
 from utils.degrade import VALKEY_ERRORS
 
 log = logging.getLogger("saviorbill.sse")
@@ -87,26 +86,22 @@ def _claims(request: Request) -> jwtu.JWTToken:
 
 
 async def _authorize(
-    request: Request, account_id: int, session_id: str | None
+    request: Request,
+    account_id: int,
+    session_id: str | None,
+    token_session_version: int | None = None,
 ) -> bool:
     async with request.app.state.db_sessionmaker() as session:
         acc = await UserMngr(session).by_id(account_id)
         if acc is None or not _allowed(acc):
             return False
-        if session_id:
-            session_version = await session.scalar(
-                select(AuthSessionModel.session_version).where(
-                    AuthSessionModel.account_id == account_id,
-                    AuthSessionModel.refresh_jti_hash == session_id,
-                    AuthSessionModel.revoked_at.is_(None),
-                    AuthSessionModel.expires_at > utc_now(),
-                )
-            )
-            if session_version is None or int(session_version) != int(
-                getattr(acc, "auth_session_version", 0)
-            ):
-                return False
-    return True
+        return await is_access_session_active(
+            session,
+            account_id=account_id,
+            sid=session_id,
+            account_session_version=getattr(acc, "auth_session_version", 0),
+            token_session_version=token_session_version,
+        )
 
 
 async def _acquire_slot(
@@ -145,6 +140,7 @@ async def _stream(
     request: Request,
     account_id: int,
     session_id: str | None,
+    token_session_version: int | None,
     exp: int,
     slot_keys: tuple[str, str],
     vk: valkey.Valkey,
@@ -198,7 +194,9 @@ async def _stream(
             if time.monotonic() - last_check >= cfg.SSE_AUTH_RECHECK_SEC:
                 last_check = time.monotonic()
                 try:
-                    allowed = await _authorize(request, account_id, session_id)
+                    allowed = await _authorize(
+                        request, account_id, session_id, token_session_version
+                    )
                 except asyncio.CancelledError:
                     raise
                 except Exception:  # noqa: BLE001 - fail closed on recheck error
@@ -240,6 +238,7 @@ async def account_events_stream(request: Request) -> StreamingResponse:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid token") from None
     session_raw = claims.extra.get("sid")
     session_id = str(session_raw) if session_raw else None
+    token_session_version = claims.extra.get("session_version")
     exp = int(claims.exp)
 
     ip = request.client.host if request.client else "unknown"
@@ -266,7 +265,9 @@ async def account_events_stream(request: Request) -> StreamingResponse:
                 headers={"Retry-After": "5"},
             )
         acquired.append(slot_keys[1])
-        if not await _authorize(request, account_id, session_id):
+        if not await _authorize(
+            request, account_id, session_id, token_session_version
+        ):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "account unavailable")
     except HTTPException:
         await _release_slots(vk, acquired)
@@ -290,6 +291,7 @@ async def account_events_stream(request: Request) -> StreamingResponse:
             request,
             account_id,
             session_id,
+            token_session_version,
             exp,
             (acquired[0], acquired[1]),
             vk,

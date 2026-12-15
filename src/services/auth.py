@@ -39,6 +39,45 @@ return 1
 log = logging.getLogger("saviorbill.auth")
 
 
+async def is_access_session_active(
+    session: AsyncSession | None,
+    *,
+    account_id: int,
+    sid: str | None,
+    account_session_version: int | None,
+    token_session_version: int | None = None,
+) -> bool:
+    """Проверить, что access-JWT ссылается на живую и не отозванную сессию.
+
+    ``sid`` — digest refresh-jti, вшитый в access-токен при выпуске. Для
+    legacy-токенов без ``sid`` (юнит-тесты/старые токены без ключа сессий)
+    проверяется только версия сессии, если она есть в claims.
+    """
+    account_version = int(account_session_version or 0)
+    if token_session_version is not None:
+        try:
+            token_version = int(token_session_version)
+        except (TypeError, ValueError):
+            return False
+        if token_version != account_version:
+            return False
+    if not sid:
+        return True
+    if session is None:
+        return False
+    row_version = await session.scalar(
+        select(AuthSessionModel.session_version).where(
+            AuthSessionModel.account_id == account_id,
+            AuthSessionModel.refresh_jti_hash == sid,
+            AuthSessionModel.revoked_at.is_(None),
+            AuthSessionModel.expires_at > datetime.now(timezone.utc),
+        )
+    )
+    if row_version is None:
+        return False
+    return int(row_version) == account_version
+
+
 @dataclass(slots=True)
 class SessionInfo:
     """Активная сессия (одна пара refresh-токена) для одного аккаунта."""
@@ -68,7 +107,11 @@ class TokenSvc:
         self.session = session
 
     def _access(self, acc: UserModel, session_id: str | None = None) -> str:
-        extra = {"login": acc.login, "role": acc.role.name if acc.role else None}
+        extra = {
+            "login": acc.login,
+            "role": acc.role.name if acc.role else None,
+            "session_version": int(getattr(acc, "auth_session_version", 0) or 0),
+        }
         if session_id is not None:
             extra["sid"] = session_id
         return jwtu.make_access(

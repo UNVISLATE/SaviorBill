@@ -20,20 +20,19 @@ async def require_2fa(
     settings: SystemSettingsMngr = Depends(get_settings_mngr),
 ) -> UserModel:
     """Не пускать админа без включённой 2FA, если она обязательна."""
-    if getattr(request.state, "app_token", None) is not None:
-        return acc
-    if acc.totp_enabled:
-        return acc
-    if request.url.path.endswith(_EXEMPT_SUFFIXES):
-        return acc
-    if not (acc.role and acc.role.admin_login_allowed):
-        if acc.role is not None and acc.role.key == "owner":
-            return acc
+    is_owner = acc.role is not None and acc.role.key == "owner"
+    if not is_owner and not (acc.role and acc.role.admin_login_allowed):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             "your role is not allowed to log into the admin panel",
         )
+    if request.url.path.endswith(_EXEMPT_SUFFIXES):
+        return acc
     required = await settings.get_bool("auth.2fa.required_for_admin", False)
+    if acc.totp_enabled:
+        return acc
+    # App token не может пройти интерактивный TOTP, поэтому при обязательной
+    # 2FA он не даёт обход админского гейта (как и аккаунт без 2FA).
     if not required:
         return acc
     raise HTTPException(

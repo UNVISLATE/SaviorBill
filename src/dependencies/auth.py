@@ -13,7 +13,7 @@ from models.user import UserModel, UserMngr
 from models.app_tokens import AppTokensMngr, hash_app_token
 from services.audit import current_app_token_ctx, current_client_ip_ctx
 from utils.datetime_utils import utc_now
-from services.auth import TokenSvc
+from services.auth import TokenSvc, is_access_session_active
 from core.config import AppConfig
 from security.sec import jwt as jwtu
 from security.sec.cookies import ACCESS_COOKIE
@@ -170,6 +170,20 @@ async def get_current_acc(
     acc = await mngr.by_id(int(claims.sub))
     if acc is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "access denied")
+    sid = claims.extra.get("sid")
+    token_sv = claims.extra.get("session_version")
+    if sid is not None or token_sv is not None:
+        active = await is_access_session_active(
+            getattr(mngr, "s", None),
+            account_id=int(claims.sub),
+            sid=str(sid) if sid else None,
+            account_session_version=getattr(acc, "auth_session_version", 0),
+            token_session_version=token_sv,
+        )
+        if not active:
+            raise HTTPException(
+                status.HTTP_401_UNAUTHORIZED, "session revoked or expired"
+            )
     # Доступ к конкретным действиям решает исключительно RBAC (require_perm/
     # has_perm) на правах текущей роли — banned не хардкодится тут отдельно:
     # это просто роль, которую назначают при бане, без своих прав по

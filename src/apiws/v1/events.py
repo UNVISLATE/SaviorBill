@@ -144,7 +144,14 @@ async def admin_events(ws: WebSocket) -> None:
             await _send_task_backlog(ws, channel)
 
     watchdog = asyncio.create_task(
-        watch_session(ws, acc.id, exp, required_perms)
+        watch_session(
+            ws,
+            acc.id,
+            exp,
+            required_perms,
+            session_id=getattr(acc, "_auth_sid", None),
+            token_session_version=getattr(acc, "_auth_session_version", None),
+        )
     )
     pubsub = ws.app.state.valkey.pubsub()
     pubsub_channels = []
