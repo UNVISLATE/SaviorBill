@@ -117,3 +117,14 @@ Streams. Чтобы одна трасса в Jaeger покрывала все с
   (`TaskArchiveMngr.record`/`record_many`, включая архиватор `tasklog:archive`)
   всегда получают уникальный `event_id`; `ON CONFLICT DO NOTHING` по
   unique-индексу защищает от дублей при редоставке.
+
+## Эксплуатационные метрики billing
+
+`RuntimeMetricsCollector` (`OBSERVABILITY_COLLECTOR_ENABLED`,
+`OBSERVABILITY_INTERVAL_SEC`) раз в интервал обновляет:
+`db_pool_connections{state}`, `db_pool_checkout_seconds`,
+`orders_pending_total`, `orders_pending_oldest_age_seconds`,
+`scheduled_tasks_total{status}`, `scheduled_tasks_lease_expired_total`,
+`stream_length`, `stream_pending`, `stream_backlog`, `lua_resp_keys`,
+`lua_resp_keys_without_ttl`; Argon2 — `argon2_active`,
+`argon2_concurrency`; pool timeout HTTP-запросы — `db_pool_timeouts_total`.
