@@ -42,7 +42,7 @@ async def test_f01_refund_single_flight_and_unconfirmed_handling():
         public_data={},
     )
     mngr._provider = AsyncMock(return_value=SimpleNamespace(slug="testprov", script_version=1))
-    mngr._script = AsyncMock(return_value=(SimpleNamespace(), "script.lua", 1))
+    mngr._script = AsyncMock(return_value=(SimpleNamespace(), "script.lua", 1, None))
     mngr._secrets = MagicMock(return_value={})
 
     # Simulating external provider timeout / network failure
@@ -156,7 +156,7 @@ async def test_f04_callback_transition_flag():
         public_data={},
     )
     mngr._provider = AsyncMock(return_value=SimpleNamespace(slug="testprov", script_version=1))
-    mngr._script = AsyncMock(return_value=(SimpleNamespace(), "script.lua", 1))
+    mngr._script = AsyncMock(return_value=(SimpleNamespace(), "script.lua", 1, None))
     mngr._secrets = MagicMock(return_value={})
     mngr._locate = AsyncMock(return_value=payment)
 

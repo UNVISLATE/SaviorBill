@@ -99,7 +99,7 @@ async def test_lua_service_run_action_merges_public_and_private_data(monkeypatch
 
     monkeypatch.setattr(
         "models.system_scripts.resolve_version",
-        AsyncMock(return_value=("svc.lua", 2)),
+        AsyncMock(return_value=("svc.lua", 2, None)),
     )
 
     class _DummyRunner:
@@ -288,7 +288,7 @@ async def test_pay_mngr_callback_processes_refund_on_paid_payment():
     session = AsyncMock()
     mngr = PayMngr(session, bus=MagicMock(), box=MagicMock())
     mngr._provider = AsyncMock(return_value=SimpleNamespace(slug="test", script_version=1))
-    mngr._script = AsyncMock(return_value=(SimpleNamespace(), "pay.lua", 1))
+    mngr._script = AsyncMock(return_value=(SimpleNamespace(), "pay.lua", 1, None))
     mngr._secrets = MagicMock(return_value={})
     mngr.runner = SimpleNamespace(
         run_payment=AsyncMock(return_value={"private": {"ok": True, "refunded": True, "payment_id": 5}})

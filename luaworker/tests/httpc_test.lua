@@ -52,6 +52,21 @@ case("httpc: входная таблица headers не мутируется и 
   assert(orig_headers["Content-Length"] == "4", "существующий Content-Length должен сохраниться")
 end)
 
+case("httpc: HTTP 4xx/5xx возвращается как ошибка (ok=false)", function()
+  local original_request = socket_http.request
+  socket_http.request = function(req)
+    req.sink('{"detail":"not found"}')
+    return 1, 404, {}, "Not Found"
+  end
+  local ok, res = pcall(httpc.internal_request, { url = "http://example.test/missing" })
+  socket_http.request = original_request
+
+  assert(ok, tostring(res))
+  assert(res.ok == false, "404 должен быть ok=false")
+  assert(tonumber(res.status) == 404, "status должен сохраниться")
+  assert(res.body:find("not found"), "тело ответа должно сохраниться для диагностики")
+end)
+
 case("httpc: HTTPS без явного порта использует 443", function()
   local original_request = socket_http.request
   local captured

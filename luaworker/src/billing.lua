@@ -83,7 +83,7 @@ function M.import_keys(service, keys)
   }
 
   local resp = httpc.internal_request(req)
-  if not resp or not resp.ok then
+  if not resp or not resp.ok or tonumber(resp.status) ~= 200 then
     local err_msg = (resp and resp.error) or ("HTTP status " .. tostring(resp and resp.status))
     if resp and resp.body and #resp.body > 0 then
       local ok_json, parsed = pcall(cjson.decode, resp.body)
@@ -149,7 +149,7 @@ function M.send_email(opts)
   }
 
   local resp = httpc.internal_request(req)
-  if not resp or not resp.ok then
+  if not resp or not resp.ok or tonumber(resp.status) ~= 200 then
     local err_msg = (resp and resp.error) or ("HTTP status " .. tostring(resp and resp.status))
     if resp and resp.body and #resp.body > 0 then
       local ok_json, parsed = pcall(cjson.decode, resp.body)

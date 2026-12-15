@@ -144,21 +144,19 @@ class LuaScriptVersionModel(Base):
 
 async def resolve_version(
     session: AsyncSession, script: SystemScriptsModel, version: int | None
-) -> tuple[str, int]:
-    """Разрешить файл и номер нужной версии скрипта.
+) -> tuple[str, int, str | None]:
+    """Разрешить файл, номер и sha256 нужной версии скрипта.
 
     ``version=None`` — всегда latest. Если версия указана, но такой записи
     больше нет (удалена/не найдена), выполнение останавливается с доменной
     ошибкой: pinned-версия не может быть заменена latest.
 
-    :arg session: активная сессия БД.
-    :arg script: модель скрипта (источник ``filename``/``current_version``).
-    :arg version: желаемый номер версии или ``None`` (latest).
-    :return: (путь файла относительно LUA_SCRIPTS_DIR, фактически исполненная версия)
-        — второе значение нужно для провенанса (какая версия реально отработала).
+    :return: (путь файла относительно LUA_SCRIPTS_DIR, фактически исполненная
+        версия, sha256 именно этой версии) — хэш нужен LuaWorker для проверки
+        локального файла и скачанного артефакта.
     """
     if version is None or version == script.current_version:
-        return script.filename, script.current_version
+        return script.filename, script.current_version, getattr(script, "sha256", None)
     row = await session.scalar(
         select(LuaScriptVersionModel).where(
             LuaScriptVersionModel.script_id == script.id,
@@ -167,14 +165,14 @@ async def resolve_version(
     )
     if row is None:
         raise LuaScriptVersionMissingError(script.id, version)
-    return row.filename, row.version
+    return row.filename, row.version, row.sha256
 
 
 async def resolve_version_filename(
     session: AsyncSession, script: SystemScriptsModel, version: int | None
 ) -> str:
     """Совместимая обёртка над :func:`resolve_version` — только путь файла."""
-    filename, _ = await resolve_version(session, script, version)
+    filename, _, _ = await resolve_version(session, script, version)
     return filename
 
 

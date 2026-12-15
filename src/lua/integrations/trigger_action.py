@@ -36,7 +36,7 @@ class LuaAction(BaseAction):
         if script is None or not script.is_active:
             return False
 
-        filename, resolved_version = await resolve_version(
+        filename, resolved_version, resolved_sha256 = await resolve_version(
             self.s, script, config.get("script_version")
         )
         await LuaRunner(self.bus).run_trigger(
@@ -47,6 +47,7 @@ class LuaAction(BaseAction):
             filename=filename,
             version=resolved_version,
             requested_version=config.get("script_version"),
+            script_sha256=resolved_sha256,
         )
         return True
 

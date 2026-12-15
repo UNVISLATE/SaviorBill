@@ -171,10 +171,36 @@ async def test_resolve_missing_pinned_version_raises():
 async def test_resolve_none_uses_current_version():
     row = _script_row(current_version=3, filename="services/demo/v3.lua")
 
-    filename, version = await resolve_version(FakeSession(), row, None)
+    filename, version, sha256 = await resolve_version(FakeSession(), row, None)
 
     assert filename == "services/demo/v3.lua"
     assert version == 3
+    assert sha256 == row.sha256
+
+
+@pytest.mark.asyncio
+async def test_resolve_pinned_version_returns_pinned_sha256():
+    row = _script_row(
+        current_version=3,
+        filename="services/demo/v3.lua",
+        sha256="c" * 64,
+    )
+    version_row = LuaScriptVersionModel(
+        script_id=1,
+        version=2,
+        filename="services/demo/v2.lua",
+        sha256="b" * 64,
+    )
+
+    class PinnedSession(FakeSession):
+        async def scalar(self, _stmt):  # noqa: ANN001
+            return version_row
+
+    filename, version, sha256 = await resolve_version(PinnedSession(), row, 2)
+
+    assert filename == "services/demo/v2.lua"
+    assert version == 2
+    assert sha256 == "b" * 64
 
 
 @pytest.mark.asyncio

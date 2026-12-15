@@ -293,7 +293,7 @@ class LuaRunner:
 
     async def run_service(
         self, script, action, acc, usvc, service, payment=None, filename=None,
-        version=None, requested_version=None,
+        version=None, requested_version=None, script_sha256=None,
     ) -> dict:  # noqa: ANN001
         """Собрать контекст услуги и исполнить скрипт.
 
@@ -301,6 +301,9 @@ class LuaRunner:
             и данных ``lua.*``/``lua.settings.*``.
         :arg filename: явный путь файла версии (переопределяет ``script.filename``,
             см. :func:`models.system_scripts.resolve_version_filename`).
+        :arg script_sha256: sha256 именно разрешённой версии для проверки
+            артефакта в LuaWorker (при pin на историческую версию не равен
+            ``script.sha256``).
         """
         ctx = build_service_ctx(action, acc, usvc, service, payment, script)
         return await self.run(
@@ -310,7 +313,7 @@ class LuaRunner:
             slug=script.slug,
             version=version,
             script_id=getattr(script, "id", None),
-            script_sha256=getattr(script, "sha256", None),
+            script_sha256=script_sha256 or getattr(script, "sha256", None),
             requested_version=requested_version,
         )
 
@@ -327,6 +330,7 @@ class LuaRunner:
         filename=None,
         version=None,
         requested_version=None,
+        script_sha256=None,
     ) -> dict:
         """Собрать контекст платежа и исполнить скрипт."""
         ctx = self._build_ctx_safely(
@@ -348,13 +352,13 @@ class LuaRunner:
             slug=script.slug,
             version=version,
             script_id=getattr(script, "id", None),
-            script_sha256=getattr(script, "sha256", None),
+            script_sha256=script_sha256 or getattr(script, "sha256", None),
             requested_version=requested_version,
         )
 
     async def run_trigger(
         self, script, event: str, config: dict, data: dict, filename=None, version=None,
-        requested_version=None
+        requested_version=None, script_sha256=None,
     ) -> dict:  # noqa: ANN001
         """Собрать контекст триггера и исполнить скрипт."""
         ctx = build_trigger_ctx(event, config, data, script)
@@ -365,7 +369,7 @@ class LuaRunner:
             slug=script.slug,
             version=version,
             script_id=getattr(script, "id", None),
-            script_sha256=getattr(script, "sha256", None),
+            script_sha256=script_sha256 or getattr(script, "sha256", None),
             requested_version=requested_version,
         )
 
@@ -385,6 +389,7 @@ class LuaRunner:
         filename=None,
         version=None,
         requested_version=None,
+        script_sha256=None,
     ) -> dict:
         """Собрать контекст OAuth и исполнить скрипт провайдера."""
         ctx = self._build_ctx_safely(
@@ -408,7 +413,7 @@ class LuaRunner:
             slug=script.slug,
             version=version,
             script_id=getattr(script, "id", None),
-            script_sha256=getattr(script, "sha256", None),
+            script_sha256=script_sha256 or getattr(script, "sha256", None),
             requested_version=requested_version,
         )
 
@@ -422,6 +427,7 @@ class LuaRunner:
         filename=None,
         version=None,
         requested_version=None,
+        script_sha256=None,
     ) -> dict:
         """Собрать контекст email и исполнить скрипт почтового транспорта."""
         ctx = build_email_ctx(action, email_data, config, script)
@@ -432,7 +438,7 @@ class LuaRunner:
             slug=script.slug,
             version=version,
             script_id=getattr(script, "id", None),
-            script_sha256=getattr(script, "sha256", None),
+            script_sha256=script_sha256 or getattr(script, "sha256", None),
             requested_version=requested_version,
         )
 

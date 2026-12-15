@@ -82,7 +82,7 @@ class LuaService(BaseIssuer):
         script = await self.s.get(SystemScriptsModel, service.lua_script_id)
         if script is None or not script.is_active or script.kind != ScriptKind.SERVICE:
             raise RuntimeError("Lua-скрипт сервиса неактивен")
-        filename, resolved_version = await resolve_version(
+        filename, resolved_version, resolved_sha256 = await resolve_version(
             self.s, script, service.lua_script_version
         )
 
@@ -110,8 +110,8 @@ class LuaService(BaseIssuer):
             payload["requested_version"] = service.lua_script_version
         if getattr(script, "id", None) is not None:
             payload["script_id"] = script.id
-        if getattr(script, "sha256", None):
-            payload["script_sha256"] = script.sha256
+        if resolved_sha256:
+            payload["script_sha256"] = resolved_sha256
         slug = getattr(script, "slug", None)
         return PreparedLuaAction(
             payload=payload,
@@ -175,7 +175,7 @@ class LuaService(BaseIssuer):
         script = await self.s.get(SystemScriptsModel, service.lua_script_id)
         if script is None or not script.is_active or script.kind != ScriptKind.SERVICE:
             raise RuntimeError("Lua-скрипт сервиса неактивен")
-        filename, resolved_version = await resolve_version(
+        filename, resolved_version, resolved_sha256 = await resolve_version(
             self.s, script, service.lua_script_version
         )
 
@@ -205,6 +205,7 @@ class LuaService(BaseIssuer):
             filename=filename,
             version=resolved_version,
             requested_version=service.lua_script_version,
+            script_sha256=resolved_sha256,
         )
         self.apply_action(usvc, action, res, resolved_version)
 

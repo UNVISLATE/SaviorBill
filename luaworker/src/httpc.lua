@@ -243,12 +243,23 @@ local function do_request(p, allow_private)
     }
   end
 
+  local body_text = table.concat(sink_buf)
+  local status_num = tonumber(code)
+  local http_ok = pok
+    and ok ~= nil
+    and status_num ~= nil
+    and status_num >= 200
+    and status_num < 300
+  local err_text = nil
+  if not http_ok then
+    err_text = ok == nil and tostring(code) or ("HTTP " .. tostring(code))
+  end
   return {
-    ok = ok ~= nil,
-    status = code,
+    ok = http_ok,
+    status = status_num or code,
     headers = resp_headers or {},
-    body = table.concat(sink_buf),
-    error = ok == nil and tostring(code) or nil,
+    body = body_text,
+    error = err_text,
   }
 end
 

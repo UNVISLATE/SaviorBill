@@ -102,14 +102,14 @@ class PayMngr:
 
     async def _script(
         self, prov: PaymentProvidersModel, action: str
-    ) -> tuple[SystemScriptsModel, str, int]:
-        """Получить action-driven скрипт провайдера (+ путь и номер резолвленной версии).
+    ) -> tuple[SystemScriptsModel, str, int, str | None]:
+        """Получить action-driven скрипт провайдера (+ путь, версия и sha256).
 
         :arg prov: провайдер.
         :arg action: требуемое действие (см. :class:`enums.PayAction`).
         :raises HTTPException: скрипт не задан/недоступен/не поддерживает действие.
-        :return: (модель скрипта, путь файла нужной версии, номер версии — см.
-            :func:`models.system_scripts.resolve_version`).
+        :return: (модель скрипта, путь файла нужной версии, номер версии и
+            sha256 именно этой версии — см. :func:`models.system_scripts.resolve_version`).
         """
         from models.system_scripts import resolve_version
 
@@ -128,8 +128,10 @@ class PayMngr:
                 status.HTTP_400_BAD_REQUEST,
                 f"provider script does not support action '{action}'",
             )
-        filename, version = await resolve_version(self.s, script, prov.script_version)
-        return script, filename, version
+        filename, version, sha256 = await resolve_version(
+            self.s, script, prov.script_version
+        )
+        return script, filename, version, sha256
 
     async def supports_action(self, provider_slug: str, action: str) -> bool:
         """Проверить, объявлено ли действие в активном скрипте провайдера."""
@@ -161,7 +163,9 @@ class PayMngr:
                 status.HTTP_400_BAD_REQUEST, "payment amount must be greater than zero"
             )
         prov = await self._provider(provider_slug)
-        script, filename, script_version = await self._script(prov, PayAction.CREATE)
+        script, filename, script_version, script_sha256 = await self._script(
+            prov, PayAction.CREATE
+        )
         secrets = self._secrets(prov)
 
         base_currency = (await self.fx.base_currency()) if self.fx else "RUB"
@@ -263,6 +267,7 @@ class PayMngr:
                 filename=filename,
                 version=script_version,
                 requested_version=prov.script_version,
+                script_sha256=script_sha256,
             )
             pub = dict(res.get("public") or {})
             priv = dict(res.get("private") or {})
@@ -314,7 +319,9 @@ class PayMngr:
         :return: обновлённый платёж.
         """
         prov = await self._provider(provider_slug)
-        script, filename, script_version = await self._script(prov, PayAction.CALLBACK)
+        script, filename, script_version, script_sha256 = await self._script(
+            prov, PayAction.CALLBACK
+        )
         res = await self.runner.run_payment(
             script,
             PayAction.CALLBACK,
@@ -326,6 +333,7 @@ class PayMngr:
             filename=filename,
             version=script_version,
             requested_version=prov.script_version,
+            script_sha256=script_sha256,
         )
         priv = res.get("private") or {}
 
@@ -408,7 +416,9 @@ class PayMngr:
         ):
             return payment
         prov = await self._provider(payment.provider, enabled=False)
-        script, filename, script_version = await self._script(prov, PayAction.CHECK)
+        script, filename, script_version, script_sha256 = await self._script(
+            prov, PayAction.CHECK
+        )
         acc = await self.s.get(UserModel, payment.account_id)
 
         res = await self.runner.run_payment(
@@ -421,6 +431,7 @@ class PayMngr:
             filename=filename,
             version=script_version,
             requested_version=prov.script_version,
+            script_sha256=script_sha256,
         )
         priv = res.get("private") or {}
         if priv.get("ok"):
@@ -547,7 +558,9 @@ class PayMngr:
                     "refund is only possible for a paid payment",
                 )
         prov = await self._provider(payment.provider, enabled=False)
-        script, filename, script_version = await self._script(prov, PayAction.REFUND)
+        script, filename, script_version, script_sha256 = await self._script(
+            prov, PayAction.REFUND
+        )
         acc = await self.s.get(UserModel, payment.account_id)
 
         try:
@@ -561,6 +574,7 @@ class PayMngr:
                 filename=filename,
                 version=script_version,
                 requested_version=prov.script_version,
+                script_sha256=script_sha256,
             )
         except Exception:
             # Не возвращаем PAID: провайдер мог выполнить возврат, но не ответить или упасть по таймауту.

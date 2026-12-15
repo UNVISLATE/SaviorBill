@@ -37,7 +37,7 @@ async def test_pay_mngr_create_raises_on_provider_error(monkeypatch):
         script_id=1,
     )
     mngr._provider = AsyncMock(return_value=provider)
-    mngr._script = AsyncMock(return_value=(SimpleNamespace(), "pay.lua", 1))
+    mngr._script = AsyncMock(return_value=(SimpleNamespace(), "pay.lua", 1, None))
     mngr._secrets = MagicMock(return_value={})
     mngr.runner.run_payment = AsyncMock(side_effect=RuntimeError("provider down"))
     schedule = AsyncMock()
@@ -70,7 +70,7 @@ async def test_pay_mngr_create_rejects_missing_payment_url(monkeypatch):
         script_id=1,
     )
     mngr._provider = AsyncMock(return_value=provider)
-    mngr._script = AsyncMock(return_value=(SimpleNamespace(), "pay.lua", 1))
+    mngr._script = AsyncMock(return_value=(SimpleNamespace(), "pay.lua", 1, None))
     mngr._secrets = MagicMock(return_value={})
     mngr.runner.run_payment = AsyncMock(
         return_value={"public": {}, "private": {"external_id": "ext-1"}}

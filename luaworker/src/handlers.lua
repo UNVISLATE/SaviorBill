@@ -127,6 +127,32 @@ local function cache_dir_for(cache_key)
   return base .. "/" .. cache_key
 end
 
+local function header_ci(headers, name)
+  if type(headers) ~= "table" then
+    return nil
+  end
+  local wanted = name:lower()
+  for k, v in pairs(headers) do
+    if tostring(k):lower() == wanted then
+      return v
+    end
+  end
+  return nil
+end
+
+local function file_sha256(path)
+  local f = io.open(path, "rb")
+  if not f then
+    return nil
+  end
+  local code = f:read("*a")
+  f:close()
+  if code == nil then
+    return nil
+  end
+  return sbox.sha256_hex(code)
+end
+
 local function fetch_artifact(payload)
   local script_id = payload.script_id
   local version = payload.script_version
@@ -134,17 +160,31 @@ local function fetch_artifact(payload)
     return nil, "missing script_id/script_version for pull"
   end
 
-  local cache_key = tostring(payload.script_sha256 or (tostring(script_id) .. "_v" .. tostring(version)))
+  local expected_sha = payload.script_sha256
+  if expected_sha ~= nil then
+    expected_sha = tostring(expected_sha):lower()
+    if not expected_sha:match("^[0-9a-f]+$") or #expected_sha ~= 64 then
+      return nil, "invalid script_sha256"
+    end
+  end
+
+  local cache_key = tostring(expected_sha or (tostring(script_id) .. "_v" .. tostring(version)))
   if not cache_key:match("^[A-Za-z0-9_%-]+$") then
     return nil, "invalid cache_key"
   end
   local dir = cache_dir_for(cache_key)
   local init_path = dir .. "/init.lua"
-  local f = io.open(init_path, "r")
+  local f = io.open(init_path, "rb")
   if f then
     local code = f:read("*a")
     f:close()
-    return code, dir
+    if code ~= nil then
+      if not expected_sha or sbox.sha256_hex(code) == expected_sha then
+        return code, dir
+      end
+      -- Повреждённый локальный кэш не исполняем: пробуем скачать заново.
+      os.remove(init_path)
+    end
   end
 
   local billing_url = env("BILLING_URL", "http://billing:8000")
@@ -158,44 +198,83 @@ local function fetch_artifact(payload)
     },
     timeout = 15,
   })
-  if not resp or not resp.ok or not resp.body then
+  if not resp or not resp.ok or tonumber(resp.status) ~= 200 or not resp.body then
     return nil, "artifact pull failed: " .. tostring(resp and (resp.error or resp.status) or "unknown")
   end
 
   local headers = resp.headers or {}
-  local art_type = headers["x-artifact-type"] or "lua"
+  local header_sha = header_ci(headers, "x-artifact-sha256")
+  if header_sha then
+    header_sha = tostring(header_sha):lower()
+    if not header_sha:match("^[0-9a-f]+$") or #header_sha ~= 64 then
+      return nil, "invalid X-Artifact-SHA256 from billing"
+    end
+  end
+  if expected_sha and header_sha and header_sha ~= expected_sha then
+    return nil, "artifact sha256 mismatch between payload and billing headers"
+  end
+  local want_sha = expected_sha or header_sha
+  if not want_sha then
+    return nil, "artifact sha256 is required for integrity verification"
+  end
+  local actual_sha = sbox.sha256_hex(resp.body)
+  if actual_sha ~= want_sha then
+    return nil, "artifact sha256 mismatch"
+  end
+
+  local art_type = header_ci(headers, "x-artifact-type") or "lua"
   local tmp_dir = dir .. ".tmp." .. tostring(os.time())
-  os.execute("mkdir -p " .. string.format("%q", tmp_dir))
+  local mk = os.execute("mkdir -p " .. string.format("%q", tmp_dir))
+  if mk ~= true and mk ~= 0 then
+    return nil, "cannot create artifact temp dir"
+  end
+
+  local cleanup_tmp = function()
+    os.execute("rm -rf " .. string.format("%q", tmp_dir))
+  end
 
   if art_type == "tar.gz" then
     local tgz = tmp_dir .. "/bundle.tar.gz"
     local tf, terr = io.open(tgz, "wb")
     if not tf then
+      cleanup_tmp()
       return nil, "cannot write temp bundle: " .. tostring(terr)
     end
     tf:write(resp.body)
     tf:close()
     local ok = os.execute("tar -xzf " .. string.format("%q", tgz) .. " -C " .. string.format("%q", tmp_dir))
     os.remove(tgz)
-    if not ok then
+    if ok ~= true and ok ~= 0 then
+      cleanup_tmp()
       return nil, "failed to extract lua tar.gz bundle"
     end
   else
-    local lf, lerr = io.open(tmp_dir .. "/init.lua", "w")
+    local lf, lerr = io.open(tmp_dir .. "/init.lua", "wb")
     if not lf then
+      cleanup_tmp()
       return nil, "cannot write temp script: " .. tostring(lerr)
     end
     lf:write(resp.body)
     lf:close()
   end
 
+  local extracted_hash = file_sha256(tmp_dir .. "/init.lua")
+  if not extracted_hash or extracted_hash ~= want_sha then
+    cleanup_tmp()
+    return nil, "extracted init.lua sha256 mismatch"
+  end
+
   os.execute("mv -f " .. string.format("%q", tmp_dir) .. " " .. string.format("%q", dir))
-  local rf = io.open(init_path, "r")
+  local rf = io.open(init_path, "rb")
   if not rf then
     return nil, "init.lua missing in artifact"
   end
   local code = rf:read("*a")
   rf:close()
+  if code == nil or sbox.sha256_hex(code) ~= want_sha then
+    os.remove(init_path)
+    return nil, "cached init.lua sha256 mismatch"
+  end
   return code, dir
 end
 
@@ -206,11 +285,23 @@ function M.run_script(payload)
   local path = script_path(payload.script)
   local code = nil
   local artifact_dir = nil
-  local source = io.open(path, "r")
+  local expected_sha = payload.script_sha256
+  if expected_sha ~= nil then
+    expected_sha = tostring(expected_sha):lower()
+    if not expected_sha:match("^[0-9a-f]+$") or #expected_sha ~= 64 then
+      error("run_script: недопустимый script_sha256")
+    end
+  end
+  local source = io.open(path, "rb")
   if source then
     code = source:read("*a")
     source:close()
-  else
+    if code ~= nil and expected_sha and sbox.sha256_hex(code) ~= expected_sha then
+      -- Локальный файл повреждён/не той версии — пробуем получить корректный артефакт.
+      code = nil
+    end
+  end
+  if not code then
     local pull_err
     code, artifact_dir = fetch_artifact(payload)
     if not code then

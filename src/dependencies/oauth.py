@@ -135,8 +135,10 @@ class OAuthSvc:
                 status.HTTP_400_BAD_REQUEST,
                 f"auth script does not support action '{action}'",
             )
-        filename, version = await resolve_version(self.s, script, prov.script_version)
-        return script, filename, version
+        filename, version, sha256 = await resolve_version(
+            self.s, script, prov.script_version
+        )
+        return script, filename, version, sha256
 
     # --- старт авторизации ------------------------------------------------
     async def start(
@@ -169,7 +171,7 @@ class OAuthSvc:
                     "return_url must be a relative path or a project origin",
                 )
         prov = await self._provider(slug)
-        script, filename, script_version = await self._script(prov, AuthAction.START)
+        script, filename, script_version, script_sha256 = await self._script(prov, AuthAction.START)
         state = generate_base_token()
         # Nonce — чисто транспортная роль платформы: сгенерировать и надёжно
         # сохранить между start/callback (это может сделать только платформа,
@@ -190,6 +192,7 @@ class OAuthSvc:
             filename=filename,
             version=script_version,
             requested_version=prov.script_version,
+            script_sha256=script_sha256,
         )
         pub = res.get("public") or {}
         authorize_url = pub.get("authorize_url")
@@ -235,7 +238,7 @@ class OAuthSvc:
         payload = await self._pop_state(slug, state)
         self.last_return_url: str | None = payload.get("return_url")
         prov = await self._provider(slug)
-        script, filename, script_version = await self._script(prov, AuthAction.CALLBACK)
+        script, filename, script_version, script_sha256 = await self._script(prov, AuthAction.CALLBACK)
 
         res = await self.runner.run_auth(
             script,
@@ -250,6 +253,7 @@ class OAuthSvc:
             filename=filename,
             version=script_version,
             requested_version=prov.script_version,
+            script_sha256=script_sha256,
         )
         priv = res.get("private") or {}
         if not priv.get("ok") or not priv.get("sub"):

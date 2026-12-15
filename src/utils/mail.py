@@ -168,7 +168,9 @@ class LuaMailSvc:
         if script is None or not script.is_active:
             raise RuntimeError(f"Lua-скрипт почтового транспорта #{self.script_id} не найден или неактивен")
 
-        filename, resolved_version = await resolve_version(self.s, script, self.script_version)
+        filename, resolved_version, resolved_sha256 = await resolve_version(
+            self.s, script, self.script_version
+        )
 
         # Очистка заголовков от CRLF
         clean_subject = re.sub(r"[\r\n\0]+", " ", str(subject or "")).strip()
@@ -194,6 +196,7 @@ class LuaMailSvc:
             filename=filename,
             version=resolved_version,
             requested_version=self.script_version,
+            script_sha256=resolved_sha256,
         )
 
         if isinstance(res, dict) and res.get("ok") is False:

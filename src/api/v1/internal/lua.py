@@ -55,7 +55,11 @@ async def get_lua_artifact(
         ) as client:
             resp = await client.get_object(Bucket=cfg.S3_BUCKET, Key=ver.artifact_key)
             data = await resp["Body"].read()
-        sha = ver.sha256 or hashlib.sha256(data).hexdigest()
+        sha = hashlib.sha256(data).hexdigest()
+        if ver.sha256 and ver.sha256 != sha:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "script artifact integrity check failed"
+            )
         headers["X-Artifact-SHA256"] = sha
         is_bundle = ver.artifact_key.endswith(".tar.gz") or ver.has_native
         headers["X-Artifact-Type"] = "tar.gz" if is_bundle else "lua"
@@ -66,14 +70,23 @@ async def get_lua_artifact(
         )
 
     if ver.artifact_blob is not None:
-        sha = ver.sha256 or hashlib.sha256(ver.artifact_blob).hexdigest()
+        sha = hashlib.sha256(ver.artifact_blob).hexdigest()
+        if ver.sha256 and ver.sha256 != sha:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "script artifact integrity check failed"
+            )
         headers["X-Artifact-SHA256"] = sha
         headers["X-Artifact-Type"] = "tar.gz"
         return Response(content=ver.artifact_blob, media_type="application/gzip", headers=headers)
 
     if ver.code is not None:
         raw = ver.code.encode("utf-8")
-        headers["X-Artifact-SHA256"] = ver.sha256 or hashlib.sha256(raw).hexdigest()
+        sha = hashlib.sha256(raw).hexdigest()
+        if ver.sha256 and ver.sha256 != sha:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "script artifact integrity check failed"
+            )
+        headers["X-Artifact-SHA256"] = sha
         headers["X-Artifact-Type"] = "lua"
         return Response(content=raw, media_type="text/x-lua", headers=headers)
 
@@ -87,7 +100,12 @@ async def get_lua_artifact(
     if not target.is_file():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "script artifact file missing")
     raw = target.read_bytes()
-    headers["X-Artifact-SHA256"] = ver.sha256 or hashlib.sha256(raw).hexdigest()
+    sha = hashlib.sha256(raw).hexdigest()
+    if ver.sha256 and ver.sha256 != sha:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "script artifact integrity check failed"
+        )
+    headers["X-Artifact-SHA256"] = sha
     headers["X-Artifact-Type"] = "lua"
     return Response(content=raw, media_type="text/x-lua", headers=headers)
 

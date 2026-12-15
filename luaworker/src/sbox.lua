@@ -323,4 +323,12 @@ function M.hmac_sha256_hex(key, s)
   return to_hex(hmac.new(key, "sha256"):final(s))
 end
 
+function M.sha256_hex(s)
+  local ok_d, digest = pcall(require, "openssl.digest")
+  if not ok_d then
+    error("crypto: openssl.digest недоступен (нужен модуль luaossl)")
+  end
+  return to_hex(digest.new("sha256"):final(s))
+end
+
 return M

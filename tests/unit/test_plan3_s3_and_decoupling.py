@@ -66,12 +66,16 @@ def test_norm_pem_unescapes_single_line_env() -> None:
 
 @pytest.mark.asyncio
 async def test_get_lua_artifact_serves_db_code_with_sha_header() -> None:
+    import hashlib
+
+    code = "return { handle = function() return {} end }"
+    sha = hashlib.sha256(code.encode("utf-8")).hexdigest()
     ver = SimpleNamespace(
         script_id=1,
         version=2,
         filename="services/demo/v2.lua",
-        sha256="deadbeef",
-        code="return { handle = function() return {} end }",
+        sha256=sha,
+        code=code,
         artifact_backend="db",
         artifact_key=None,
         artifact_blob=None,
@@ -90,6 +94,36 @@ async def test_get_lua_artifact_serves_db_code_with_sha_header() -> None:
     resp = await get_lua_artifact(1, 2, req, session=session)
     assert resp.status_code == 200
     assert resp.headers["X-Artifact-Type"] == "lua"
-    assert resp.headers["X-Artifact-SHA256"] == "deadbeef"
+    assert resp.headers["X-Artifact-SHA256"] == sha
     assert resp.headers["X-Has-Native"] == "0"
     assert b"return { handle" in resp.body
+
+
+@pytest.mark.asyncio
+async def test_get_lua_artifact_rejects_corrupt_db_code() -> None:
+    from fastapi import HTTPException
+
+    ver = SimpleNamespace(
+        script_id=1,
+        version=2,
+        filename="services/demo/v2.lua",
+        sha256="0" * 64,
+        code="return { handle = function() return {} end }",
+        artifact_backend="db",
+        artifact_key=None,
+        artifact_blob=None,
+        has_native=False,
+    )
+    session = MagicMock()
+    session.scalar = AsyncMock(return_value=ver)
+    req = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                settings=SimpleNamespace(S3_BUCKET=None, LUA_SCRIPTS_DIR="/nonexistent")
+            )
+        )
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await get_lua_artifact(1, 2, req, session=session)
+    assert exc.value.status_code == 409
