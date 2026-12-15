@@ -19,13 +19,21 @@ htmlcov
 *.log
 *.pid
 
-# Рантайм-данные и примеры не нужны в образе billing.
+# Рантайм-данные, секреты и примеры не нужны в образе billing.
 data
+data-private
+.env
+.env.*
+**/.env
+**/.env.*
 examples
 
 # Другие сервисы собираются из своих контекстов.
 luaworker
 mediaworker
+scheduler
+adminui
+vendor
 
 # Документация и деплой-обвязка (кроме нужного pytest.ini) не нужны в образе.
 docs

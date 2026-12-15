@@ -62,6 +62,24 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if !runner.IsReady() {
+			http.Error(w, "standby", http.StatusServiceUnavailable)
+			return
+		}
+		pCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := store.Ping(pCtx); err != nil {
+			http.Error(w, "pg unhealthy", http.StatusServiceUnavailable)
+			return
+		}
+		if err := bus.Ping(pCtx); err != nil {
+			http.Error(w, "valkey unhealthy", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,

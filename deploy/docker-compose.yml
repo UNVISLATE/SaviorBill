@@ -1,6 +1,5 @@
 services:
   db:
-    container_name: saviorpg
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
@@ -16,7 +15,6 @@ services:
       retries: 10
 
   valkey:
-    container_name: saviorvalkey
     image: valkey/valkey:8-alpine
     restart: unless-stopped
     command: ["valkey-server", "--save", "60", "1", "--appendonly", "yes"]
@@ -29,7 +27,6 @@ services:
       retries: 10
 
   billing:
-    container_name: saviorbill
     image: ${IMAGE_PREFIX:-ghcr.io/unvislate/saviorbill}/billing:${TAG:-latest}
     restart: unless-stopped
     depends_on:
@@ -54,14 +51,13 @@ services:
       # mediaworker/luaworker.
       - ${PRIVATE_DATA_HOST_DIR:-../data-private}:/app/private:rw
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')\""]
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/ready')\""]
       interval: 10s
       timeout: 3s
       retries: 10
       start_period: 30s
 
   scheduler:
-    container_name: saviorscheduler
     image: ${IMAGE_PREFIX:-ghcr.io/unvislate/saviorbill}/scheduler:${TAG:-latest}
     restart: unless-stopped
     depends_on:
@@ -79,16 +75,15 @@ services:
       DB_PORT: 5432
       VALKEY_HOST: valkey
       VALKEY_PORT: 6379
-      VALKEY_DB: 0
+      VALKEY_DB: ${VALKEY_DB:-0}
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8090/healthz || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8090/readyz || exit 1"]
       interval: 10s
       timeout: 3s
       retries: 10
       start_period: 10s
 
   luaworker:
-    container_name: saviorlua
     image: ${IMAGE_PREFIX:-ghcr.io/unvislate/saviorbill}/luaworker:${TAG:-latest}
     restart: unless-stopped
     depends_on:
@@ -102,7 +97,7 @@ services:
     environment:
       VALKEY_HOST: valkey
       VALKEY_PORT: 6379
-      VALKEY_DB: 0
+      VALKEY_DB: ${VALKEY_DB:-0}
       BILLING_URL: http://billing:8000
       LUA_HTTP_CAFILE: ${LUA_HTTP_CAFILE:-/etc/ssl/certs/ca-certificates.crt}
       LUA_HTTP_TLS_VERIFY: ${LUA_HTTP_TLS_VERIFY:-1}
@@ -119,7 +114,6 @@ services:
       start_period: 15s
 
   mediaworker:
-    container_name: saviormedia
     image: ${IMAGE_PREFIX:-ghcr.io/unvislate/saviorbill}/mediaworker:${TAG:-latest}
     restart: unless-stopped
     depends_on:
@@ -137,20 +131,19 @@ services:
       DB_PORT: 5432
       VALKEY_HOST: valkey
       VALKEY_PORT: 6379
-      VALKEY_DB: 0
+      VALKEY_DB: ${VALKEY_DB:-0}
       DATA_DIR: /app/data
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.16.0.0/12,10.0.0.0/8,192.168.0.0/16,127.0.0.1}
     volumes:
       - ${DATA_HOST_DIR:-../data}:/app/data:rw
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8001/api/media/health')\""]
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8001/api/media/health/ready')\""]
       interval: 10s
       timeout: 3s
       retries: 10
       start_period: 30s
 
   adminui:
-    container_name: saviorui
     image: ${IMAGE_PREFIX:-ghcr.io/unvislate/saviorbill}/adminui:${TAG:-latest}
     restart: unless-stopped
     healthcheck:
@@ -161,7 +154,6 @@ services:
       start_period: 5s
 
   clientui:
-    container_name: saviorclient
     profiles: ["client"]
     image: ${CLIENT_IMAGE:-ghcr.io/unvislate/sbpersonalaccountclient}:${CLIENT_TAG:-latest}
     restart: unless-stopped
@@ -183,7 +175,6 @@ services:
       start_period: 5s
 
   caddy:
-    container_name: saviorcaddy
     image: caddy:2-alpine
     restart: unless-stopped
     depends_on:
@@ -195,6 +186,7 @@ services:
         condition: service_healthy
     environment:
       DOMAIN: ${DOMAIN:-localhost}
+      CADDY_SCHEME: ${CADDY_SCHEME:-}
       API_DOMAIN: ${API_DOMAIN:-api.localhost}
       MEDIA_DOMAIN: ${MEDIA_DOMAIN:-localhost}
       CLIENT_DOMAIN: ${CLIENT_DOMAIN:-shop.localhost}
