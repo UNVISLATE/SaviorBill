@@ -11,6 +11,7 @@ from logging.config import fileConfig
 from pathlib import Path
 
 from alembic import context
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_engine_from_config
 from sqlalchemy.pool import NullPool
 
@@ -48,11 +49,25 @@ def run_migrations_offline() -> None:
 
 
 def _do_run(connection) -> None:
-    context.configure(
-        connection=connection, target_metadata=target_metadata, compare_type=True
-    )
-    with context.begin_transaction():
-        context.run_migrations()
+    locked = False
+    if connection.dialect.name == "postgresql":
+        connection.execute(
+            text("SELECT pg_advisory_lock(hashtext('saviorbill_alembic_migrations'))")
+        )
+        locked = True
+    try:
+        context.configure(
+            connection=connection, target_metadata=target_metadata, compare_type=True
+        )
+        with context.begin_transaction():
+            context.run_migrations()
+    finally:
+        if locked:
+            if connection.in_transaction():
+                connection.rollback()
+            connection.execute(
+                text("SELECT pg_advisory_unlock(hashtext('saviorbill_alembic_migrations'))")
+            )
 
 
 async def run_migrations_online() -> None:
