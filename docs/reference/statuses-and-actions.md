@@ -8,7 +8,7 @@
 
 | Статус | Кто ставит | Кто читает | Значение |
 |---|---|---|---|
-| `pending` | `PayMngr.create` | админка, recheck, callback, пользователь | Счёт создан, оплата ещё не подтверждена. |
+| `pending` | `PayMngr.create_pending` + worker `payment.create` | админка, recheck, callback, пользователь | Счёт создан, оплата ещё не подтверждена. |
 | `paid` | `_settle` после проверки суммы/валюты и промо | выдача, refund, аналитика | Провайдер подтвердил оплату. |
 | `review` | `_settle` (валюта/недоплата/промо/ошибка выдачи), missing-service policy, `recheck` | admin operations queue | Нужно ручное решение. |
 | `refunding` | `claim_refund` | админка, callback refund, retry | Возврат инициирован, ждём подтверждения провайдера. |
@@ -40,6 +40,7 @@ paid -> review (ошибка выдачи/promo)
 - `recheck`/`callback` — там же.
 - `BillingExecutor` — `src/services/billing_executor.py`.
 - Админка — `src/api/v1/admin/purchases.py`, `src/api/v1/admin/operations.py`.
+- Асинхронные операции — `models/operations.py`, `services/operations.py`, `services/operation_flows.py`; админ-просмотр `/operations/jobs` (`GET /api/v1/admin/operations/jobs`), пользователь — `GET /api/v1/user/operations/{id}`.
 
 ## 2. Услуги (`UsvcStatus`)
 
@@ -60,7 +61,7 @@ paid -> review (ошибка выдачи/promo)
   `apply_upgrade`, `expire`, `revoke`.
 - `src/services/billing_executor.py` — `exec_service_delivery`,
   `exec_svc_provision_poll_split`, `exec_svc_expire_split`,
-  `exec_svc_apply_config_split`, `exec_svc_auto_renew`, legacy retry.
+  `exec_svc_apply_config_split`, `exec_svc_auto_renew_split`; операции `service.action/renew/upgrade/auto_renew/retry` — `src/services/service_operations.py`.
 - `src/api/v1/user/services.py` — пользовательские действия.
 - `src/api/v1/admin/orders.py` — ручная выдача.
 
@@ -87,7 +88,7 @@ paid -> review (ошибка выдачи/promo)
 
 | Action | Где вызывается | Что делает |
 |---|---|---|
-| `create` | `PayMngr.create` | Создать счёт у провайдера, вернуть `pay_url`. |
+| `create` | worker `payment.create` (`operation_flows`) | Создать счёт у провайдера, вернуть `pay_url`. |
 | `callback` | `callback` | Проверить подпись/статус вебхука. |
 | `check` | `recheck`, scheduler | Перепроверить статус у провайдера. |
 | `refund` | `refund` | Инициировать возврат. |
