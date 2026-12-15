@@ -38,6 +38,7 @@ class Order(BaseModel):
     id: int
     service_id: int
     payment_id: int | None = None
+    operation_id: int | None = None
     status: str = Field(description="Service status")
     price: Decimal
     discount: Decimal
@@ -105,6 +106,9 @@ class Order(BaseModel):
         :return: схема ответа.
         """
         obj = cls.model_validate(m)
+        op_id = getattr(m, "_operation_id", None)
+        if op_id is not None:
+            obj.operation_id = int(op_id)
         svc = getattr(m, "service", None)
         if svc is not None and isinstance(getattr(svc, "settings", None), dict):
             raw_ca = svc.settings.get("custom_actions")

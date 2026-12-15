@@ -15,7 +15,7 @@ def get_lua_bus(request: Request) -> LuaBus:
     """Собрать `LuaBus` из ENV-конфигурации (без ретраев, без runtime-переопределений).
 
     Используется там, где нет доступа к `SystemSettingsMngr` (сессии БД) —
-    например, фоновый `BillingLoop`. Для request-scoped вызовов предпочтителен
+    например, обработка `scheduled_tasks` в billing. Для request-scoped вызовов предпочтителен
     :func:`get_lua_bus_configured` — таймаут/ретраи настраиваются в рантайме.
     """
     cfg: AppConfig = request.app.state.settings

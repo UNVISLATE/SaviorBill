@@ -39,6 +39,8 @@ class LuaAction(BaseAction):
         filename, resolved_version, resolved_sha256 = await resolve_version(
             self.s, script, config.get("script_version")
         )
+        # Не держим DB-транзакцию во время вызова LuaWorker.
+        await self.s.commit()
         await LuaRunner(self.bus).run_trigger(
             script,
             event,

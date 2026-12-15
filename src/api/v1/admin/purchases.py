@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,15 +17,23 @@ from dependencies.oauth import get_secbox
 from dependencies.payment import PayMngr, get_pay_mngr
 from dependencies.rbac import require_perm
 from dependencies.valkey import get_valkey_client
-from enums import PayStatus
+from enums import OperationKind, PayStatus, PayTarget, UsvcStatus
 from models.admin_tasks import AdminTasksMngr
 from models.payment_providers import PaymentProvidersModel
 from models.system_media import SystemMediaMngr
 from models.user import UserModel
 from models.user_payments import UserPaymentsModel
+from models.user_services import UserServicesModel
+from schemas.operations import OperationAdmin
 from schemas.payment_provider import PayProviderCreate, PayProvider, PayProviderPatch
 from schemas.payments import PaymentAdmin
 from schemas.page import Page
+from services.operations import (
+    create_operation,
+    enqueue_operation_task,
+    latest_operation_for_target,
+    publish_operation_updated,
+)
 from services.payment_capabilities import check_available_by_provider
 from utils.pagination import (
     PageParams,
@@ -119,6 +127,11 @@ async def _set_check_available(
 async def _payment_admin(
     session: AsyncSession, payment: UserPaymentsModel
 ) -> PaymentAdmin:
+    op = await latest_operation_for_target(
+        session, target_type="payment", target_id=payment.id
+    )
+    if op is not None:
+        payment._operation_id = op.id
     item = PaymentAdmin.from_model(payment)
     await _set_check_available(session, [item])
     return item
@@ -286,57 +299,72 @@ async def get_payment(
 
 @router.post(
     "/{payment_id}/recheck",
-    response_model=PaymentAdmin,
+    response_model=OperationAdmin,
+    status_code=status.HTTP_202_ACCEPTED,
     dependencies=[Depends(require_perm("purchases.recheck"))],
     summary="Recheck payment",
-    description="Request a payment status refresh from the provider.",
+    description="Enqueues async provider check; returns 202 operation and Location.",
 )
 async def recheck_payment(
     payment_id: int,
+    response: Response,
     session: AsyncSession = Depends(get_db_session),
-    svc: PayMngr = Depends(get_pay_mngr),
     acc: UserModel = Depends(get_current_acc),
     vk: Valkey = Depends(get_valkey_client),
-) -> PaymentAdmin:
+) -> OperationAdmin:
     pay = await session.get(UserPaymentsModel, payment_id)
     if pay is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "payment not found")
-    was_pending = pay.status == PayStatus.PENDING
-    pay = await svc.recheck(pay)
-    if was_pending:
-        await AdminTasksMngr(session, vk=vk).mark_handled(
-            ref_type="payment",
-            ref_id=pay.id,
-            action="recheck",
-            actor_id=acc.id,
-        )
+    op, created = await create_operation(
+        session,
+        account_id=pay.account_id,
+        actor_id=acc.id,
+        kind=OperationKind.PAYMENT_RECHECK,
+        target_type="payment",
+        target_id=pay.id,
+        request_payload={"was_pending": pay.status == PayStatus.PENDING},
+    )
+    if created:
+        await enqueue_operation_task(session, op, payload={"payment_id": pay.id})
+        if pay.status == PayStatus.PENDING:
+            await AdminTasksMngr(session, vk=vk).mark_handled(
+                ref_type="payment",
+                ref_id=pay.id,
+                action="recheck",
+                actor_id=acc.id,
+            )
     await session.commit()
-    return await _payment_admin(session, pay)
+    response.headers["Location"] = f"/api/v1/admin/operations/jobs/{op.id}"
+    await publish_operation_updated(vk, op)
+    return OperationAdmin.from_model(op)
 
 
 @router.post(
     "/{payment_id}/refund",
-    response_model=PaymentAdmin,
+    response_model=OperationAdmin,
+    status_code=status.HTTP_202_ACCEPTED,
     dependencies=[Depends(require_perm("purchases.refund"))],
     summary="Refund payment",
-    description="Request a refund for a paid payment.",
+    description="Claims payment and enqueues async provider refund (202 + operation).",
 )
 async def refund_payment(
     payment_id: int,
+    response: Response,
     session: AsyncSession = Depends(get_db_session),
     svc: PayMngr = Depends(get_pay_mngr),
     acc: UserModel = Depends(get_current_acc),
     vk: Valkey = Depends(get_valkey_client),
-) -> PaymentAdmin:
-    pay = await session.get(UserPaymentsModel, payment_id, populate_existing=True, with_for_update=True)
+) -> OperationAdmin:
+    pay = await session.get(
+        UserPaymentsModel,
+        payment_id,
+        populate_existing=True,
+        with_for_update=True,
+    )
     if pay is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "payment not found")
 
-    if pay.status == PayStatus.REFUNDING:
-        # Повтор после таймаута/сбоя провайдера: не требуем нового claim и
-        # отпускаем row-lock до сетевого вызова провайдера.
-        await session.commit()
-    else:
+    if pay.status != PayStatus.REFUNDING:
         claimed = await svc.claim_refund(payment_id, allow_review=True)
         if claimed is None:
             raise HTTPException(
@@ -344,47 +372,88 @@ async def refund_payment(
                 "refund is not possible or already in progress",
             )
         pay = claimed
-        await session.commit()
-
-    pay = await svc.refund(pay, allow_review=True)
-    if pay.status in (PayStatus.REFUNDED, PayStatus.REFUNDING):
-        await AdminTasksMngr(session, vk=vk).mark_handled(
-            ref_type="payment",
-            ref_id=pay.id,
-            action="refund",
-            actor_id=acc.id,
-        )
+    op, created = await create_operation(
+        session,
+        account_id=pay.account_id,
+        actor_id=acc.id,
+        kind=OperationKind.PAYMENT_REFUND,
+        target_type="payment",
+        target_id=pay.id,
+        request_payload={"allow_review": True},
+    )
+    if created:
+        await enqueue_operation_task(session, op, payload={"payment_id": pay.id})
     await session.commit()
-    return await _payment_admin(session, pay)
+    response.headers["Location"] = f"/api/v1/admin/operations/jobs/{op.id}"
+    await publish_operation_updated(vk, op)
+    return OperationAdmin.from_model(op)
 
 
 @router.post(
     "/{payment_id}/refund-to-balance",
-    response_model=PaymentAdmin,
+    response_model=OperationAdmin,
+    status_code=status.HTTP_202_ACCEPTED,
     dependencies=[Depends(require_perm("purchases.refund"))],
     summary="Refund payment to internal balance",
     description=(
-        "Credits the payment amount to the account balance. Only for service "
-        "payments that are not active/provisioning; active services must be "
-        "refunded through the provider."
+        "Credits the payment amount to the account balance via async operation. "
+        "Only for service payments that are not active/provisioning."
     ),
 )
 async def refund_to_balance(
     payment_id: int,
+    response: Response,
     session: AsyncSession = Depends(get_db_session),
-    svc: PayMngr = Depends(get_pay_mngr),
     acc: UserModel = Depends(get_current_acc),
     vk: Valkey = Depends(get_valkey_client),
-) -> PaymentAdmin:
-    pay = await svc.refund_to_balance(payment_id, actor_id=acc.id)
-    await AdminTasksMngr(session, vk=vk).mark_handled(
-        ref_type="payment",
-        ref_id=pay.id,
-        action="refund_to_balance",
-        actor_id=acc.id,
+) -> OperationAdmin:
+    pay = await session.get(
+        UserPaymentsModel,
+        payment_id,
+        populate_existing=True,
+        with_for_update=True,
     )
+    if pay is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "payment not found")
+    if pay.status not in (PayStatus.PAID, PayStatus.REVIEW):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "balance refund is only possible for paid/review payments",
+        )
+    if pay.target != PayTarget.SERVICE:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "balance refund is only supported for service payments",
+        )
+    if (pay.private_data or {}).get("settlement_credit"):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "payment was already credited to balance",
+        )
+    if pay.user_svc_id:
+        usvc = await session.get(UserServicesModel, pay.user_svc_id)
+        if usvc is not None and usvc.status in (
+            UsvcStatus.ACTIVE,
+            UsvcStatus.PROVISIONING,
+        ):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "active service must be refunded through the provider",
+            )
+    op, created = await create_operation(
+        session,
+        account_id=pay.account_id,
+        actor_id=acc.id,
+        kind=OperationKind.PAYMENT_REFUND_TO_BALANCE,
+        target_type="payment",
+        target_id=pay.id,
+    )
+    if created:
+        await enqueue_operation_task(session, op, payload={"payment_id": pay.id})
     await session.commit()
-    return await _payment_admin(session, pay)
+    response.headers["Location"] = f"/api/v1/admin/operations/jobs/{op.id}"
+    await publish_operation_updated(vk, op)
+    return OperationAdmin.from_model(op)
 
 
 __all__ = ["router"]

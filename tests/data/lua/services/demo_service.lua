@@ -9,7 +9,7 @@
 --     service = { id, slug, name, price, params, settings, actions },  -- эталон каталога
 --   }
 -- handle возвращает { public = {...}, private = {...} } и опционально поля
--- верхнего уровня для billing-loop:
+-- верхнего уровня для фоновой обработки истечения:
 --   state       — новое состояние услуги (active/frozen/stopped);
 --   expires_at  — unix-время истечения (если услуга срочная).
 -- Срок берётся из service.settings.duration или service.params.duration (сек).

@@ -19,7 +19,7 @@ from dependencies.ratelimit import LimitKind, rate_limit
 from dependencies.settings import SystemSettingsMngr, get_settings_mngr
 from dependencies.triggers import get_dispatcher
 from dependencies.usersvc import UserServicesMngr, get_usersvc_mngr
-from enums import BaseRole, PayTarget, PromoKind
+from enums import BaseRole, OperationKind, PayTarget, PromoKind
 from lifecycle.triggers import TriggerDispatcher, TriggerEvent
 from models.banned_email_domains import BannedEmailDomainsMngr
 from models.user import UserModel, UserMngr
@@ -28,6 +28,12 @@ from schemas.guest import GuestPurchaseCreate, GuestPurchaseResult, PublicOrderV
 from schemas.payment_provider import PayProviderPublic
 from schemas.types import normalize_email
 from services.guest_checkout import mask_email
+from services.operations import (
+    create_operation,
+    enqueue_operation_task,
+    latest_operation_for_target,
+)
+from services.trigger_events import enqueue_trigger_event
 from services.pricing import (
     apply_discount_with_floor,
     assert_promotions_allowed,
@@ -217,16 +223,28 @@ async def create_guest_purchase(
     if effective_return_url and "{order_id}" in effective_return_url:
         effective_return_url = effective_return_url.replace("{order_id}", str(usvc.id))
 
-    # 8. Создаём платёж
-    payment = await pay_mngr.create(
+    # 8. Создаём pending-платёж и outbox-операцию payment.create
+    payment = await pay_mngr.create_pending(
         acc,
         amount,
         body.provider,
         target=PayTarget.SERVICE,
         user_svc_id=usvc.id,
         currency=body.currency,
-        return_url=effective_return_url,
     )
+    op, created = await create_operation(
+        pay_mngr.s,
+        account_id=acc.id,
+        actor_id=None,
+        kind=OperationKind.PAYMENT_CREATE,
+        target_type="payment",
+        target_id=payment.id,
+        request_payload={"return_url": effective_return_url},
+    )
+    if created:
+        await enqueue_operation_task(
+            pay_mngr.s, op, payload={"payment_id": payment.id}
+        )
 
     # 9. Генерируем защищённый разовый токен просмотра заказа
     order_token = await guest_svc.create_order_view_token(
@@ -236,10 +254,9 @@ async def create_guest_purchase(
         requires_auth=requires_auth,
     )
 
-    await pay_mngr.s.commit()
-
-    # 10. Триггер создания заказа
-    await triggers.fire(
+    # 10. Триггер создания заказа (через event-outbox)
+    await enqueue_trigger_event(
+        pay_mngr.s,
         TriggerEvent.ORDER_CREATED,
         {
             "order": {
@@ -250,7 +267,9 @@ async def create_guest_purchase(
             "user": {"id": acc.id, "login": acc.login, "email": acc.email},
             "guest": True,
         },
+        event_id=f"order:{usvc.id}:created",
     )
+    await pay_mngr.s.commit()
 
     return GuestPurchaseResult(
         payment_id=payment.id,
@@ -260,6 +279,7 @@ async def create_guest_purchase(
         pay_url=payment.payment_url,
         order_token=order_token,
         status=payment.status,
+        operation_id=op.id,
         requires_auth=requires_auth,
     )
 
@@ -293,8 +313,17 @@ async def get_public_order_status(
 
     payment_id = payload.get("payment_id")
     payment: UserPaymentsModel | None = None
+    payment_operation_id: int | None = None
     if payment_id:
         payment = await pay_mngr.s.get(UserPaymentsModel, payment_id)
+        if payment is not None:
+            op = await latest_operation_for_target(
+                pay_mngr.s,
+                target_type="payment",
+                target_id=int(getattr(payment, "id", payment_id)),
+            )
+            if op is not None and isinstance(getattr(op, "id", None), int):
+                payment_operation_id = op.id
 
     service = await svc_mngr.by_id(usvc.service_id)
     acc = await user_mngr.by_id(usvc.account_id)
@@ -332,6 +361,8 @@ async def get_public_order_status(
         service_name=service.name if service else "Service",
         status=usvc.status,
         payment_status=payment.status if payment else "unknown",
+        payment_url=payment.payment_url if payment else None,
+        payment_operation_id=payment_operation_id,
         amount=usvc.price,
         currency=payment.currency if payment else "USD",
         created_at=usvc.created_at,

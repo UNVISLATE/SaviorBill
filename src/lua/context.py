@@ -74,11 +74,13 @@ def build_service_ctx(
         order_data["old_config"] = reconfig_ctx.get("old_config")
         order_data["new_config"] = reconfig_ctx.get("new_config")
 
-    idem_key = (
-        f"usvc:{usvc.id}:{action}"
-        if action == ServiceAction.CREATE
-        else f"usvc:{usvc.id}:{action}:{uuid.uuid4().hex[:12]}"
-    )
+    operation_id = getattr(usvc, "_operation_id", None)
+    if action == ServiceAction.CREATE:
+        idem_key = f"usvc:{usvc.id}:create"
+    elif operation_id is not None:
+        idem_key = f"usvc:{usvc.id}:{action}:op:{operation_id}"
+    else:
+        idem_key = f"usvc:{usvc.id}:{action}:{uuid.uuid4().hex[:12]}"
     ctx = {
         "action": action,
         "idempotency_key": idem_key,
@@ -122,6 +124,7 @@ def build_payment_ctx(
     prov = LuaProvider.from_model(provider, secrets)
     ctx = {
         "action": action,
+        "idempotency_key": f"pay:{getattr(payment, 'id', 0)}:{action}",
         "lua": _lua_meta(script),
         "user": LuaUser.from_model(acc).model_dump(mode="json"),
         "payment": LuaPayment.from_model(

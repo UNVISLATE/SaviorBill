@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -312,6 +313,8 @@ async def test_cancel_unpaid_cancels_pending_order_and_releases_keys(
         target=PayTarget.SERVICE,
         user_svc_id=7,
         status=PayStatus.PENDING,
+        amount=Decimal("10.00"),
+        currency="RUB",
         private_data={},
     )
     usvc = SimpleNamespace(
@@ -322,8 +325,16 @@ async def test_cancel_unpaid_cancels_pending_order_and_releases_keys(
         private_data={},
     )
     session = AsyncMock()
-    session.get = AsyncMock(side_effect=[usvc, usvc])
+    async def _get(model, pk, **kw):
+        if getattr(model, "__name__", "") == "UserServicesModel":
+            return usvc
+        return None
+    session.get = AsyncMock(side_effect=_get)
+    session.scalars = AsyncMock(return_value=SimpleNamespace(all=lambda: []))
     session.flush = AsyncMock()
+    monkeypatch.setattr(
+        "services.trigger_events.enqueue_trigger_event", AsyncMock()
+    )
 
     released: dict = {}
 

@@ -114,7 +114,7 @@ async def drop_media(mngr: SystemMediaMngr, bus: MediaBus, media: SystemMediaMod
     (main + thumb + previews — иначе thumb/previews остаются мусором).
 
     Общий хелпер для ручной (``admin/media.py::cleanup_media``) и
-    автоматической (``BillingLoop``) очистки осиротевших медиа.
+    автоматической (``med_expire``) очистки осиротевших медиа.
     """
     backend = media.backend
     keys = all_storage_keys(media)

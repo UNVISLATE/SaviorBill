@@ -77,12 +77,15 @@ local function do_callback(ctx)
   elseif settings.secret ~= nil and payload.sign ~= nil then
     ok = (tostring(payload.sign) == tostring(settings.secret))
   end
+  local paid = truthy(payload.success)
   return {
     public = {},
     private = {
       ok = ok,
-      paid = truthy(payload.success),
+      paid = paid,
       failed = truthy(payload.failed),
+      paid_amount = paid and payload.amount ~= nil and tostring(payload.amount) or nil,
+      paid_currency = paid and payload.amount ~= nil and tostring(payload.currency or "RUB") or nil,
       payment_id = payload.payment_id,
       external_id = payload.external_id,
     },

@@ -38,6 +38,37 @@ async def _wait_order_active(http, hdr, usvc_id: int, timeout: float = 30.0):
     )
 
 
+async def _wait_operation_terminal(
+    http, hdr, operation_id: int, timeout: float = 30.0
+):
+    async def _fetch():
+        r = await http.get(f"/api/v1/user/operations/{operation_id}", headers=hdr)
+        r.raise_for_status()
+        return r.json()
+
+    return await wait_until(
+        _fetch,
+        lambda body: body.get("status")
+        in ("succeeded", "failed", "cancelled", "review"),
+        timeout=timeout,
+        interval=0.25,
+    )
+
+
+async def _wait_payment_url(http, hdr, payment_id: int, timeout: float = 30.0):
+    async def _fetch():
+        r = await http.get(f"/api/v1/user/purchases/{payment_id}", headers=hdr)
+        r.raise_for_status()
+        return r.json()
+
+    return await wait_until(
+        _fetch,
+        lambda body: bool(body.get("payment_url")),
+        timeout=timeout,
+        interval=0.25,
+    )
+
+
 async def test_catalog_lists_seeded_service(http, seed):
     sid = await seed.key_service()
     r = await http.get("/api/v1/catalog/services")
@@ -194,8 +225,11 @@ async def test_provider_service_purchase_callback_delivers_async(
         },
         headers=hdr,
     )
-    assert r.status_code in (200, 201), r.text
+    assert r.status_code == 201, r.text
     payment = r.json()
+    assert payment["status"] == "pending"
+    assert payment["operation_id"] is not None
+    await _wait_payment_url(http, hdr, payment["id"])
     usvc_id = payment["user_svc_id"]
     r = await http.post(
         f"/api/v1/callback/payment/{provider}",
@@ -209,6 +243,10 @@ async def test_provider_service_purchase_callback_delivers_async(
     body = await _wait_order_active(http, hdr, usvc_id)
     assert body["status"] == "active"
     assert body["public_data"].get("message") == "hi"
+    assert body.get("operation_id") is not None
+    op = await _wait_operation_terminal(http, hdr, body["operation_id"])
+    assert op["status"] == "succeeded"
+    assert op["kind"] == "service.create"
 
     async with engine.begin() as c:
         pay_status = await c.scalar(
@@ -518,12 +556,20 @@ async def test_payment_topup_and_callback(http, new_user, seed):
         },
         headers=hdr,
     )
-    assert r.status_code in (200, 201), r.text
+    assert r.status_code == 201, r.text
     payment = r.json()
     assert payment["status"] == "pending"
-    # init-скрипт положил ссылку оплаты в public_data.
-    assert payment["public_data"].get("pay_url")
+    assert payment["operation_id"] is not None
+    assert r.headers.get("location", "").endswith(f"/purchases/{payment['id']}")
     pid = payment["id"]
+
+    # Lua create выполняется worker'ом: pay_url появляется через polling/SSE.
+    live_payment = await _wait_payment_url(http, hdr, pid)
+    assert live_payment["payment_url"]
+    assert live_payment.get("operation_id") is not None
+    op = await _wait_operation_terminal(http, hdr, payment["operation_id"])
+    assert op["status"] == "succeeded"
+    assert op["result"]["payment_url"]
 
     r = await http.post(
         f"/api/v1/callback/payment/{provider}",
@@ -556,8 +602,9 @@ async def test_payment_get_callback_and_cross_method_idempotency(
         },
         headers=hdr,
     )
-    assert r.status_code in (200, 201), r.text
+    assert r.status_code == 201, r.text
     pid = r.json()["id"]
+    await _wait_payment_url(http, hdr, pid)
     callback_url = f"/api/v1/callback/payment/{provider}"
 
     r = await http.get(
@@ -706,14 +753,30 @@ async def test_scheduler_cancels_task_on_service_delete(http, new_user, seed, en
         json={"action": "delete"},
         headers=hdr,
     )
-    assert del_resp.status_code == 200, del_resp.text
+    assert del_resp.status_code == 202, del_resp.text
+    del_body = del_resp.json()
+    assert del_body["kind"] == "service.action"
+    assert del_body["status"] == "pending"
+    assert del_resp.headers.get("location", "").endswith(
+        f"/operations/{del_body['id']}"
+    )
+    op = await _wait_operation_terminal(http, hdr, del_body["id"])
+    assert op["status"] == "succeeded"
 
-    async with engine.begin() as c:
-        task_status_after = await c.scalar(
-            text(
-                "SELECT status FROM scheduled_tasks "
-                "WHERE task_kind='svc_expire' AND ref_id=:i"
-            ),
-            {"i": usvc_id},
-        )
+    async def _expire_task_status():
+        async with engine.begin() as c:
+            return await c.scalar(
+                text(
+                    "SELECT status FROM scheduled_tasks "
+                    "WHERE task_kind='svc_expire' AND ref_id=:i"
+                ),
+                {"i": usvc_id},
+            )
+
+    task_status_after = await wait_until(
+        _expire_task_status,
+        lambda status: status == "cancelled",
+        timeout=15,
+        interval=0.25,
+    )
     assert task_status_after == "cancelled"

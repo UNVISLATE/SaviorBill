@@ -52,7 +52,7 @@ async def test_create_purchase_upgrade_passes_server_quote_to_provider(monkeypat
 
     pay_mngr = SimpleNamespace(
         s=session,
-        create=AsyncMock(return_value=payment),
+        create_pending=AsyncMock(return_value=payment),
     )
     svc_mngr = SimpleNamespace(s=session)
     promo_mngr = MagicMock()
@@ -60,7 +60,8 @@ async def test_create_purchase_upgrade_passes_server_quote_to_provider(monkeypat
     request = SimpleNamespace(
         app=SimpleNamespace(
             state=SimpleNamespace(
-                settings=SimpleNamespace(PUBLIC_URL="https://shop.example.test")
+                valkey=None,
+                settings=SimpleNamespace(PUBLIC_URL="https://shop.example.test"),
             )
         )
     )
@@ -79,10 +80,24 @@ async def test_create_purchase_upgrade_passes_server_quote_to_provider(monkeypat
         lambda *args, **kwargs: quote,
     )
 
+    op = SimpleNamespace(id=77)
+    create_operation = AsyncMock(return_value=(op, True))
+    monkeypatch.setattr("api.v1.user.purchases.create_operation", create_operation)
+    enqueue_op = AsyncMock()
+    monkeypatch.setattr("api.v1.user.purchases.enqueue_operation_task", enqueue_op)
+    monkeypatch.setattr("api.v1.user.purchases.publish_account_event", AsyncMock())
+    monkeypatch.setattr("api.v1.user.purchases.enqueue_trigger_event", AsyncMock())
+    monkeypatch.setattr(
+        "api.v1.user.purchases.latest_operation_for_target", AsyncMock(return_value=None)
+    )
+    response = SimpleNamespace(headers={})
+
     result = await create_purchase(
         request=request,
+        response=response,
         body=body,
-        acc=SimpleNamespace(id=1),
+        idempotency_key=None,
+        acc=SimpleNamespace(id=1, login="u1"),
         pay_mngr=pay_mngr,
         svc_mngr=svc_mngr,
         usvc_mngr=MagicMock(),
@@ -91,12 +106,21 @@ async def test_create_purchase_upgrade_passes_server_quote_to_provider(monkeypat
     )
 
     assert result.id == 5
-    pay_mngr.create.assert_awaited_once()
-    kwargs = pay_mngr.create.await_args.kwargs
-    assert pay_mngr.create.await_args.args[1] == Decimal("25.00")
+    assert result.operation_id == 77
+    assert response.headers["Location"] == "/api/v1/user/purchases/5"
+    pay_mngr.create_pending.assert_awaited_once()
+    kwargs = pay_mngr.create_pending.await_args.kwargs
+    assert pay_mngr.create_pending.await_args.args[1] == Decimal("25.00")
     assert kwargs["target"] == PayTarget.UPGRADE
     assert kwargs["user_svc_id"] == 11
-    assert kwargs["return_url"] == "https://shop.example.test/profile/services/11"
+    create_operation.assert_awaited_once()
+    op_payload = create_operation.await_args.kwargs["request_payload"]
+    assert op_payload["return_url"] == "https://shop.example.test/profile/services/11"
+    enqueue_op.assert_awaited_once()
     assert payment.private_data["upgrade"]["new_price"] == "125.00"
     assert payment.private_data["upgrade"]["old_price"] == "100.00"
     assert payment.private_data["upgrade"]["old_config"] == {}
+    assert payment.private_data["upgrade"]["new_config"] == {
+        "tier": {"code": "pro"},
+        "settings": {"cpu": 2},
+    }

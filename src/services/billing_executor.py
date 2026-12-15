@@ -17,7 +17,16 @@ from dependencies.payment import PayMngr
 from dependencies.sec import make_secbox
 from dependencies.triggers import build_dispatcher
 from dependencies.usersvc import UserServicesMngr
-from enums import Delivery, PayAction, PayStatus, PayTarget, ServiceAction, UsvcStatus
+from enums import (
+    Delivery,
+    OperationKind,
+    OperationStatus,
+    PayAction,
+    PayStatus,
+    PayTarget,
+    ServiceAction,
+    UsvcStatus,
+)
 from lifecycle.delivery import get_issuer
 from lua.bus import LuaBus
 from lua.integrations.delivery import LuaService
@@ -33,6 +42,14 @@ from services.account import lock_account
 from services.account_events import publish_order_updated
 from services.audit import audit
 from services.fx import FxRates
+from services.operations import (
+    create_operation,
+    enqueue_operation_task,
+    finish_operation,
+    mark_operation_processing,
+    publish_operation_updated,
+)
+from services.trigger_events import enqueue_trigger_event
 from services.scheduler_outbox import (
     reschedule_delivery,
     schedule_auto_renew,
@@ -138,6 +155,97 @@ class BillingExecutor:
             signing_key=self.cfg.BUS_SIGNING_KEY,
         )
 
+    async def _mark_delivery_operation_processing(
+        self, session: AsyncSession, operation_id: int | None
+    ):
+        if operation_id is None:
+            return None
+        from models.operations import OperationModel
+
+        op = await session.scalar(
+            select(OperationModel)
+            .where(OperationModel.id == int(operation_id))
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if op is None or op.status in OperationStatus.TERMINAL:
+            return None
+        if op.status == OperationStatus.PENDING:
+            mark_operation_processing(op)
+        return op
+
+    async def _finish_delivery_operation(
+        self,
+        session: AsyncSession,
+        operation_id: int | None,
+        *,
+        status: str,
+        result_payload: dict | None = None,
+        error_code: str | None = None,
+        error_message: str | None = None,
+    ):
+        if operation_id is None:
+            return None
+        from models.operations import OperationModel
+
+        op = await session.scalar(
+            select(OperationModel)
+            .where(OperationModel.id == int(operation_id))
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if op is None or op.status in OperationStatus.TERMINAL:
+            return None
+        if op.status == OperationStatus.PENDING:
+            mark_operation_processing(op)
+        finish_operation(
+            op,
+            status=status,
+            result_payload=result_payload,
+            error_code=error_code,
+            error_message=error_message[:2000] if error_message else None,
+        )
+        return op
+
+    # --- единый контур асинхронных операций --------------------------------
+    async def exec_operation(
+        self,
+        sm: async_sessionmaker[AsyncSession],
+        operation_id: int,
+    ) -> None:
+        from services import operation_flows
+        from services import service_operations  # noqa: F401 - регистрирует handlers
+
+        await operation_flows.run_operation(self, sm, operation_id)
+
+    async def fail_operation_in_session(
+        self,
+        session: AsyncSession,
+        operation_id: int,
+        error_message: str,
+    ):
+        from services import operation_flows
+        from services import service_operations  # noqa: F401 - регистрирует compensators
+
+        return await operation_flows.fail_operation_in_session(
+            self, session, operation_id, error_message
+        )
+
+    async def exec_trigger_event(
+        self,
+        sm: async_sessionmaker[AsyncSession],
+        payload: dict,
+    ) -> None:
+        """Исполнить триггерное событие из event-outbox (вне HTTP-запроса)."""
+        event = str(payload.get("event") or "")
+        ctx = dict(payload.get("ctx") or {})
+        if not event:
+            return
+        async with sm() as session:
+            dispatcher = await self._dispatcher(session)
+            await dispatcher.fire(event, ctx, raise_on_failure=True)
+            await session.commit()
+
     # --- первичная доставка (сети из коротких транзакций) -----------------
     async def exec_service_delivery(
         self,
@@ -150,6 +258,9 @@ class BillingExecutor:
         payload = dict(payload or {})
         payment_id_raw = payload.get("payment_id")
         payment_id = int(payment_id_raw) if payment_id_raw is not None else None
+        operation_id_raw = payload.get("operation_id")
+        operation_id = int(operation_id_raw) if operation_id_raw is not None else None
+        force = bool(payload.get("force"))
         action = ServiceAction.CREATE
         plan = None
         bus = None
@@ -169,7 +280,7 @@ class BillingExecutor:
                     UsvcStatus.EXPIRED,
                 ):
                     return
-                if (row.private_data or {}).get("delivery_credit"):
+                if (row.private_data or {}).get("delivery_credit") and not force:
                     return
                 account_id = row.account_id
                 service = await session.get(ServiceModel, row.service_id)
@@ -207,7 +318,9 @@ class BillingExecutor:
                         blocked_reason = "unknown_delivery_kind"
         except Exception as exc:  # noqa: BLE001 - prepare failure -> retry/compensate
             log.exception("delivery prepare failed usvc=%s", usvc_id)
-            await self._fail_service_delivery(sm, usvc_id, exc)
+            await self._fail_service_delivery(
+                sm, usvc_id, exc, operation_id=operation_id
+            )
             return
 
         if blocked_reason:
@@ -217,6 +330,7 @@ class BillingExecutor:
                 RuntimeError(blocked_reason),
                 terminal=True,
                 compensate=blocked_reason != "payment_not_paid",
+                operation_id=operation_id,
             )
             return
 
@@ -229,13 +343,15 @@ class BillingExecutor:
                     metric_label=plan.metric_label,
                 )
             except Exception as exc:  # noqa: BLE001 - Lua error -> retry/refund
-                await self._fail_service_delivery(sm, usvc_id, exc)
+                await self._fail_service_delivery(
+                    sm, usvc_id, exc, operation_id=operation_id
+                )
                 return
 
         trigger_event: str | None = None
         trigger_ctx: dict | None = None
-        trigger_rows: list = []
         order_event: dict | None = None
+        finished_op = None
         if account_id is None:
             return
         try:
@@ -255,7 +371,7 @@ class BillingExecutor:
                     UsvcStatus.EXPIRED,
                 ):
                     return
-                if (usvc.private_data or {}).get("delivery_credit"):
+                if (usvc.private_data or {}).get("delivery_credit") and not force:
                     return
 
                 if payment_id is not None:
@@ -263,6 +379,13 @@ class BillingExecutor:
                     if payment is None or payment.status != PayStatus.PAID:
                         usvc.status = UsvcStatus.FAILED
                         usvc.error = "payment_not_paid"
+                        finished_op = await self._finish_delivery_operation(
+                            session,
+                            operation_id,
+                            status=OperationStatus.FAILED,
+                            error_code="payment_not_paid",
+                            error_message="payment is not paid",
+                        )
                         await self._audit_delivery(
                             session,
                             usvc,
@@ -276,6 +399,8 @@ class BillingExecutor:
                             usvc.service_id,
                             usvc.status,
                         )
+                        if finished_op is not None:
+                            await publish_operation_updated(self.vk, finished_op)
                         return
 
                 service = await session.get(ServiceModel, usvc.service_id)
@@ -373,21 +498,42 @@ class BillingExecutor:
                         "order": {"id": usvc.id, "service_id": service.id},
                         "user": {"id": acc.id, "login": acc.login},
                     }
-                if trigger_event:
-                    from models.triggers import TriggerModel
-
-                    trigger_rows = list(
-                        await session.scalars(
-                            select(TriggerModel).where(
-                                TriggerModel.event == trigger_event,
-                                TriggerModel.is_active.is_(True),
-                            )
-                        )
+                if usvc.status == UsvcStatus.PROVISIONING and operation_id is not None:
+                    usvc.private_data = {
+                        **(usvc.private_data or {}),
+                        "_delivery_operation_id": operation_id,
+                    }
+                    finished_op = await self._mark_delivery_operation_processing(
+                        session, operation_id
+                    )
+                else:
+                    finished_op = await self._finish_delivery_operation(
+                        session,
+                        operation_id,
+                        status=OperationStatus.SUCCEEDED,
+                        result_payload={
+                            "order_id": usvc.id,
+                            "status": usvc.status,
+                            "service_id": service.id,
+                        },
+                    )
+                if trigger_event and trigger_ctx:
+                    event_name = {
+                        "service.provisioning.started": "service.provisioning.started",
+                        "service.delivered": "service.delivered",
+                    }.get(trigger_event, trigger_event)
+                    await enqueue_trigger_event(
+                        session,
+                        event_name,
+                        trigger_ctx,
+                        event_id=f"svc:{usvc.id}:{event_name}:op:{operation_id or 0}",
                     )
                 await session.commit()
         except Exception as exc:  # noqa: BLE001 - apply error -> retry/compensate
             log.exception("delivery apply failed usvc=%s", usvc_id)
-            await self._fail_service_delivery(sm, usvc_id, exc)
+            await self._fail_service_delivery(
+                sm, usvc_id, exc, operation_id=operation_id
+            )
             return
 
         if order_event is not None:
@@ -398,36 +544,8 @@ class BillingExecutor:
                 order_event["service_id"],
                 order_event["status"],
             )
-        if trigger_event and trigger_ctx:
-            from lifecycle.triggers import has_in_process_subscribers
-
-            if trigger_rows or has_in_process_subscribers(trigger_event):
-                await self._fire_delivery_trigger(
-                    sm, trigger_event, trigger_ctx, rows=trigger_rows
-                )
-
-    async def _fire_delivery_trigger(
-        self,
-        sm: async_sessionmaker[AsyncSession],
-        event: str,
-        ctx: dict,
-        *,
-        rows=None,
-    ) -> None:
-        try:
-            from lifecycle.triggers import TriggerEvent
-
-            event_name = {
-                "service.delivered": TriggerEvent.SERVICE_DELIVERED,
-                "service.provisioning.started": TriggerEvent.SERVICE_PROVISIONING_STARTED,
-                "service.config.applied": TriggerEvent.SERVICE_CONFIG_APPLIED,
-            }.get(event, event)
-            async with sm() as session:
-                dispatcher = await self._dispatcher(session)
-                await dispatcher.fire(event_name, ctx, rows=rows)
-                await session.commit()
-        except Exception:  # noqa: BLE001 - triggers are best-effort
-            log.exception("delivery trigger %s failed", event)
+        if finished_op is not None:
+            await publish_operation_updated(self.vk, finished_op)
 
     async def _fail_service_delivery(
         self,
@@ -437,8 +555,10 @@ class BillingExecutor:
         *,
         terminal: bool = False,
         compensate: bool = True,
+        operation_id: int | None = None,
     ) -> None:
         order_event: dict | None = None
+        finished_op = None
         try:
             async with sm() as session:
                 row = await session.get(UserServicesModel, usvc_id)
@@ -502,6 +622,26 @@ class BillingExecutor:
                         "service.delivery.failed",
                         meta={"error": str(exc)[:256]},
                     )
+                    finished_op = await self._finish_delivery_operation(
+                        session,
+                        operation_id,
+                        status=OperationStatus.FAILED,
+                        error_code="delivery_failed",
+                        error_message=str(exc),
+                    )
+                    await enqueue_trigger_event(
+                        session,
+                        "order.failed",
+                        {
+                            "order": {
+                                "id": usvc.id,
+                                "service_id": usvc.service_id,
+                            },
+                            "user": {"id": usvc.account_id},
+                            "error": str(exc)[:256],
+                        },
+                        event_id=f"order:{usvc.id}:failed",
+                    )
                 order_event = {
                     "account_id": usvc.account_id,
                     "order_id": usvc.id,
@@ -520,6 +660,8 @@ class BillingExecutor:
                 order_event["service_id"],
                 order_event["status"],
             )
+        if finished_op is not None:
+            await publish_operation_updated(self.vk, finished_op)
 
     # --- истечение услуги --------------------------------------------------
     async def exec_svc_expire_split(
@@ -802,6 +944,179 @@ class BillingExecutor:
             nxt = utc_now() + timedelta(seconds=interval)
             await schedule_payment_recheck(session, pay_id, nxt)
 
+    async def exec_pay_recheck_split(
+        self, sm: async_sessionmaker[AsyncSession], pay_id: int
+    ) -> None:
+        """Периодический recheck без Lua под открытой DB-сессией."""
+        from services.operation_flows import _apply_recheck_result, _prepare_recheck
+
+        attempts_key = self.cfg.BILLING_ATTEMPTS_KEY
+        max_attempts = 1
+        interval = 300
+        prepare_error: Exception | None = None
+        missing_capability = False
+        payload: dict | None = None
+        metric: str | None = None
+        version = 0
+        bus = None
+
+        async with sm() as session:
+            payment = await session.get(UserPaymentsModel, pay_id)
+            if payment is None or payment.status != PayStatus.PENDING:
+                await self.vk.hdel(attempts_key, str(pay_id))
+                return
+            mngr = await self._pay_mngr(session)
+            settings = self._settings_mngr(session)
+            recheck_max = await settings.get_int(
+                "billing.pay_recheck.max_attempts",
+                self.cfg.BILLING_PAY_RECHECK_MAX,
+            )
+            recheck_interval = await settings.get_int(
+                "billing.pay_recheck.interval_sec",
+                self.cfg.BILLING_PAY_RECHECK_INTERVAL,
+            )
+            max_attempts = max(1, recheck_max or self.cfg.BILLING_PAY_RECHECK_MAX)
+            interval = max(1, recheck_interval or self.cfg.BILLING_PAY_RECHECK_INTERVAL)
+            try:
+                supported = await mngr.supports_action(
+                    payment.provider, PayAction.CHECK
+                )
+            except HTTPException as exc:
+                self._mark_check_error(payment, exc)
+                await self._queue_recheck_review(
+                    session,
+                    payment,
+                    reason="check_error",
+                    attempts=0,
+                    severity="critical",
+                )
+                await session.commit()
+                await self.vk.hdel(attempts_key, str(pay_id))
+                return
+            if not supported:
+                missing_capability = True
+            else:
+                try:
+                    _pay, payload, metric, extra = await _prepare_recheck(
+                        self, session, pay_id
+                    )
+                    bus, version = extra
+                except HTTPException as exc:
+                    prepare_error = exc
+                except Exception:
+                    raise
+            if missing_capability:
+                await self._queue_recheck_review(
+                    session,
+                    payment,
+                    reason="check_unsupported",
+                    attempts=0,
+                    severity="critical",
+                )
+                await session.commit()
+                await self.vk.hdel(attempts_key, str(pay_id))
+                return
+            if prepare_error is not None:
+                self._mark_check_error(payment, prepare_error)
+                await self._queue_recheck_review(
+                    session,
+                    payment,
+                    reason="check_error",
+                    attempts=0,
+                    severity="critical",
+                )
+                await session.commit()
+                await self.vk.hdel(attempts_key, str(pay_id))
+                return
+
+        lua_error: Exception | None = None
+        res: dict | None = None
+        if payload is not None and bus is not None:
+            try:
+                res = await bus.call("run_script", payload, metric_label=metric)
+            except Exception as exc:  # noqa: BLE001 - provider check error
+                log.exception("billing-executor: payment recheck failed pay_id=%s", pay_id)
+                lua_error = exc
+
+        async with sm() as session:
+            payment = await session.scalar(
+                select(UserPaymentsModel)
+                .where(UserPaymentsModel.id == pay_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if payment is None or payment.status != PayStatus.PENDING:
+                await self.vk.hdel(attempts_key, str(pay_id))
+                return
+            mngr = await self._pay_mngr(session)
+            if lua_error is not None:
+                self._mark_check_error(payment, lua_error)
+            elif res is not None:
+                priv = dict(res.get("private") or {})
+                await _apply_recheck_result(
+                    self, session, payment, priv, res, version, mngr=mngr
+                )
+            if payment.status != PayStatus.PENDING:
+                await self.vk.hdel(attempts_key, str(pay_id))
+                if payment.status == PayStatus.PAID and payment.user_svc_id is not None:
+                    usvc = await session.get(UserServicesModel, payment.user_svc_id)
+                    if (
+                        usvc is not None
+                        and usvc.status == UsvcStatus.ACTIVE
+                        and usvc.expires_at
+                    ):
+                        await schedule_service_expire(
+                            session, usvc.id, usvc.expires_at
+                        )
+                await session.commit()
+                from services.operation_flows import _publish_payment_updated
+
+                await _publish_payment_updated(self, payment)
+                return
+
+            attempts_n = await self.vk.hincrby(
+                attempts_key, str(pay_id), 1
+            )
+            if attempts_n >= max_attempts:
+                if (payment.private_data or {}).get("check_result") == "unpaid":
+                    await mngr.cancel_unpaid(payment)
+                    await audit(
+                        session,
+                        action="payment.unpaid_cancelled",
+                        target_type="payment",
+                        target_id=str(payment.id),
+                        result="ok",
+                        meta={"attempts": attempts_n},
+                    )
+                    await self.vk.hdel(attempts_key, str(pay_id))
+                    await session.commit()
+                    from services.operation_flows import _publish_payment_updated
+
+                    await _publish_payment_updated(self, payment)
+                    return
+                reason = (
+                    "check_error"
+                    if (payment.private_data or {}).get("check_result") == "error"
+                    else "recheck_exhausted"
+                )
+                await self._queue_recheck_review(
+                    session,
+                    payment,
+                    reason=reason,
+                    attempts=attempts_n,
+                    severity="critical" if reason == "check_error" else "warning",
+                )
+                await self.vk.hdel(attempts_key, str(pay_id))
+                await session.commit()
+                from services.operation_flows import _publish_payment_updated
+
+                await _publish_payment_updated(self, payment)
+                return
+            await schedule_payment_recheck(
+                session, pay_id, utc_now() + timedelta(seconds=interval)
+            )
+            await session.commit()
+
     # --- повтор проваленной выдачи услуги ----------------------------------
     def _settings_mngr(self, session: AsyncSession) -> SystemSettingsMngr:
         return SystemSettingsMngr(
@@ -993,6 +1308,8 @@ class BillingExecutor:
             service = await session.get(ServiceModel, usvc.service_id)
             if service is None:
                 return
+            delivery_op_id = (usvc.private_data or {}).get("_delivery_operation_id")
+            finished_op = None
 
             if timeout:
                 priv = dict(usvc.private_data or {})
@@ -1007,6 +1324,13 @@ class BillingExecutor:
                     "service.provisioning.timeout",
                     meta={"attempts": attempts},
                 )
+                finished_op = await self._finish_delivery_operation(
+                    session,
+                    delivery_op_id,
+                    status=OperationStatus.FAILED,
+                    error_code="provisioning_timeout",
+                    error_message=usvc.error,
+                )
                 await session.commit()
                 await publish_order_updated(
                     self.vk,
@@ -1015,6 +1339,8 @@ class BillingExecutor:
                     usvc.service_id,
                     usvc.status,
                 )
+                if finished_op is not None:
+                    await publish_operation_updated(self.vk, finished_op)
                 return
             if failure is not None or plan is None or res is None:
                 priv = dict(usvc.private_data or {})
@@ -1029,6 +1355,13 @@ class BillingExecutor:
                     "service.provisioning.failed",
                     meta={"error": usvc.error},
                 )
+                finished_op = await self._finish_delivery_operation(
+                    session,
+                    delivery_op_id,
+                    status=OperationStatus.FAILED,
+                    error_code="provisioning_failed",
+                    error_message=usvc.error,
+                )
                 await session.commit()
                 await publish_order_updated(
                     self.vk,
@@ -1037,6 +1370,8 @@ class BillingExecutor:
                     usvc.service_id,
                     usvc.status,
                 )
+                if finished_op is not None:
+                    await publish_operation_updated(self.vk, finished_op)
                 return
 
             try:
@@ -1058,6 +1393,13 @@ class BillingExecutor:
                     "service.provisioning.failed",
                     meta={"error": usvc.error},
                 )
+                finished_op = await self._finish_delivery_operation(
+                    session,
+                    delivery_op_id,
+                    status=OperationStatus.FAILED,
+                    error_code="provisioning_failed",
+                    error_message=usvc.error,
+                )
                 await session.commit()
                 await publish_order_updated(
                     self.vk,
@@ -1066,6 +1408,8 @@ class BillingExecutor:
                     usvc.service_id,
                     usvc.status,
                 )
+                if finished_op is not None:
+                    await publish_operation_updated(self.vk, finished_op)
                 return
             if usvc.status == UsvcStatus.PROVISIONING:
                 p_after = dict(usvc.private_data or {})
@@ -1105,6 +1449,16 @@ class BillingExecutor:
                     "user": {"id": acc.id, "login": acc.login},
                     "service": {"id": service.id, "status": usvc.status},
                 }
+                finished_op = await self._finish_delivery_operation(
+                    session,
+                    delivery_op_id,
+                    status=OperationStatus.SUCCEEDED,
+                    result_payload={
+                        "order_id": usvc.id,
+                        "status": usvc.status,
+                        "service_id": service.id,
+                    },
+                )
             elif usvc.status == UsvcStatus.FAILED:
                 p_after = dict(usvc.private_data or {})
                 p_after.pop("_provisioning", None)
@@ -1116,6 +1470,20 @@ class BillingExecutor:
                     "service.provisioning.failed",
                     meta={"attempts": attempts + 1, "error": usvc.error},
                 )
+                finished_op = await self._finish_delivery_operation(
+                    session,
+                    delivery_op_id,
+                    status=OperationStatus.FAILED,
+                    error_code="provisioning_failed",
+                    error_message=usvc.error,
+                )
+            if trigger_ctx is not None:
+                await enqueue_trigger_event(
+                    session,
+                    "service.delivered",
+                    trigger_ctx,
+                    event_id=f"svc:{usvc.id}:provisioned",
+                )
             await session.commit()
             if usvc.status != UsvcStatus.PROVISIONING:
                 await publish_order_updated(
@@ -1125,9 +1493,8 @@ class BillingExecutor:
                     usvc.service_id,
                     usvc.status,
                 )
-
-        if trigger_ctx is not None:
-            await self._fire_delivery_trigger(sm, "service.delivered", trigger_ctx)
+            if finished_op is not None:
+                await publish_operation_updated(self.vk, finished_op)
 
     async def exec_svc_provision_poll(self, session: AsyncSession, usvc_id: int) -> None:
         row = await session.get(UserServicesModel, usvc_id)
@@ -1330,12 +1697,14 @@ class BillingExecutor:
                 "order": {"id": usvc.id, "service_id": service.id},
                 "user": {"id": acc.id, "login": acc.login},
             }
+            if trigger_ctx is not None:
+                await enqueue_trigger_event(
+                    session,
+                    "service.config.applied",
+                    trigger_ctx,
+                    event_id=f"cfg:{usvc.id}:applied",
+                )
             await session.commit()
-
-        if trigger_ctx is not None:
-            await self._fire_delivery_trigger(
-                sm, "service.config.applied", trigger_ctx
-            )
 
     async def exec_svc_apply_config(self, session: AsyncSession, usvc_id: int) -> None:
         row = await session.get(UserServicesModel, usvc_id)
@@ -1376,124 +1745,168 @@ class BillingExecutor:
         usvc.pending_order_config = None
         usvc.pending_apply_at = None
         await self._audit_delivery(session, usvc, "service.config.applied")
-        if mngr.dispatcher is not None:
-            from lifecycle.triggers import TriggerEvent
-
-            await mngr.dispatcher.fire(
-                TriggerEvent.SERVICE_CONFIG_APPLIED,
-                {
-                    "order": {"id": usvc.id, "service_id": service.id},
-                    "user": {"id": acc.id, "login": acc.login},
-                },
-            )
+        await enqueue_trigger_event(
+            session,
+            "service.config.applied",
+            {
+                "order": {"id": usvc.id, "service_id": service.id},
+                "user": {"id": acc.id, "login": acc.login},
+            },
+            event_id=f"cfg:{usvc.id}:applied",
+        )
 
     # --- автопродление с баланса ------------------------------------------
-    async def exec_svc_auto_renew(self, session: AsyncSession, usvc_id: int) -> None:
+    async def exec_svc_auto_renew_split(
+        self, sm: async_sessionmaker[AsyncSession], usvc_id: int
+    ) -> None:
+        """Accept auto-renew: charge balance and enqueue service.auto_renew operation."""
         from services.lifecycle_pricing import assert_renew_allowed, resolve_renew_quote
 
-        row = await session.get(UserServicesModel, usvc_id)
-        if row is None or not getattr(row, "auto_renew", False):
-            return
-        acc = await lock_account(session, row.account_id)
-        usvc = await session.get(UserServicesModel, usvc_id, populate_existing=True, with_for_update=True)
-        if usvc is None or acc is None or not getattr(usvc, "auto_renew", False):
-            return
-        if usvc.status != UsvcStatus.ACTIVE:
-            return
-
-        service = await session.get(ServiceModel, usvc.service_id)
-        if service is None:
-            return
-        settings = dict(getattr(service, "settings", None) or {})
-        if not settings.get("allow_auto_renew", False):
-            return
-
-        # Если есть запланированный конфиг, учитываем его параметры в продлении
-        tier_code = None
-        components = None
-        if isinstance(usvc.pending_order_config, dict):
-            t = usvc.pending_order_config.get("tier")
-            if isinstance(t, dict):
-                tier_code = t.get("code")
-            c = usvc.pending_order_config.get("components")
-            if isinstance(c, dict):
-                components = {
-                    k: (v.get("value") if isinstance(v, dict) and "value" in v else v)
-                    for k, v in c.items()
-                }
-
-        try:
-            quote = resolve_renew_quote(usvc, service, tier_code=tier_code, components=components)
-            assert_renew_allowed(usvc, service, duration_sec=quote.duration)
-        except HTTPException as exc:
-            usvc.auto_renew_last_error = str(exc.detail)[:256]
-            return
-
-        allow_bonus = bool(settings.get("allow_promotions", True))
-        full_bonus_only = bool(settings.get("full_bonus_only", False))
-
-        mngr = await self._usvc_mngr(session)
-        try:
-            UserServicesMngr._charge(
-                acc,
-                quote.price,
-                allow_bonus=allow_bonus,
-                full_bonus_only=full_bonus_only,
+        async with sm() as session:
+            row = await session.get(UserServicesModel, usvc_id)
+            if row is None or not getattr(row, "auto_renew", False):
+                return
+            acc = await lock_account(session, row.account_id)
+            usvc = await session.get(
+                UserServicesModel,
+                usvc_id,
+                populate_existing=True,
+                with_for_update=True,
             )
-        except HTTPException:
-            usvc.auto_renew_last_error = "insufficient_balance"
-            usvc.auto_renew_attempts = int(getattr(usvc, "auto_renew_attempts", 0) or 0) + 1
-            now = utc_now()
-            if (
-                usvc.auto_renew_attempts == 1
-                and usvc.expires_at is not None
-                and (usvc.expires_at - now).total_seconds() > 3600 + 120
-            ):
-                await schedule_auto_renew(
-                    session, usvc.id, usvc.expires_at - timedelta(hours=1)
+            if usvc is None or acc is None or not getattr(usvc, "auto_renew", False):
+                return
+            if usvc.status != UsvcStatus.ACTIVE:
+                return
+
+            service = await session.get(ServiceModel, usvc.service_id)
+            if service is None:
+                return
+            settings = dict(getattr(service, "settings", None) or {})
+            if not settings.get("allow_auto_renew", False):
+                return
+
+            from models.operations import OperationModel
+
+            active = await session.scalar(
+                select(OperationModel).where(
+                    OperationModel.target_type == "user_service",
+                    OperationModel.target_id == usvc.id,
+                    OperationModel.status.in_(OperationStatus.ACTIVE),
                 )
-            await self._audit_delivery(
-                session,
-                usvc,
-                "service.auto_renew.failed",
-                meta={"reason": "insufficient_balance", "price": str(quote.price)},
             )
-            if mngr.dispatcher is not None:
-                from lifecycle.triggers import TriggerEvent
+            if active is not None:
+                await self._audit_delivery(
+                    session,
+                    usvc,
+                    "service.auto_renew.skipped",
+                    meta={"reason": "operation_in_progress", "operation_id": active.id},
+                )
+                await session.commit()
+                return
 
-                await mngr.dispatcher.fire(
-                    TriggerEvent.SERVICE_AUTO_RENEW_FAILED,
+            tier_code = None
+            components = None
+            if isinstance(usvc.pending_order_config, dict):
+                t = usvc.pending_order_config.get("tier")
+                if isinstance(t, dict):
+                    tier_code = t.get("code")
+                c = usvc.pending_order_config.get("components")
+                if isinstance(c, dict):
+                    components = {
+                        k: (v.get("value") if isinstance(v, dict) and "value" in v else v)
+                        for k, v in c.items()
+                    }
+
+            try:
+                quote = resolve_renew_quote(
+                    usvc, service, tier_code=tier_code, components=components
+                )
+                assert_renew_allowed(usvc, service, duration_sec=quote.duration)
+            except HTTPException as exc:
+                usvc.auto_renew_last_error = str(exc.detail)[:256]
+                await session.commit()
+                return
+
+            allow_bonus = bool(settings.get("allow_promotions", True))
+            full_bonus_only = bool(settings.get("full_bonus_only", False))
+            try:
+                charged_bonus, charged_balance = UserServicesMngr._charge(
+                    acc,
+                    quote.price,
+                    allow_bonus=allow_bonus,
+                    full_bonus_only=full_bonus_only,
+                )
+            except HTTPException:
+                usvc.auto_renew_last_error = "insufficient_balance"
+                usvc.auto_renew_attempts = int(
+                    getattr(usvc, "auto_renew_attempts", 0) or 0
+                ) + 1
+                now = utc_now()
+                if (
+                    usvc.auto_renew_attempts == 1
+                    and usvc.expires_at is not None
+                    and (usvc.expires_at - now).total_seconds() > 3600 + 120
+                ):
+                    await schedule_auto_renew(
+                        session, usvc.id, usvc.expires_at - timedelta(hours=1)
+                    )
+                await self._audit_delivery(
+                    session,
+                    usvc,
+                    "service.auto_renew.failed",
+                    meta={"reason": "insufficient_balance", "price": str(quote.price)},
+                )
+                await enqueue_trigger_event(
+                    session,
+                    "service.auto_renew.failed",
                     {
                         "order": {"id": usvc.id, "service_id": service.id},
                         "reason": "insufficient_balance",
                         "price": str(quote.price),
                         "user": {"id": acc.id, "login": acc.login},
                     },
+                    event_id=(
+                        f"svc:{usvc.id}:autorenew:failed:"
+                        f"{usvc.auto_renew_attempts}"
+                    ),
                 )
-            return
+                await session.commit()
+                return
 
-        await mngr.apply_renew(
-            usvc, service, acc, duration=quote.duration, price=quote.price
-        )
-        usvc.auto_renew_attempts = 0
-        usvc.auto_renew_last_error = None
-        await self._audit_delivery(
-            session,
-            usvc,
-            "service.auto_renew.success",
-            meta={"price": str(quote.price), "duration": quote.duration},
-        )
-        if mngr.dispatcher is not None:
-            from lifecycle.triggers import TriggerEvent
-
-            await mngr.dispatcher.fire(
-                TriggerEvent.SERVICE_AUTO_RENEW_SUCCESS,
-                {
-                    "order": {"id": usvc.id, "service_id": service.id},
-                    "price": str(quote.price),
-                    "user": {"id": acc.id, "login": acc.login},
-                },
-            )
+            try:
+                op, created = await create_operation(
+                    session,
+                    account_id=usvc.account_id,
+                    actor_id=None,
+                    kind=OperationKind.SERVICE_AUTO_RENEW,
+                    target_type="user_service",
+                    target_id=usvc.id,
+                    request_payload={
+                        "source": "balance",
+                        "service_id": service.id,
+                        "duration": quote.duration,
+                        "price": str(quote.price),
+                        "charged_bonus": str(charged_bonus),
+                        "charged_balance": str(charged_balance),
+                        "via": "auto_renew",
+                    },
+                )
+            except HTTPException as exc:
+                if exc.status_code == 409:
+                    await self._audit_delivery(
+                        session,
+                        usvc,
+                        "service.auto_renew.skipped",
+                        meta={"reason": "operation_conflict"},
+                    )
+                    await session.commit()
+                    return
+                raise
+            if created:
+                await enqueue_operation_task(
+                    session, op, payload={"user_svc_id": usvc.id}
+                )
+            await session.commit()
 
     async def _compensate_delivery(
         self, session: AsyncSession, usvc: UserServicesModel

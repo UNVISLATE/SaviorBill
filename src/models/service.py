@@ -109,7 +109,7 @@ class ServiceModel(Base):
         JSON, default=dict, server_default="{}", nullable=False
     )
 
-    # Срок действия услуги в секундах (NULL — бессрочная). Используется billing-loop
+    # Срок действия услуги в секундах (NULL — бессрочная). Используется фоновым executor'ом
     # для планирования истечения, если lua-шаблон сам не вернул expires_at.
     duration: Mapped[int | None] = mapped_column(Integer, nullable=True)
 

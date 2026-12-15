@@ -69,6 +69,7 @@ class GuestPurchaseResult(BaseModel):
     pay_url: str | None = None
     order_token: str
     status: str
+    operation_id: int | None = None
     requires_auth: bool = False
 
 
@@ -80,6 +81,8 @@ class PublicOrderView(BaseModel):
     service_name: str
     status: str
     payment_status: str
+    payment_url: str | None = None
+    payment_operation_id: int | None = None
     amount: Decimal
     currency: str
     created_at: datetime

@@ -77,7 +77,7 @@ class UserServicesModel(Base):
         index=True,
         nullable=False,
     )
-    # Момент истечения услуги (для billing-loop). NULL — бессрочная.
+    # Момент истечения услуги (для планировщика истечения). NULL — бессрочная.
     expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
     )
@@ -137,7 +137,7 @@ class UserServicesModel(Base):
     )
     error: Mapped[str | None] = mapped_column(String(512), nullable=True)
     # Сколько раз пытались выдать. Дошло до orders.delivery.max_attempts —
-    # billing-loop больше не повторяет и компенсирует внутренним балансом.
+    # фоновый executor больше не повторяет и компенсирует внутренним балансом.
     delivery_attempts: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
     )
@@ -322,6 +322,9 @@ class UserServicesMngr:
             )
 
         return usvc
+
+    async def by_id(self, usvc_id: int) -> UserServicesModel | None:
+        return await self.s.get(UserServicesModel, usvc_id)
 
     @staticmethod
     def _apply_default_expiry(usvc: UserServicesModel) -> None:

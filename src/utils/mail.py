@@ -187,6 +187,9 @@ class LuaMailSvc:
             "from_name": clean_name,
         }
 
+        # Не удерживаем DB-транзакцию на время вызова LuaWorker (SMTP RPC).
+        if self.s is not None and hasattr(self.s, "commit"):
+            await self.s.commit()
         runner = LuaRunner(self.bus)
         res = await runner.run_email(
             script,

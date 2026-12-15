@@ -51,7 +51,7 @@ class _FakeValkey:
 def _cfg():
     return SimpleNamespace(
         BILLING_QUEUE_DLQ="billing:queue:dead",
-        BILLING_QUEUE_KEY="billing:queue",
+        BILLING_READY_STREAM="billing:tasks:ready",
         MEDIA_TASK_DLQ="media:tasks:dead",
         MEDIA_TASK_STREAM="media:tasks",
         MEDIA_RESULT_DLQ="media:results:dead",
@@ -73,18 +73,29 @@ async def test_overview_reports_every_queue():
 
 
 @pytest.mark.asyncio
-async def test_retry_billing_member_returns_to_queue_and_clears_attempts():
+async def test_retry_billing_outbox_entry_republishes_signed_ready_message():
     vk = _FakeValkey()
     eid = await vk.xadd(
-        "billing:queue:dead", {"member": "svc:5", "ref_id": "5", "attempts": "5"}
+        "billing:queue:dead",
+        {
+            "task_id": "5",
+            "dedup_key": "op:5",
+            "task_kind": "operation",
+            "ref_id": "5",
+            "version": "3",
+            "attempts": "5",
+        },
     )
     dlq = DeadLetters(vk, _cfg())
 
     assert await dlq.retry("billing", eid) is True
-    assert "svc:5" in vk.zsets["billing:queue"]
-    # Без сброса счётчика задача сразу ушла бы обратно в DLQ.
-    assert "attempts:svc:action:5" in vk.deleted_keys
     assert await vk.xlen("billing:queue:dead") == 0
+    assert vk.zsets == {}
+    _, fields = vk.streams["billing:tasks:ready"][0]
+    assert fields["task_id"] == "5"
+    assert fields["task_kind"] == "operation"
+    assert fields["version"] == "3"
+    assert fields["sig"]
 
 
 @pytest.mark.asyncio

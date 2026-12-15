@@ -7,11 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from dependencies.payment import PayMngr, get_pay_mngr
 from dependencies.ratelimit import LimitKind, rate_limit
-from dependencies.triggers import get_dispatcher
 from dependencies.valkey import get_valkey_client
 from enums import PayStatus
-from lifecycle.triggers import TriggerDispatcher, TriggerEvent
-from models.user import UserModel
 from lua.schemas import LuaRequest
 from schemas.payments import Payment
 from services.account_events import publish_account_event
@@ -48,34 +45,6 @@ async def _build_request(request: Request) -> LuaRequest:
     )
 
 
-async def _notify(svc: PayMngr, triggers: TriggerDispatcher, payment) -> None:
-    """Best-effort триггеры по итогам колбэка (оплата/выдача услуги/отмена/сбой)."""
-    acc = await svc.s.get(UserModel, payment.account_id)
-    email = acc.email if acc else None
-    base = {
-        "event_id": f"payment:{payment.id}:{payment.status}",
-        "user": {
-            "id": getattr(acc, "id", None),
-            "login": getattr(acc, "login", None),
-            "email": email,
-        },
-        "payment": {
-            "id": payment.id,
-            "amount": str(payment.amount),
-            "currency": payment.currency,
-            "target": payment.target,
-            "status": payment.status,
-        },
-    }
-
-    if payment.status == PayStatus.PAID:
-        await triggers.fire(TriggerEvent.PAYMENT_PAID, base)
-    elif payment.status == PayStatus.FAILED:
-        await triggers.fire(TriggerEvent.PAYMENT_FAILED, base)
-    elif payment.status in (PayStatus.CANCELLED, "cancelled"):
-        await triggers.fire(TriggerEvent.PAYMENT_CANCELLED, base)
-
-
 @router.api_route(
     "/{provider}",
     methods=["GET", "POST"],
@@ -91,7 +60,6 @@ async def payment_callback(
     provider: str,
     request: Request,
     svc: PayMngr = Depends(get_pay_mngr),
-    triggers: TriggerDispatcher = Depends(get_dispatcher),
     vk: valkey.Valkey = Depends(get_valkey_client),
 ) -> Payment:
     data = await _build_request(request)
@@ -155,9 +123,12 @@ async def payment_callback(
                     "status": payment.status,
                     "target": payment.target,
                     "user_svc_id": payment.user_svc_id,
+                    "payment_url": payment.payment_url,
+                    "operation_id": (payment.private_data or {}).get(
+                        "fulfill_operation_id"
+                    ),
                 },
             )
-        await _notify(svc, triggers, payment)
     return payment
 
 

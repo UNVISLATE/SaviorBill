@@ -47,6 +47,9 @@ class IdempotencyKeyModel(Base):
     response_order_id: Mapped[int | None] = mapped_column(
         ForeignKey("user_services.id", ondelete="SET NULL"), nullable=True
     )
+    response_payment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("payments.id", ondelete="SET NULL"), nullable=True
+    )
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )

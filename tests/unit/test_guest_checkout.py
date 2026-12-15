@@ -378,12 +378,23 @@ class TestPublicPurchasesEndpoint:
         existing_user.role = Role(id=2, key=BaseRole.USER, name="User")
 
         service_mock = SimpleNamespace(id=1, name="VPN", price=Decimal("100.00"), duration=30, price_type="fixed")
-        pay_mock = SimpleNamespace(id=77, amount=Decimal("100.00"), currency="USD", payment_url="https://pay.local", status="pending")
+        pay_mock = SimpleNamespace(
+            id=77,
+            amount=Decimal("100.00"),
+            currency="USD",
+            payment_url=None,
+            status="pending",
+            target="service",
+            user_svc_id=99,
+            private_data={},
+        )
         usvc_mock = SimpleNamespace(id=99, private_data={})
 
-        pay_mngr = AsyncMock()
-        pay_mngr.create = AsyncMock(return_value=pay_mock)
-        pay_mngr.s = AsyncMock()
+        pay_mngr = SimpleNamespace(
+            create_pending=AsyncMock(return_value=pay_mock),
+            s=AsyncMock(),
+        )
+        pay_mngr.s.commit = AsyncMock()
 
         svc_mngr = AsyncMock()
         svc_mngr.get_active = AsyncMock(return_value=service_mock)
@@ -394,25 +405,33 @@ class TestPublicPurchasesEndpoint:
         guest_svc = AsyncMock()
         guest_svc.create_order_view_token = AsyncMock(return_value="secure_order_token_xyz")
 
+        op = SimpleNamespace(id=123)
         with patch("models.banned_email_domains.BannedEmailDomainsMngr.is_banned", AsyncMock(return_value=False)):
             with patch("models.user.UserMngr.by_email", AsyncMock(return_value=existing_user)):
-                res = await create_guest_purchase(
-                    request=req,
-                    body=body,
-                    session=AsyncMock(),
-                    settings=settings,
-                    guest_svc=guest_svc,
-                    pay_mngr=pay_mngr,
-                    svc_mngr=svc_mngr,
-                    usvc_mngr=usvc_mngr,
-                    promo_mngr=AsyncMock(),
-                    triggers=AsyncMock(),
-                )
+                with patch("api.v1.public.create_operation", AsyncMock(return_value=(op, True))), patch(
+                    "api.v1.public.enqueue_operation_task", AsyncMock()
+                ), patch("api.v1.public.enqueue_trigger_event", AsyncMock()):
+                    res = await create_guest_purchase(
+                        request=req,
+                        body=body,
+                        session=AsyncMock(),
+                        settings=settings,
+                        guest_svc=guest_svc,
+                        pay_mngr=pay_mngr,
+                        svc_mngr=svc_mngr,
+                        usvc_mngr=usvc_mngr,
+                        promo_mngr=AsyncMock(),
+                        triggers=AsyncMock(),
+                    )
 
         assert res.payment_id == 77
         assert res.user_svc_id == 99
         assert res.order_token == "secure_order_token_xyz"
         assert res.requires_auth is True
+        assert res.status == "pending"
+        assert res.operation_id == 123
+        pay_mngr.create_pending.assert_awaited_once()
+        pay_mngr.s.commit.assert_awaited_once()
         # Проверяем, что токен создавался с флагом requires_auth=True
         guest_svc.create_order_view_token.assert_called_once_with(
             order_id=99, payment_id=77, account_id=5, requires_auth=True
@@ -442,7 +461,7 @@ class TestPublicOrderStatusEndpoint:
             created_at=datetime.now(timezone.utc),
             public_data={"product": "SECRET_KEY_12345"},
         )
-        payment_mock = SimpleNamespace(status="paid", currency="USD")
+        payment_mock = SimpleNamespace(status="paid", currency="USD", payment_url=None)
         service_mock = SimpleNamespace(name="Steam Key")
         user_mock = UserModel(id=7, email="registered@gmail.com")
 
@@ -495,7 +514,7 @@ class TestPublicOrderStatusEndpoint:
             created_at=datetime.now(timezone.utc),
             public_data={"product": "ACTUAL_GUEST_KEY_XYZ"},
         )
-        payment_mock = SimpleNamespace(status="paid", currency="EUR")
+        payment_mock = SimpleNamespace(status="paid", currency="EUR", payment_url=None)
         service_mock = SimpleNamespace(name="Game Key")
         user_mock = UserModel(id=9, email="guest@domain.com")
 

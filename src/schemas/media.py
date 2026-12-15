@@ -47,7 +47,7 @@ class Media(BaseModel):
         default=None,
         description="Confirmation deadline for pending candidates (e.g. "
         "tag=avatar not yet attached via PUT /me/avatar) — auto-deleted by "
-        "BillingLoop if it passes unconfirmed. Null for regular media.",
+        "the billing expiry worker if it passes unconfirmed. Null for regular media.",
     )
     media: MediaVariant | None = Field(default=None, description="Main file variant")
     thumb: MediaVariant | None = Field(

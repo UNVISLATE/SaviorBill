@@ -318,8 +318,13 @@ async def test_f08_apply_refund_reverses_delivery_credit():
 
     session.scalar = AsyncMock(return_value=usvc)
     session.get = AsyncMock(return_value=ServiceModel(id=2, delivery="key"))
+    session.scalars = AsyncMock(
+        return_value=SimpleNamespace(all=lambda: [])
+    )
 
-    with patch("dependencies.payment.lock_account", AsyncMock(return_value=acc)):
+    with patch("dependencies.payment.lock_account", AsyncMock(return_value=acc)), patch(
+        "services.trigger_events.enqueue_trigger_event", AsyncMock()
+    ):
         await mngr._apply_refund(payment, {"ok": True, "refunded": True})
 
     assert payment.status == PayStatus.REFUNDED

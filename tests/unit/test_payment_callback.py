@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from starlette.requests import Request
@@ -71,8 +72,109 @@ async def test_commit_failure_releases_callback_dedup_key(monkeypatch):
     request = SimpleNamespace(client=SimpleNamespace(host="203.0.113.10"))
 
     with pytest.raises(RuntimeError, match="db down"):
-        await payment_module.payment_callback(
-            "demo", request, svc, SimpleNamespace(), vk
-        )
+        await payment_module.payment_callback("demo", request, svc, vk)
 
     vk.delete.assert_awaited_once_with("idem:pay:callback:demo:ext-1:paid")
+
+
+@pytest.mark.asyncio
+async def test_callback_runs_lua_without_db_lock_and_enqueues_failed_outbox(monkeypatch):
+    from dependencies.payment import PayMngr
+    from enums import PayStatus, PayTarget
+    from models.user_payments import UserPaymentsModel
+
+    order: list[str] = []
+    session = AsyncMock()
+    session.commit = AsyncMock(side_effect=lambda: order.append("commit"))
+    payment = UserPaymentsModel(
+        id=30,
+        account_id=1,
+        provider="demo",
+        amount=Decimal("100.00"),
+        currency="RUB",
+        base_amount=Decimal("100.00"),
+        status=PayStatus.PENDING,
+        target=PayTarget.BALANCE,
+        public_data={},
+        private_data={},
+    )
+    mngr = PayMngr(session, bus=MagicMock(), box=MagicMock())
+    mngr._provider = AsyncMock(
+        return_value=SimpleNamespace(slug="demo", script_version=None)
+    )
+    mngr._script = AsyncMock(return_value=(SimpleNamespace(), "cb.lua", 1, None))
+    mngr._secrets = MagicMock(return_value={})
+
+    async def _run(*args, **kwargs):
+        order.append("lua")
+        return {"private": {"ok": True, "failed": True, "payment_id": 30}}
+
+    mngr.runner.run_payment = _run
+    mngr._locate = AsyncMock(return_value=payment)
+    outbox = AsyncMock()
+    monkeypatch.setattr("services.trigger_events.enqueue_trigger_event", outbox)
+    req = SimpleNamespace(method="POST", ip="1.2.3.4", headers={}, query={}, body={})
+
+    await mngr.callback("demo", req)
+
+    assert order == ["commit", "lua"]
+    assert payment.status == PayStatus.FAILED
+    outbox.assert_awaited_once()
+    assert outbox.await_args.args[1] == "payment.failed"
+
+
+@pytest.mark.asyncio
+async def test_callback_paid_balance_credits_once_and_enqueues_paid_outbox(monkeypatch):
+    from dependencies.payment import PayMngr
+    from enums import PayStatus, PayTarget
+    from models.user_payments import UserPaymentsModel
+
+    order: list[str] = []
+    session = AsyncMock()
+    session.commit = AsyncMock(side_effect=lambda: order.append("commit"))
+    acc = SimpleNamespace(
+        id=1,
+        login="u1",
+        balance=Decimal("0"),
+        bonus_balance=Decimal("0"),
+    )
+    payment = UserPaymentsModel(
+        id=31,
+        account_id=1,
+        provider="demo",
+        amount=Decimal("100.00"),
+        currency="RUB",
+        base_amount=Decimal("100.00"),
+        status=PayStatus.PENDING,
+        target=PayTarget.BALANCE,
+        public_data={},
+        private_data={},
+    )
+    mngr = PayMngr(session, bus=MagicMock(), box=MagicMock())
+    mngr._provider = AsyncMock(
+        return_value=SimpleNamespace(slug="demo", script_version=None)
+    )
+    mngr._script = AsyncMock(return_value=(SimpleNamespace(), "cb.lua", 1, None))
+    mngr._secrets = MagicMock(return_value={})
+    mngr._credited_amount = AsyncMock(return_value=Decimal("100.00"))
+
+    async def _run(*args, **kwargs):
+        order.append("lua")
+        return {"private": {"ok": True, "paid": True, "payment_id": 31}}
+
+    mngr.runner.run_payment = _run
+    mngr._locate = AsyncMock(return_value=payment)
+    monkeypatch.setattr(
+        "dependencies.payment.lock_account", AsyncMock(return_value=acc)
+    )
+    outbox = AsyncMock()
+    monkeypatch.setattr("services.trigger_events.enqueue_trigger_event", outbox)
+    req = SimpleNamespace(method="POST", ip="1.2.3.4", headers={}, query={}, body={})
+
+    await mngr.callback("demo", req)
+
+    assert order == ["commit", "lua"]
+    assert payment.status == PayStatus.PAID
+    assert acc.balance == Decimal("100.00")
+    outbox.assert_awaited_once()
+    assert outbox.await_args.args[1] == "payment.paid"

@@ -58,7 +58,9 @@ async def test_user_can_inventory_and_revoke_opaque_current_session(http, new_us
         f"/api/v1/user/me/sessions/{session['session_id']}", headers=headers
     )
     assert r.status_code == 204
-    assert (await http.get("/api/v1/user/me/sessions", headers=headers)).json() == []
+    # Revoked session must be rejected immediately on REST (not only refresh).
+    revoked = await http.get("/api/v1/user/me/sessions", headers=headers)
+    assert revoked.status_code == 401, revoked.text
 
 
 async def test_duplicate_register_conflict(http, new_user):

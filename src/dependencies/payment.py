@@ -19,7 +19,16 @@ from dependencies.sec import make_secbox
 from dependencies.settings import SystemSettingsMngr, get_settings_mngr
 from dependencies.triggers import get_dispatcher
 from dependencies.usersvc import UserServicesMngr
-from enums import PayAction, PayStatus, PayTarget, UsvcStatus
+from enums import (
+    Delivery,
+    OperationKind,
+    OperationStatus,
+    PayAction,
+    PayStatus,
+    PayTarget,
+    ServiceAction,
+    UsvcStatus,
+)
 from lifecycle.triggers import TriggerDispatcher, TriggerEvent
 from models.payment_providers import PaymentProvidersModel, PaymentProvidersMngr
 from models.promo_codes import PromoCodesModel
@@ -34,7 +43,14 @@ from lua.schemas import LuaRequest
 from services.account import lock_account
 from services.audit import audit
 from services.fx import FxRates
+from services.operations import (
+    cancel_active_operations,
+    create_operation,
+    enqueue_operation_task,
+)
 from services.scheduler_outbox import (
+    cancel_apply_config,
+    cancel_auto_renew,
     cancel_promo_reservation_expire,
     cancel_service_expire,
     schedule_delivery,
@@ -145,7 +161,7 @@ class PayMngr:
         return not supported or action in supported
 
     # --- инициализация платежа -------------------------------------------
-    async def create(
+    async def create_pending(
         self,
         acc: UserModel,
         amount: Decimal,
@@ -155,18 +171,20 @@ class PayMngr:
         user_svc_id: int | None = None,
         currency: str | None = None,
         amount_in_payment_currency: bool = False,
-        return_url: str | None = None,
     ) -> UserPaymentsModel:
-        """Создать платёж и запустить скрипт (action=create) за ссылкой оплаты."""
+        """Проверить провайдера/валюту/комиссию и создать платёж ``pending``.
+
+        Сеть/Lua здесь не вызываются: ссылка оплаты и ``external_id`` будут
+        заполнены фоновым обработчиком ``payment.create``.
+        """
         if amount is None or amount <= Decimal("0"):
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST, "payment amount must be greater than zero"
             )
         prov = await self._provider(provider_slug)
-        script, filename, script_version, script_sha256 = await self._script(
+        _script, _filename, script_version, _sha = await self._script(
             prov, PayAction.CREATE
         )
-        secrets = self._secrets(prov)
 
         base_currency = (await self.fx.base_currency()) if self.fx else "RUB"
         prov_currencies = [prov.currency] + [
@@ -254,7 +272,35 @@ class PayMngr:
         )
         self.s.add(payment)
         await self.s.flush()
+        return payment
 
+    async def create(
+        self,
+        acc: UserModel,
+        amount: Decimal,
+        provider_slug: str,
+        *,
+        target: str = PayTarget.BALANCE,
+        user_svc_id: int | None = None,
+        currency: str | None = None,
+        amount_in_payment_currency: bool = False,
+        return_url: str | None = None,
+    ) -> UserPaymentsModel:
+        """Создать платёж и сразу выполнить Lua ``create`` (legacy/синхронный путь)."""
+        payment = await self.create_pending(
+            acc,
+            amount,
+            provider_slug,
+            target=target,
+            user_svc_id=user_svc_id,
+            currency=currency,
+            amount_in_payment_currency=amount_in_payment_currency,
+        )
+        prov = await self._provider(provider_slug)
+        script, filename, script_version, script_sha256 = await self._script(
+            prov, PayAction.CREATE
+        )
+        secrets = self._secrets(prov)
         try:
             res = await self.runner.run_payment(
                 script,
@@ -322,19 +368,23 @@ class PayMngr:
         script, filename, script_version, script_sha256 = await self._script(
             prov, PayAction.CALLBACK
         )
+        secrets = self._secrets(prov)
+        await self.s.commit()
         res = await self.runner.run_payment(
             script,
             PayAction.CALLBACK,
             _blank_account(),
             _blank_payment(prov.slug),
             prov,
-            self._secrets(prov),
+            secrets,
             request=request,
             filename=filename,
             version=script_version,
             requested_version=prov.script_version,
             script_sha256=script_sha256,
         )
+        # Закрываем read-транзакцию до вызова LuaWorker: сеть не должна
+        # удерживать соединение/локи БД.
         priv = res.get("private") or {}
 
         if not priv.get("ok"):
@@ -374,7 +424,7 @@ class PayMngr:
             else:
                 return payment  # идемпотентность
         elif priv.get("paid"):
-            await self._settle(payment, priv)
+            await self._settle(payment, priv, commit=False)
             transitioned = payment.status in (PayStatus.PAID, PayStatus.REVIEW)
         elif priv.get("failed"):
             payment.status = PayStatus.FAILED
@@ -461,7 +511,7 @@ class PayMngr:
             return payment
 
         if priv.get("ok") and priv.get("paid"):
-            await self._settle(payment, priv)
+            await self._settle(payment, priv, commit=False)
         elif priv.get("ok") and priv.get("failed"):
             payment.status = PayStatus.FAILED
             await self._release_promo_reservation(payment)
@@ -506,6 +556,12 @@ class PayMngr:
             return
         usvc.status = UsvcStatus.CANCELLED
         usvc.error = "payment_unpaid"
+        await cancel_active_operations(
+            self.s,
+            target_type="user_service",
+            target_id=usvc.id,
+            error_code="payment_unpaid",
+        )
         from models.service_keys import ServiceKeysMngr
 
         await ServiceKeysMngr(self.s, self.box).release_for_order(usvc.id)
@@ -631,17 +687,15 @@ class PayMngr:
         await self.s.flush()
         return payment
 
-    async def _fire_payment_trigger(self, payment: UserPaymentsModel, event: str) -> None:
-        if self.dispatcher is None:
-            return
-        from models.user import UserModel
+    async def _fire_payment_trigger(self, payment: UserPaymentsModel, event) -> None:
+        from services.trigger_events import enqueue_trigger_event
+
         acc = await self.s.get(UserModel, payment.account_id)
-        email = acc.email if acc else None
         base = {
             "user": {
                 "id": getattr(acc, "id", None),
                 "login": getattr(acc, "login", None),
-                "email": email,
+                "email": getattr(acc, "email", None),
             },
             "payment": {
                 "id": payment.id,
@@ -651,7 +705,13 @@ class PayMngr:
                 "status": payment.status,
             },
         }
-        await self.dispatcher.fire(event, base)
+        event_name = str(event)
+        await enqueue_trigger_event(
+            self.s,
+            event_name,
+            base,
+            event_id=f"payment:{payment.id}:{event_name}",
+        )
 
     async def _rollback_promo(
         self,
@@ -780,6 +840,12 @@ class PayMngr:
                 .with_for_update()
             )
             if usvc is not None:
+                await cancel_active_operations(
+                    self.s,
+                    target_type="user_service",
+                    target_id=usvc.id,
+                    error_code="payment_refunded",
+                )
                 service = await self.s.get(ServiceModel, usvc.service_id)
                 if service is not None and acc is not None:
                     credit = (usvc.private_data or {}).get("delivery_credit") or {}
@@ -800,11 +866,23 @@ class PayMngr:
                                 "shortfall": str(shortfall),
                             },
                         }
-                    await UserServicesMngr(self.s, self.bus, self.box, dispatcher=self.dispatcher).revoke(
-                        usvc, service, acc
-                    )
+                    if service.delivery == Delivery.LUA and usvc.status != UsvcStatus.CANCELLED:
+                        await self._enqueue_refund_service_operation(
+                            OperationKind.SERVICE_ACTION,
+                            usvc,
+                            {
+                                "action": ServiceAction.STOP,
+                                "post_status": UsvcStatus.CANCELLED,
+                                "source": "refund",
+                                "payment_id": payment.id,
+                            },
+                        )
+                    if usvc.status != UsvcStatus.CANCELLED:
+                        usvc.status = UsvcStatus.CANCELLED
                     await self._rollback_promo(payment, usvc)
                     await cancel_service_expire(self.s, usvc.id)
+                    await cancel_auto_renew(self.s, usvc.id)
+                    await cancel_apply_config(self.s, usvc.id)
         elif payment.target == PayTarget.RENEW and payment.user_svc_id:
             acc = await lock_account(self.s, payment.account_id)
             usvc = await self.s.scalar(
@@ -818,13 +896,25 @@ class PayMngr:
                 usvc.expires_at = usvc.expires_at - timedelta(seconds=period)
                 service = await self.s.get(ServiceModel, usvc.service_id)
                 if usvc.expires_at <= utc_now():
-                    if service is not None and acc is not None:
-                        await UserServicesMngr(
-                            self.s, self.bus, self.box, dispatcher=self.dispatcher
-                        ).expire(usvc, service, acc)
-                    else:
-                        usvc.status = UsvcStatus.EXPIRED
+                    if (
+                        service is not None
+                        and acc is not None
+                        and service.delivery == Delivery.LUA
+                        and usvc.status not in (UsvcStatus.EXPIRED, UsvcStatus.CANCELLED)
+                    ):
+                        await self._enqueue_refund_service_operation(
+                            OperationKind.SERVICE_ACTION,
+                            usvc,
+                            {
+                                "action": ServiceAction.STOP,
+                                "post_status": UsvcStatus.EXPIRED,
+                                "source": "refund",
+                                "payment_id": payment.id,
+                            },
+                        )
+                    usvc.status = UsvcStatus.EXPIRED
                     await cancel_service_expire(self.s, usvc.id)
+                    await cancel_auto_renew(self.s, usvc.id)
                 else:
                     await schedule_service_expire(self.s, usvc.id, usvc.expires_at)
             if usvc is not None:
@@ -846,26 +936,23 @@ class PayMngr:
                     else usvc.price
                 )
                 service = await self.s.get(ServiceModel, usvc.service_id)
-                if service is not None and acc is not None and isinstance(old_cfg, dict):
-                    try:
-                        await UserServicesMngr(
-                            self.s, self.bus, self.box, dispatcher=self.dispatcher
-                        ).apply_upgrade(
-                            usvc,
-                            service,
-                            acc,
-                            new_config=old_cfg,
-                            new_price=old_price,
-                        )
-                    except Exception as exc:  # noqa: BLE001 — refund уже подтверждён провайдером
-                        await audit(
-                            self.s,
-                            action="payment.refund_upgrade_revert_failed",
-                            target_type="payment",
-                            target_id=payment.id,
-                            result="warn",
-                            meta={"order_id": usvc.id, "error": str(exc)[:256]},
-                        )
+                if service is not None and isinstance(old_cfg, dict):
+                    scheduled = await self._enqueue_refund_service_operation(
+                        OperationKind.SERVICE_UPGRADE,
+                        usvc,
+                        {
+                            "source": "refund",
+                            "payment_id": payment.id,
+                            "new_config": old_cfg,
+                            "new_price": str(old_price),
+                            "old_config": dict(usvc.order_config or {}),
+                            "old_price": str(usvc.price),
+                            "promocode_id": up_meta.get("promocode_id"),
+                        },
+                    )
+                    if not scheduled:
+                        usvc.order_config = old_cfg
+                        usvc.price = old_price
                 else:
                     usvc.price = old_price
                 await self._rollback_promo(payment, usvc, up_meta.get("promocode_id"))
@@ -918,18 +1005,21 @@ class PayMngr:
             )
 
         await self.s.flush()
-        if self.dispatcher is not None:
-            await self.dispatcher.fire(
-                TriggerEvent.PAYMENT_REFUNDED,
-                {
-                    "payment": {
-                        "id": payment.id,
-                        "account_id": payment.account_id,
-                        "amount": str(payment.amount),
-                        "target": payment.target,
-                    }
-                },
-            )
+        from services.trigger_events import enqueue_trigger_event
+
+        await enqueue_trigger_event(
+            self.s,
+            str(TriggerEvent.PAYMENT_REFUNDED),
+            {
+                "payment": {
+                    "id": payment.id,
+                    "account_id": payment.account_id,
+                    "amount": str(payment.amount),
+                    "target": payment.target,
+                }
+            },
+            event_id=f"payment:{payment.id}:refunded",
+        )
 
     async def _locate(
         self, priv: dict, provider_slug: str, *, for_update: bool = False
@@ -939,7 +1029,10 @@ class PayMngr:
         if pid is not None:
             try:
                 pay = await self.s.get(
-                    UserPaymentsModel, int(pid), with_for_update=for_update
+                    UserPaymentsModel,
+                    int(pid),
+                    with_for_update=for_update,
+                    populate_existing=for_update,
                 )
             except (TypeError, ValueError):
                 return None
@@ -1106,8 +1199,42 @@ class PayMngr:
             payload={"reason": reason},
         )
 
+    async def _enqueue_refund_service_operation(
+        self,
+        kind: str,
+        usvc: UserServicesModel,
+        request_payload: dict,
+    ) -> bool:
+        try:
+            op, created = await create_operation(
+                self.s,
+                account_id=usvc.account_id,
+                actor_id=None,
+                kind=kind,
+                target_type="user_service",
+                target_id=usvc.id,
+                request_payload=request_payload,
+            )
+        except HTTPException as exc:
+            if exc.status_code == status.HTTP_409_CONFLICT:
+                await audit(
+                    self.s,
+                    action="service.refund_operation_conflict",
+                    target_type="user_service",
+                    target_id=usvc.id,
+                    result="warn",
+                    meta={"kind": kind, "reason": str(exc.detail)[:256]},
+                )
+                return False
+            raise
+        if created:
+            await enqueue_operation_task(
+                self.s, op, payload={"user_svc_id": usvc.id}
+            )
+        return True
+
     async def refund_to_balance(
-        self, payment_id: int, *, actor_id: int
+        self, payment_id: int, *, actor_id: int, commit: bool = True
     ) -> UserPaymentsModel:
         """Ручной возврат на внутренний баланс без вызова провайдера.
 
@@ -1166,6 +1293,12 @@ class PayMngr:
             UsvcStatus.EXPIRED,
         ):
             usvc.status = UsvcStatus.CANCELLED
+            await cancel_active_operations(
+                self.s,
+                target_type="user_service",
+                target_id=usvc.id,
+                error_code="payment_refunded_to_balance",
+            )
             await self._rollback_promo(payment, usvc)
 
         payment.status = PayStatus.REFUNDED
@@ -1191,6 +1324,8 @@ class PayMngr:
         )
         await self.s.flush()
         await self._fire_payment_trigger(payment, TriggerEvent.PAYMENT_REFUNDED)
+        if commit:
+            await self.s.commit()
         return payment
 
     async def _fulfill(
@@ -1263,17 +1398,7 @@ class PayMngr:
                 "charged_via": "payment",
                 "delivery_payment_id": payment.id,
             }
-            await schedule_delivery(
-                self.s,
-                usvc.id,
-                utc_now(),
-                payload={"via": "payment", "payment_id": payment.id},
-                rearm=False,
-            )
-            payment.private_data = {
-                **(payment.private_data or {}),
-                "fulfilled_payment_id": payment.id,
-            }
+            await self._enqueue_service_delivery(payment, usvc)
         elif payment.target == PayTarget.RENEW and payment.user_svc_id:
             usvc = await self.s.scalar(
                 select(UserServicesModel)
@@ -1291,7 +1416,6 @@ class PayMngr:
                     payment, acc, credited, reason="renew_catalog_service_not_found"
                 )
                 return
-            usvc._current_payment_id = payment.id
             renew_meta = (payment.private_data or {}).get("renew") or {}
             promo_id = renew_meta.get("promocode_id")
             if promo_id:
@@ -1306,18 +1430,24 @@ class PayMngr:
                     await self._queue_payment_review(payment, reason or "promo_failed")
                     return
             period = int(renew_meta.get("period") or getattr(usvc, "duration", 0) or 0)
-            target_config = renew_meta.get("target_config") if renew_meta.get("config_changed") else None
-            if period > 0:
-                await UserServicesMngr(
-                    self.s, self.bus, self.box, dispatcher=self.dispatcher
-                ).apply_renew(
-                    usvc,
-                    service,
-                    acc,
-                    duration=period,
-                    target_config=target_config if isinstance(target_config, dict) else None,
-                    price=Decimal(str(renew_meta.get("price") or usvc.price)),
-                )
+            target_config = (
+                renew_meta.get("target_config")
+                if renew_meta.get("config_changed")
+                else None
+            )
+            request_payload = {
+                "source": "payment",
+                "payment_id": payment.id,
+                "service_id": usvc.service_id,
+                "duration": period,
+                "target_config": target_config if isinstance(target_config, dict) else None,
+                "price": str(renew_meta.get("price") or usvc.price),
+                "promocode_id": promo_id,
+                "config_changed": bool(renew_meta.get("config_changed")),
+            }
+            await self._enqueue_paid_service_operation(
+                payment, usvc, OperationKind.SERVICE_RENEW, request_payload
+            )
         elif payment.target == PayTarget.UPGRADE and payment.user_svc_id:
             usvc = await self.s.scalar(
                 select(UserServicesModel)
@@ -1335,7 +1465,6 @@ class PayMngr:
                     payment, acc, credited, reason="upgrade_catalog_service_not_found"
                 )
                 return
-            usvc._current_payment_id = payment.id
             up_meta = (payment.private_data or {}).get("upgrade") or {}
             promo_id = up_meta.get("promocode_id")
             if promo_id:
@@ -1350,11 +1479,21 @@ class PayMngr:
                     await self._queue_payment_review(payment, reason or "promo_failed")
                     return
             new_cfg = up_meta.get("new_config")
-            new_price = Decimal(str(up_meta.get("new_price") or usvc.price))
-            if isinstance(new_cfg, dict):
-                await UserServicesMngr(
-                    self.s, self.bus, self.box, dispatcher=self.dispatcher
-                ).apply_upgrade(usvc, service, acc, new_config=new_cfg, new_price=new_price)
+            if not isinstance(new_cfg, dict):
+                return
+            request_payload = {
+                "source": "payment",
+                "payment_id": payment.id,
+                "service_id": usvc.service_id,
+                "new_config": new_cfg,
+                "new_price": str(up_meta.get("new_price") or usvc.price),
+                "old_config": up_meta.get("old_config"),
+                "old_price": str(up_meta.get("old_price") or usvc.price),
+                "promocode_id": promo_id,
+            }
+            await self._enqueue_paid_service_operation(
+                payment, usvc, OperationKind.SERVICE_UPGRADE, request_payload
+            )
         else:
             if payment.target in (PayTarget.SERVICE, PayTarget.RENEW, PayTarget.UPGRADE):
                 await self._handle_missing_service(
@@ -1364,6 +1503,114 @@ class PayMngr:
             # пополнение баланса
             if acc is not None:
                 acc.balance += credited
+
+    async def _enqueue_service_delivery(
+        self,
+        payment: UserPaymentsModel,
+        usvc: UserServicesModel,
+    ) -> None:
+        """Создать операцию выдачи и поставить svc_deliver в outbox."""
+        try:
+            op, created = await create_operation(
+                self.s,
+                account_id=payment.account_id,
+                actor_id=None,
+                kind=OperationKind.SERVICE_CREATE,
+                target_type="user_service",
+                target_id=usvc.id,
+                request_payload={
+                    "via": "payment",
+                    "payment_id": payment.id,
+                    "service_id": usvc.service_id,
+                },
+            )
+        except HTTPException as exc:
+            if exc.status_code == status.HTTP_409_CONFLICT:
+                await self._queue_operation_conflict(
+                    payment, usvc, str(exc.detail)
+                )
+                return
+            raise
+        if created:
+            await schedule_delivery(
+                self.s,
+                usvc.id,
+                utc_now(),
+                payload={
+                    "via": "payment",
+                    "payment_id": payment.id,
+                    "operation_id": op.id,
+                },
+                rearm=False,
+            )
+        payment.private_data = {
+            **(payment.private_data or {}),
+            "fulfilled_payment_id": payment.id,
+            "fulfill_operation_id": op.id,
+        }
+
+    async def _queue_operation_conflict(
+        self,
+        payment: UserPaymentsModel,
+        usvc: UserServicesModel,
+        detail: str,
+    ) -> None:
+        payment.status = PayStatus.REVIEW
+        payment.paid_at = None
+        payment.private_data = {
+            **(payment.private_data or {}),
+            "review_reason": "operation_conflict",
+            "operation_conflict": detail[:256],
+        }
+        await self._queue_payment_review(payment, "operation_conflict")
+        await audit(
+            self.s,
+            action="payment.fulfillment_operation_conflict",
+            target_type="payment",
+            target_id=payment.id,
+            result="warn",
+            meta={"target": str(payment.target), "user_svc_id": usvc.id},
+        )
+
+    async def _enqueue_paid_service_operation(
+        self,
+        payment: UserPaymentsModel,
+        usvc: UserServicesModel,
+        kind: str,
+        request_payload: dict,
+    ) -> None:
+        """Создать операцию renew/upgrade, оплаченную провайдером, и outbox-задачу."""
+        try:
+            op, created = await create_operation(
+                self.s,
+                account_id=payment.account_id,
+                actor_id=None,
+                kind=kind,
+                target_type="user_service",
+                target_id=usvc.id,
+                request_payload=request_payload,
+            )
+        except HTTPException as exc:
+            if exc.status_code == status.HTTP_409_CONFLICT:
+                await self._queue_operation_conflict(
+                    payment, usvc, str(exc.detail)
+                )
+                return
+            raise
+        if created:
+            await enqueue_operation_task(
+                self.s,
+                op,
+                payload={
+                    "payment_id": payment.id,
+                    "user_svc_id": usvc.id,
+                },
+            )
+        payment.private_data = {
+            **(payment.private_data or {}),
+            "fulfill_operation_id": op.id,
+            "fulfilled_payment_id": payment.id,
+        }
 
     async def _resume_fulfillment(self, payment: UserPaymentsModel) -> None:
         """Повторно выполнить выдачу для PAID-платежа без маркера завершения."""
@@ -1408,7 +1655,9 @@ class PayMngr:
                 "fulfilled_payment_id": payment.id,
             }
 
-    async def _settle(self, payment: UserPaymentsModel, priv: dict) -> None:
+    async def _settle(
+        self, payment: UserPaymentsModel, priv: dict, *, commit: bool = True
+    ) -> None:
         """Провести успешный платёж: баланс или выдача оплаченной услуги."""
         if priv.get("external_id"):
             payment.external_id = str(priv["external_id"])
@@ -1494,18 +1743,6 @@ class PayMngr:
         acc = await lock_account(self.s, payment.account_id)
         credited = await self._credited_amount(payment, actual_paid=actual_paid)
 
-        # Для target=service оплата и outbox должны коммититься атомарно:
-        # иначе возможен PAID без задачи доставки.
-        if payment.target == PayTarget.SERVICE:
-            await self._fulfill(payment, acc, credited)
-            if payment.status == PayStatus.PAID:
-                payment.private_data = {
-                    **(payment.private_data or {}),
-                    "fulfilled_payment_id": payment.id,
-                }
-            await self.s.commit()
-            return
-
         # Пополнение баланса: начисление и commit строго в одной транзакции под
         # lock_account FOR UPDATE. Иначе повторный коммит отпускает блокировку,
         # и параллельное списание теряет начисление (lost update).
@@ -1516,63 +1753,24 @@ class PayMngr:
                 **(payment.private_data or {}),
                 "fulfilled_payment_id": payment.id,
             }
+            await self._fire_payment_trigger(payment, TriggerEvent.PAYMENT_PAID)
             await self.s.flush()
-            await self.s.commit()
+            if commit:
+                await self.s.commit()
             return
 
-        # Для renew/upgrade фиксируем оплату до Lua, чтобы ошибка выдачи не
-        # откатывала подтверждение провайдера.
-        await self.s.commit()
-        try:
-            await self._fulfill(payment, acc, credited)
-        except Exception as exc:  # noqa: BLE001 — PAID уже подтверждён провайдером
-            usvc = None
-            if payment.user_svc_id:
-                usvc = await self.s.get(UserServicesModel, payment.user_svc_id)
-            if usvc is not None and usvc.status not in (
-                UsvcStatus.ACTIVE,
-                UsvcStatus.CANCELLED,
-                UsvcStatus.EXPIRED,
-            ):
-                usvc.status = UsvcStatus.FAILED
-                usvc.error = str(exc)[:512]
-                await schedule_delivery_retry(self.s, usvc.id, utc_now())
-            payment.status = PayStatus.REVIEW
-            payment.private_data = {
-                **(payment.private_data or {}),
-                "review_reason": "fulfillment_error",
-                "fulfillment_error": str(exc)[:512],
-            }
-            await audit(
-                self.s,
-                action="payment.fulfillment_error",
-                target_type="payment",
-                target_id=payment.id,
-                result="warn",
-                meta={"target": str(payment.target), "error": str(exc)[:256]},
-            )
-            from models.admin_tasks import AdminTasksMngr
-
-            await AdminTasksMngr(self.s, vk=(self.bus.vk if self.bus else None)).open(
-                task_type="payment_fulfillment_error",
-                ref_type="payment",
-                ref_id=payment.id,
-                severity="critical",
-                required_perm="purchases.refund",
-                last_error=str(exc)[:512],
-                payload={
-                    "target": str(payment.target),
-                    "user_svc_id": payment.user_svc_id,
-                },
-            )
-            await self.s.commit()
-            return
+        # service/renew/upgrade: в той же транзакции создаётся заказ/операция
+        # и outbox-задача; Lua-вызовов под этой транзакцией нет.
+        await self._fulfill(payment, acc, credited)
         if payment.status == PayStatus.PAID:
             payment.private_data = {
                 **(payment.private_data or {}),
                 "fulfilled_payment_id": payment.id,
             }
-        await self.s.commit()
+            await self._fire_payment_trigger(payment, TriggerEvent.PAYMENT_PAID)
+        await self.s.flush()
+        if commit:
+            await self.s.commit()
 
     async def _credited_amount(
         self, payment: UserPaymentsModel, actual_paid: Decimal | None = None

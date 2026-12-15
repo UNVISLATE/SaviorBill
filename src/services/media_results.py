@@ -25,8 +25,8 @@ from datetime import timedelta
 
 log = logging.getLogger("saviorbill.media")
 
-# Тот же префикс, что и ``billing_loop._MED`` — общая ZSET-очередь биллинга,
-# один "словарь" префиксов на всю систему (см. billing_loop.py).
+# Префикс dedup/ref-ключей медиа-задач; вместе с ``med:`` используется
+# scheduler outbox (``scheduled_tasks``).
 _MED_PREFIX = "med:"
 
 
@@ -228,7 +228,7 @@ class MediaResults:
                 expires_at = None
                 if tag == "avatar" and kind == "image" and status_ == "ready":
                     # Кандидат аватарки: не подтвердят через PUT /me/avatar в
-                    # течение дедлайна — авто-удалит BillingLoop (см.
+                    # течение дедлайна — авто-удалит фоновая задача med_expire (см.
                     # , слот квоты не должен вечно занимать
                     # брошенную попытку подбора фото).
                     settings = SystemSettingsMngr(

@@ -205,7 +205,9 @@ class TriggerDispatcher:
             log.exception("Trigger anti-loop: error checking rate limit for '%s'", event)
         return True
 
-    async def fire(self, event: str, ctx: dict, *, rows=None) -> int:
+    async def fire(
+        self, event: str, ctx: dict, *, rows=None, raise_on_failure: bool = False
+    ) -> int:
         """Execute all matching triggers for the domain event.
 
         :arg event: domain event name.
@@ -242,7 +244,11 @@ class TriggerDispatcher:
         token = _trigger_depth.set(depth + 1)
         try:
             return await self._fire_internal(
-                event, ctx, rows=rows, in_process=in_process
+                event,
+                ctx,
+                rows=rows,
+                in_process=in_process,
+                raise_on_failure=raise_on_failure,
             )
         finally:
             _trigger_depth.reset(token)
@@ -254,6 +260,7 @@ class TriggerDispatcher:
         *,
         rows=None,
         in_process=None,
+        raise_on_failure: bool = False,
     ) -> int:
         if rows is None:
             try:
@@ -274,14 +281,25 @@ class TriggerDispatcher:
             except Exception:  # noqa: BLE001
                 log.exception("Trigger: failed to read triggers.max_retries")
 
+        # Закрываем read-транзакцию до выполнения действий (Lua/SMTP), чтобы
+        # триггеры не удерживали DB-соединение на время сетевых вызовов.
+        session = getattr(self.triggers, "s", None)
+        if session is not None and hasattr(session, "commit"):
+            try:
+                await session.commit()
+            except Exception:  # noqa: BLE001 - не блокируем доставку из-за read-сессии
+                log.debug("trigger: commit read session failed", exc_info=True)
+
         if in_process is None:
             in_process = list(_IN_PROCESS_SUBSCRIBERS.get(event, []))
+        failed = 0
         for sub_handler in in_process:
             try:
                 res = sub_handler(ctx)
                 if inspect.isawaitable(res):
                     await res
             except Exception as exc:  # noqa: BLE001
+                failed += 1
                 log.exception("Trigger: in-process plugin subscriber %r failed for event '%s': %s", sub_handler, event, exc)
 
         done = 0
@@ -333,6 +351,7 @@ class TriggerDispatcher:
             if ok:
                 done += 1
             else:
+                failed += 1
                 trigger_failures_total.labels(event=event, action=trig.action).inc()
                 log.error(
                     "Trigger #%s (%s/%s): all %s attempts exhausted: %s",
@@ -342,6 +361,10 @@ class TriggerDispatcher:
                     max_retries,
                     last_error,
                 )
+        if raise_on_failure and failed > 0:
+            raise RuntimeError(
+                f"trigger delivery failed for event '{event}': {failed} failure(s)"
+            )
         return done
 
 

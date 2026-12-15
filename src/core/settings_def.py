@@ -400,7 +400,7 @@ SETTINGS: tuple[SettingDef, ...] = (
         None,
         type="int",
         group="media",
-        desc="Как часто BillingLoop сам прогоняет очистку осиротевших медиа "
+        desc="Как часто billing сам прогоняет очистку осиротевших медиа "
         "(тот же orphans(), что и ручной POST /admin/media/cleanup)",
     ),
     # Валюта инстанса и конвертация зачислений

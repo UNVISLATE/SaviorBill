@@ -174,6 +174,40 @@ async def publish_operation_updated(
     return await publish_account_event(vk, int(op.account_id), "operation.updated", data)
 
 
+async def cancel_active_operations(
+    session: AsyncSession,
+    *,
+    target_type: str,
+    target_id: int,
+    error_code: str = "target_cancelled",
+    error_message: str | None = None,
+) -> list[OperationModel]:
+    """Завершить активные операции цели как cancelled (например, при отмене заказа)."""
+    rows = list(
+        (
+            await session.scalars(
+                select(OperationModel)
+                .where(
+                    OperationModel.target_type == target_type,
+                    OperationModel.target_id == target_id,
+                    OperationModel.status.in_(ACTIVE_STATUSES),
+                )
+                .with_for_update()
+            )
+        ).all()
+    )
+    for op in rows:
+        finish_operation(
+            op,
+            status=OperationStatus.CANCELLED,
+            error_code=error_code,
+            error_message=error_message,
+        )
+    if rows:
+        await session.flush()
+    return rows
+
+
 async def latest_operation_for_target(
     session: AsyncSession,
     *,
@@ -200,5 +234,6 @@ __all__ = [
     "mark_operation_processing",
     "finish_operation",
     "publish_operation_updated",
+    "cancel_active_operations",
     "latest_operation_for_target",
 ]

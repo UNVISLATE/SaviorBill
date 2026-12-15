@@ -230,13 +230,11 @@ class AppConfig(BaseSettings):
     # освобождается по TTL, платёжным fail/cancel или при погашении.
     PROMO_RESERVATION_TTL_SEC: int = Field(default=3600, ge=60, le=604800)
     # Ключи Valkey для очереди задач и распределённого лока планировщика.
-    BILLING_QUEUE_KEY: str = Field(default="billing:queue")
     BILLING_ATTEMPTS_KEY: str = Field(default="billing:pay_attempts")
     # Предел одновременно обрабатываемых задач за одну итерацию (backpressure).
     BILLING_CONCURRENCY: int = Field(default=4)
     # Dead-letter очередь и предел попыток исполнения задачи биллинга.
     BILLING_QUEUE_DLQ: str = Field(default="billing:queue:dead")
-    BILLING_QUEUE_MAX_ATTEMPTS: int = Field(default=5)
     # Lease на processing-строку scheduled_tasks и reclaim PEL billing-consumer.
     # Короткий lease безопасен: consumer продлевает его heartbeat'ом во время
     # долгих Lua-вызовов, а после kill задача восстанавливается быстрее.

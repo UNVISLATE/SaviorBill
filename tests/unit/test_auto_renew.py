@@ -1,4 +1,4 @@
-"""Unit-тесты Этапа 5: автопродление с баланса (успех и недостаток средств без отключения)."""
+"""Unit tests for auto-renew accept split + scheduling."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from enums import Delivery, PriceType, UsvcStatus
+from enums import Delivery, OperationKind, PriceType, UsvcStatus
 from models.user_services import UserServicesMngr
 from services.billing_executor import BillingExecutor
 from utils.datetime_utils import utc_now
@@ -17,18 +17,8 @@ from utils.datetime_utils import utc_now
 pytestmark = pytest.mark.unit
 
 
-@pytest.mark.asyncio
-async def test_exec_svc_auto_renew_success_and_resets_errors(monkeypatch):
-    acc = SimpleNamespace(
-        id=7,
-        login="u7",
-        balance=Decimal("250.00"),
-        bonus_balance=Decimal("0.00"),
-    )
-    monkeypatch.setattr("services.billing_executor.lock_account", AsyncMock(return_value=acc))
-    monkeypatch.setattr("services.billing_executor.audit", AsyncMock())
-
-    usvc = SimpleNamespace(
+def _usvc():
+    return SimpleNamespace(
         id=31,
         account_id=7,
         service_id=1,
@@ -42,7 +32,10 @@ async def test_exec_svc_auto_renew_success_and_resets_errors(monkeypatch):
         order_config={},
         pending_order_config=None,
     )
-    svc = SimpleNamespace(
+
+
+def _svc():
+    return SimpleNamespace(
         id=1,
         price=Decimal("100.00"),
         duration=86400 * 30,
@@ -53,26 +46,52 @@ async def test_exec_svc_auto_renew_success_and_resets_errors(monkeypatch):
         settings={"allow_early_renew": True, "allow_auto_renew": True},
     )
 
-    class _FakeSession:
-        async def get(self, model, pk, **kw):
-            name = getattr(model, "__name__", "")
-            if name == "UserServicesModel":
-                return usvc
-            if name == "ServiceModel":
-                return svc
-            return None
 
-    renewed = []
+class _FakeSession:
+    def __init__(self, usvc, svc):
+        self.usvc = usvc
+        self.svc = svc
+        self.added = []
+        self.committed = 0
 
-    class _FakeMngr:
-        dispatcher = None
+    async def get(self, model, pk, **kw):
+        name = getattr(model, "__name__", "")
+        if name == "UserServicesModel":
+            return self.usvc
+        if name == "ServiceModel":
+            return self.svc
+        return None
 
-        async def apply_renew(self, u, s, a, *, duration, price=None):
-            renewed.append((u.id, duration))
-            u.expires_at = u.expires_at + timedelta(seconds=duration)
-            if price is not None:
-                u.price = price
+    async def scalar(self, stmt, *args, **kwargs):
+        return None
 
+    def add(self, obj):
+        self.added.append(obj)
+        if type(obj).__name__ == "OperationModel" and getattr(obj, "id", None) is None:
+            obj.id = 100
+
+    async def flush(self):
+        pass
+
+    async def commit(self):
+        self.committed += 1
+
+
+class _SM:
+    def __init__(self, session):
+        self.session = session
+
+    def __call__(self):
+        return self
+
+    async def __aenter__(self):
+        return self.session
+
+    async def __aexit__(self, *args):
+        return False
+
+
+def _executor():
     cfg = SimpleNamespace(
         BILLING_CONCURRENCY=1,
         BILLING_QUEUE_KEY="billing:queue",
@@ -80,15 +99,38 @@ async def test_exec_svc_auto_renew_success_and_resets_errors(monkeypatch):
         SETTINGS_CACHE_TTL=1,
         SECRETS_KEY=None,
     )
-    executor = BillingExecutor(AsyncMock(), cfg)
-    monkeypatch.setattr(executor, "_usvc_mngr", AsyncMock(return_value=_FakeMngr()))
+    return BillingExecutor(AsyncMock(), cfg)
 
-    await executor.exec_svc_auto_renew(_FakeSession(), 31)
+
+@pytest.mark.asyncio
+async def test_exec_svc_auto_renew_split_charges_and_enqueues_operation(monkeypatch):
+    acc = SimpleNamespace(
+        id=7, login="u7", balance=Decimal("250.00"), bonus_balance=Decimal("0.00")
+    )
+    monkeypatch.setattr(
+        "services.billing_executor.lock_account", AsyncMock(return_value=acc)
+    )
+    usvc = _usvc()
+    svc = _svc()
+    session = _FakeSession(usvc, svc)
+    executor = _executor()
+
+    await executor.exec_svc_auto_renew_split(_SM(session), 31)
 
     assert acc.balance == Decimal("150.00")
-    assert renewed == [(31, 86400 * 30)]
-    assert usvc.auto_renew_attempts == 0
-    assert usvc.auto_renew_last_error is None
+    ops = [o for o in session.added if type(o).__name__ == "OperationModel"]
+    assert len(ops) == 1
+    assert ops[0].kind == OperationKind.SERVICE_AUTO_RENEW
+    assert ops[0].target_id == 31
+    assert ops[0].request_payload["source"] == "balance"
+    assert ops[0].request_payload["charged_balance"] == "100.00"
+    assert ops[0].request_payload["duration"] == 86400 * 30
+    tasks = [t for t in session.added if type(t).__name__ == "ScheduledTaskModel"]
+    assert any(
+        t.task_kind == "operation" and t.payload.get("operation_id") == 100
+        for t in tasks
+    )
+    assert session.committed == 1
 
 
 @pytest.mark.asyncio
@@ -111,14 +153,15 @@ async def test_auto_renew_not_scheduled_without_early_renew(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_exec_svc_auto_renew_insufficient_balance_keeps_active_and_retries(monkeypatch):
+async def test_exec_svc_auto_renew_split_insufficient_balance_enqueues_failure_event(
+    monkeypatch,
+):
     acc = SimpleNamespace(
-        id=7,
-        login="u7",
-        balance=Decimal("10.00"),
-        bonus_balance=Decimal("0.00"),
+        id=7, login="u7", balance=Decimal("10.00"), bonus_balance=Decimal("0.00")
     )
-    monkeypatch.setattr("services.billing_executor.lock_account", AsyncMock(return_value=acc))
+    monkeypatch.setattr(
+        "services.billing_executor.lock_account", AsyncMock(return_value=acc)
+    )
     monkeypatch.setattr("services.billing_executor.audit", AsyncMock())
 
     retries = []
@@ -128,58 +171,30 @@ async def test_exec_svc_auto_renew_insufficient_balance_keeps_active_and_retries
     )
 
     exp = datetime.now(timezone.utc) + timedelta(hours=20)
-    usvc = SimpleNamespace(
-        id=32,
-        account_id=7,
-        service_id=1,
-        status=UsvcStatus.ACTIVE,
-        auto_renew=True,
-        auto_renew_attempts=0,
-        auto_renew_last_error=None,
-        price=Decimal("100.00"),
-        duration=86400 * 30,
-        expires_at=exp,
-        order_config={},
-        pending_order_config=None,
-    )
-    svc = SimpleNamespace(
-        id=1,
-        price=Decimal("100.00"),
-        duration=86400 * 30,
-        price_type=PriceType.FIXED,
-        pricing_config={},
-        delivery=Delivery.KEY,
-        is_active=True,
-        settings={"allow_early_renew": True, "allow_auto_renew": True},
-    )
+    usvc = _usvc()
+    usvc.expires_at = exp
+    usvc.auto_renew_attempts = 0
+    usvc.auto_renew_last_error = None
+    svc = _svc()
+    session = _FakeSession(usvc, svc)
+    executor = _executor()
 
-    class _FakeSession:
-        async def get(self, model, pk, **kw):
-            name = getattr(model, "__name__", "")
-            if name == "UserServicesModel":
-                return usvc
-            if name == "ServiceModel":
-                return svc
-            return None
-
-    class _FakeMngr:
-        dispatcher = None
-
-    cfg = SimpleNamespace(
-        BILLING_CONCURRENCY=1,
-        BILLING_QUEUE_KEY="billing:queue",
-        BILLING_QUEUE_WINDOW=100,
-        SETTINGS_CACHE_TTL=1,
-        SECRETS_KEY=None,
-    )
-    executor = BillingExecutor(AsyncMock(), cfg)
-    monkeypatch.setattr(executor, "_usvc_mngr", AsyncMock(return_value=_FakeMngr()))
-
-    await executor.exec_svc_auto_renew(_FakeSession(), 32)
+    await executor.exec_svc_auto_renew_split(_SM(session), 31)
 
     assert usvc.status == UsvcStatus.ACTIVE
     assert usvc.auto_renew_last_error == "insufficient_balance"
     assert usvc.auto_renew_attempts == 1
+    assert acc.balance == Decimal("10.00")
     assert len(retries) == 1
-    assert retries[0][0] == 32
+    assert retries[0][0] == 31
     assert retries[0][1] == exp - timedelta(hours=1)
+    tasks = [t for t in session.added if type(t).__name__ == "ScheduledTaskModel"]
+    assert any(
+        t.task_kind == "trigger_event"
+        and t.payload.get("event") == "service.auto_renew.failed"
+        for t in tasks
+    )
+    assert not any(
+        type(o).__name__ == "OperationModel" for o in session.added
+    )
+    assert session.committed == 1

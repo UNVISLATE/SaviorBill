@@ -10,7 +10,7 @@
 --   public   — данные для клиента (API);
 --   private  — внутренние данные (только система);
 --   private.state      — новое состояние услуги (active/frozen/stopped);
---   private.expires_at  — unix-время истечения (для billing-loop), опционально.
+--   private.expires_at  — unix-время истечения (для фоновой обработки истечения), опционально.
 --
 -- Длительность берётся из service.settings.duration или service.params.duration
 -- (в секундах). Если не задана — услуга бессрочна (expires_at не выставляется).

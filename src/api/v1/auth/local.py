@@ -30,6 +30,7 @@ from security.sec.pwd import (
     verify_pass_async,
 )
 from services.twofa import TotpSvc
+from services.trigger_events import enqueue_trigger_event
 from utils.degrade import VALKEY_ERRORS, note_degraded
 
 
@@ -99,6 +100,12 @@ async def register(
             user_agent=request.headers.get("user-agent"),
             commit_session=False,
         )
+        await enqueue_trigger_event(
+            mngr.s,
+            TriggerEvent.USER_REGISTERED,
+            {"user": {"id": acc.id, "login": acc.login, "email": acc.email}},
+            event_id=f"user:{acc.id}:registered",
+        )
         await mngr.s.commit()
     except IntegrityError:
         # Две параллельные регистрации проходят проверку выше до того, как
@@ -109,11 +116,6 @@ async def register(
         await mngr.s.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "active session limit reached") from None
 
-    # Триггеры регистрации (best-effort, не ломают регистрацию).
-    await triggers.fire(
-        TriggerEvent.USER_REGISTERED,
-        {"user": {"id": acc.id, "login": acc.login, "email": acc.email}},
-    )
     set_auth_cookies(
         response,
         tokens.cfg,

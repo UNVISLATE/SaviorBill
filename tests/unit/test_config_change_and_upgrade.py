@@ -135,8 +135,15 @@ async def test_exec_svc_apply_config_runs_reconfigure_and_swaps(monkeypatch):
     )
     executor = BillingExecutor(AsyncMock(), cfg)
     monkeypatch.setattr(executor, "_usvc_mngr", AsyncMock(return_value=_FakeMngr()))
+    trigger_event = AsyncMock()
+    monkeypatch.setattr(
+        "services.billing_executor.enqueue_trigger_event", trigger_event
+    )
 
     await executor.exec_svc_apply_config(_FakeSession(), 12)
+
+    trigger_event.assert_awaited_once()
+    assert trigger_event.await_args.args[1] == "service.config.applied"
 
     assert len(actions_called) == 1
     assert actions_called[0][0] == ServiceAction.RECONFIGURE

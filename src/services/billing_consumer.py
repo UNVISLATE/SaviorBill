@@ -253,6 +253,10 @@ class BillingTaskConsumer:
             "svc_provision_poll",
             "svc_expire",
             "svc_apply_config",
+            "svc_auto_renew",
+            "pay_recheck",
+            "operation",
+            "trigger_event",
         ):
             return await self._handle_split_task(task_id, msg_version)
 
@@ -353,7 +357,8 @@ class BillingTaskConsumer:
                 return True
             if task.version != msg_version:
                 return True
-            if task.ref_id is None:
+            stored_kind = str(task.task_kind or "")
+            if task.ref_id is None and stored_kind != "trigger_event":
                 return True
             task.status = "processing"
             task.locked_until = utc_now() + timedelta(
@@ -361,8 +366,7 @@ class BillingTaskConsumer:
             )
             task.updated_at = utc_now()
             payload = dict(task.payload or {})
-            ref_id = int(task.ref_id)
-            stored_kind = str(task.task_kind or "")
+            ref_id = int(task.ref_id) if task.ref_id is not None else 0
             await session.commit()
 
         if ref_id is None:
@@ -382,6 +386,17 @@ class BillingTaskConsumer:
                 await self.executor.exec_svc_expire_split(self.sm, ref_id)
             elif stored_kind == "svc_apply_config":
                 await self.executor.exec_svc_apply_config_split(self.sm, ref_id)
+            elif stored_kind == "svc_auto_renew":
+                await self.executor.exec_svc_auto_renew_split(self.sm, ref_id)
+            elif stored_kind == "pay_recheck":
+                await self.executor.exec_pay_recheck_split(self.sm, ref_id)
+            elif stored_kind == "operation":
+                operation_id = payload.get("operation_id")
+                if operation_id is None:
+                    return True
+                await self.executor.exec_operation(self.sm, int(operation_id))
+            elif stored_kind == "trigger_event":
+                await self.executor.exec_trigger_event(self.sm, payload)
             else:
                 return True
         except Exception as exc:  # noqa: BLE001 - unexpected -> retry/dead
@@ -447,9 +462,6 @@ class BillingTaskConsumer:
         if task_kind == "svc_apply_config" and ref_id is not None:
             await self.executor.exec_svc_apply_config(session, ref_id)
             return []
-        if task_kind == "svc_auto_renew" and ref_id is not None:
-            await self.executor.exec_svc_auto_renew(session, ref_id)
-            return []
         if task_kind == "pay_recheck" and ref_id is not None:
             await self.executor.exec_pay_recheck(session, ref_id)
             return []
@@ -474,6 +486,7 @@ class BillingTaskConsumer:
     ) -> bool:
         err_text = f"{type(exc).__name__}: {exc}"[:1000]
         dlq_payload: dict | None = None
+        failed_operation = None
         try:
             async with self.sm() as session:
                 task = await session.scalar(
@@ -499,6 +512,12 @@ class BillingTaskConsumer:
 
                 if task.attempts >= task.max_attempts:
                     task.status = "dead"
+                    payload = dict(getattr(task, "payload", None) or {})
+                    operation_id = payload.get("operation_id")
+                    if operation_id is not None and task.task_kind == "operation":
+                        failed_operation = await self.executor.fail_operation_in_session(
+                            session, int(operation_id), err_text
+                        )
                     dlq_payload = {
                         "task_id": str(task.id),
                         "dedup_key": task.dedup_key or "",
@@ -532,6 +551,10 @@ class BillingTaskConsumer:
             log.exception("billing-consumer: failed to persist failure for task=%s", task_id)
             return False
 
+        if failed_operation is not None:
+            from services.operations import publish_operation_updated
+
+            await publish_operation_updated(self.vk, failed_operation)
         if dlq_payload is not None:
             try:
                 await self.vk.xadd(

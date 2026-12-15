@@ -25,16 +25,16 @@ from dependencies.promo import PromoCodesMngr, get_promo_mngr
 from dependencies.rbac import require_perm
 from dependencies.ratelimit import LimitKind, rate_limit
 from dependencies.sec import make_secbox
-from dependencies.triggers import get_dispatcher
 from dependencies.usersvc import UserServicesMngr, get_usersvc_mngr
 from dependencies.valkey import get_valkey_client
-from enums import UsvcStatus, PromoKind, ServiceAction
+from enums import Delivery, OperationKind, UsvcStatus, PromoKind, ServiceAction
 from lifecycle.notifications import EmailSender
-from lifecycle.triggers import TriggerDispatcher, TriggerEvent
+from lifecycle.triggers import TriggerEvent
 from models.service import ServiceModel
 from models.user import UserModel
 from models.user_services import UserServicesModel
 from schemas.manifest import CustomActionVerify
+from schemas.operations import Operation
 from schemas.orders import (
     OrderCreate,
     Order,
@@ -51,13 +51,16 @@ from services.lifecycle_pricing import assert_renew_allowed, resolve_renew_quote
 from services.pricing import apply_discount_with_floor, assert_promotions_allowed, resolve_service_order
 from services.account_events import publish_account_event
 from services.idempotency_keys import claim_idempotency_key
-from services.scheduler_outbox import (
-    cancel_auto_renew,
-    cancel_service_expire,
-    schedule_delivery,
-    schedule_provision_poll,
-    schedule_service_expire,
+from services.operations import (
+    create_operation,
+    enqueue_operation_task,
+    find_operation_by_idempotency,
+    hash_operation_request,
+    latest_operation_for_target,
+    publish_operation_updated,
 )
+from services.scheduler_outbox import cancel_auto_renew, schedule_delivery
+from services.trigger_events import enqueue_trigger_event
 from services.step_up import request_email_challenge, verify_step_up
 from utils.datetime_utils import utc_now
 from utils.pagination import PageParams, page_params, paginate
@@ -127,6 +130,11 @@ async def get_user_service_by_id(
     )
     if usvc is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "service order not found")
+    op = await latest_operation_for_target(
+        session, target_type="user_service", target_id=usvc.id
+    )
+    if op is not None:
+        usvc._operation_id = op.id
     return Order.from_model(usvc)
 
 
@@ -154,10 +162,10 @@ async def create_service(
     svc_mngr: ServiceMngr = Depends(get_service_mngr),
     usvc_mngr: UserServicesMngr = Depends(get_usersvc_mngr),
     promo_mngr: PromoCodesMngr = Depends(get_promo_mngr),
-    triggers: TriggerDispatcher = Depends(get_dispatcher),
 ) -> Order:
     idem_row = None
     request_hash = None
+    idem_key = None
     if idempotency_key is not None:
         key = idempotency_key.strip()
         if not re.fullmatch(r"[A-Za-z0-9._:-]{8,128}", key):
@@ -165,6 +173,7 @@ async def create_service(
                 status.HTTP_400_BAD_REQUEST,
                 "Idempotency-Key must be 8-128 chars: letters, digits, . _ : -",
             )
+        idem_key = key
         request_hash = hashlib.sha256(
             json.dumps(
                 body.model_dump(mode="json"),
@@ -198,6 +207,14 @@ async def create_service(
                 raise HTTPException(
                     status.HTTP_404_NOT_FOUND, "service order not found"
                 )
+            op = await latest_operation_for_target(
+                usvc_mngr.s,
+                target_type="user_service",
+                target_id=existing_usvc.id,
+                kinds=(OperationKind.SERVICE_CREATE,),
+            )
+            if op is not None:
+                existing_usvc._operation_id = op.id
             response.headers["Location"] = (
                 f"/api/v1/user/services/{existing_usvc.id}"
             )
@@ -248,18 +265,41 @@ async def create_service(
             usvc.id,
             ttl_sec=request.app.state.settings.PROMO_RESERVATION_TTL_SEC,
         )
-    await schedule_delivery(
+    op, created = await create_operation(
         usvc_mngr.s,
-        usvc.id,
-        utc_now(),
-        payload={"via": "balance"},
-        rearm=False,
+        account_id=acc.id,
+        actor_id=acc.id,
+        kind=OperationKind.SERVICE_CREATE,
+        target_type="user_service",
+        target_id=usvc.id,
+        request_payload={"service_id": service.id, "via": "balance"},
+        idempotency_key=idem_key,
+        request_hash=request_hash,
     )
+    if created:
+        await schedule_delivery(
+            usvc_mngr.s,
+            usvc.id,
+            utc_now(),
+            payload={"via": "balance", "operation_id": op.id},
+            rearm=False,
+        )
     if idem_row is not None:
         idem_row.response_order_id = usvc.id
+    await enqueue_trigger_event(
+        usvc_mngr.s,
+        TriggerEvent.ORDER_CREATED,
+        {
+            "order": {"id": usvc.id, "service_id": service.id, "via": "balance"},
+            "user": {"id": acc.id, "login": acc.login},
+        },
+        event_id=f"order:{usvc.id}:created",
+    )
     await usvc_mngr.s.commit()
+    usvc._operation_id = op.id
 
     response.headers["Location"] = f"/api/v1/user/services/{usvc.id}"
+    await publish_operation_updated(request.app.state.valkey, op)
     await publish_account_event(
         request.app.state.valkey,
         acc.id,
@@ -269,19 +309,25 @@ async def create_service(
             "service_id": service.id,
             "status": usvc.status,
             "price": str(usvc.price),
-        },
-    )
-    await triggers.fire(
-        TriggerEvent.ORDER_CREATED,
-        {
-            "order": {"id": usvc.id, "service_id": service.id, "via": "balance"},
-            "user": {"id": acc.id, "login": acc.login},
+            "operation_id": op.id,
         },
     )
     return Order.from_model(usvc)
 
 
 _CUSTOM_ACTION_RE = re.compile(r"^custom\.[a-z][a-z0-9_]{1,31}$")
+
+
+def _normalize_idem_key(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    key = raw.strip()
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{8,128}", key):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Idempotency-Key must be 8-128 chars: letters, digits, . _ : -",
+        )
+    return key
 
 
 def _find_custom_action(service: ServiceModel, action_key: str) -> dict | None:
@@ -337,9 +383,13 @@ async def user_service_action_challenge(
 
 @router.post(
     "/services/{service_id}/action",
-    response_model=Order,
+    response_model=Operation,
+    status_code=status.HTTP_202_ACCEPTED,
     summary="Execute action on user service",
-    description="Performs lifecycle action: stop, start, freeze, unfreeze, delete, or custom.<action>.",
+    description=(
+        "Validates permissions/status/step-up and enqueues async lifecycle action "
+        "(stop, start, freeze, unfreeze, delete, custom.<action>). Returns 202 + operation."
+    ),
     dependencies=[
         Depends(require_perm("user.services.create")),
         Depends(rate_limit("services.action", LimitKind.SENSITIVE, require_auth=True)),
@@ -349,13 +399,41 @@ async def user_service_action(
     service_id: int,
     body: OrderActionRequest,
     request: Request,
+    response: Response,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     acc: UserModel = Depends(get_current_acc),
     usvc_mngr: UserServicesMngr = Depends(get_usersvc_mngr),
     svc_mngr: ServiceMngr = Depends(get_service_mngr),
     vk: valkey.Valkey = Depends(get_valkey_client),
     mail: EmailSender = Depends(get_email_sender),
-    triggers: TriggerDispatcher = Depends(get_dispatcher),
-) -> Order:
+) -> Operation:
+    idem_key = _normalize_idem_key(idempotency_key)
+    action_norm = body.action.strip().lower()
+    req_hash = (
+        hash_operation_request(
+            {"service_id": service_id, "action": action_norm}
+        )
+        if idem_key is not None
+        else None
+    )
+    await lock_account(usvc_mngr.s, acc.id)
+    if idem_key is not None:
+        existing_op = await find_operation_by_idempotency(
+            usvc_mngr.s,
+            account_id=acc.id,
+            kind=OperationKind.SERVICE_ACTION,
+            idempotency_key=idem_key,
+        )
+        if existing_op is not None:
+            if existing_op.request_hash != req_hash:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "Idempotency-Key was already used with a different request",
+                )
+            response.headers["Location"] = (
+                f"/api/v1/user/operations/{existing_op.id}"
+            )
+            return Operation.from_model(existing_op)
     usvc = await usvc_mngr.s.scalar(
         select(UserServicesModel)
         .where(
@@ -363,6 +441,7 @@ async def user_service_action(
             UserServicesModel.account_id == acc.id,
         )
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if usvc is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "service order not found")
@@ -374,8 +453,12 @@ async def user_service_action(
             status.HTTP_409_CONFLICT,
             "service is currently provisioning",
         )
+    if service.delivery != Delivery.LUA:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "lifecycle actions are not supported for key services",
+        )
 
-    action_norm = body.action.strip().lower()
     if action_norm == ServiceAction.RENEW:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
@@ -407,65 +490,54 @@ async def user_service_action(
                 body.verify_code,
                 email_configured=mail.configured,
             )
-
-        usvc = await usvc_mngr.run_action(usvc, service, acc, action_norm)
-        if usvc.status == UsvcStatus.PROVISIONING:
-            poll_cfg = (usvc.private_data or {}).get("_provisioning") or {}
-            interval = int(poll_cfg.get("interval_sec") or 15)
-            from datetime import timedelta
-            from utils.datetime_utils import utc_now
-
-            await schedule_provision_poll(
-                usvc_mngr.s, usvc.id, utc_now() + timedelta(seconds=interval)
+    else:
+        allowed = {
+            ServiceAction.STOP,
+            ServiceAction.START,
+            ServiceAction.FREEZE,
+            ServiceAction.UNFREEZE,
+            ServiceAction.DELETE,
+        }
+        if action_norm not in allowed:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"action '{action_norm}' is not allowed",
             )
-        await audit(
-            usvc_mngr.s,
-            action="service.custom_action",
-            actor_id=acc.id,
-            target_type="user_service",
-            target_id=str(usvc.id),
-            meta={"service_id": service.id, "action_key": action_norm},
-        )
-        await usvc_mngr.s.commit()
-        await triggers.fire(
-            TriggerEvent.SERVICE_CUSTOM_ACTION,
-            {
-                "order": {"id": usvc.id, "service_id": service.id},
-                "action_key": action_norm,
-                "user": {"id": acc.id, "login": acc.login},
-            },
-        )
-        return Order.from_model(usvc)
 
-    allowed = {
-        ServiceAction.STOP,
-        ServiceAction.START,
-        ServiceAction.FREEZE,
-        ServiceAction.UNFREEZE,
-        ServiceAction.DELETE,
-    }
-    if action_norm not in allowed:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            f"action '{action_norm}' is not allowed",
+    op, created = await create_operation(
+        usvc_mngr.s,
+        account_id=acc.id,
+        actor_id=acc.id,
+        kind=OperationKind.SERVICE_ACTION,
+        target_type="user_service",
+        target_id=usvc.id,
+        request_payload={
+            "action": action_norm,
+            "service_id": service.id,
+            "via": "user",
+        },
+        idempotency_key=idem_key,
+        request_hash=req_hash,
+    )
+    if created:
+        await enqueue_operation_task(
+            usvc_mngr.s, op, payload={"user_svc_id": usvc.id}
         )
-    usvc = await usvc_mngr.run_action(usvc, service, acc, action_norm)
-    # Развод stop и freeze: stop управляет только питанием/состоянием без отмены срока,
-    # а freeze/delete приостанавливают/завершают биллинговый таймер.
-    if action_norm in (ServiceAction.FREEZE, ServiceAction.DELETE):
-        await cancel_service_expire(usvc_mngr.s, usvc.id)
-        await cancel_auto_renew(usvc_mngr.s, usvc.id)
-    elif action_norm == ServiceAction.UNFREEZE and usvc.expires_at is not None:
-        await schedule_service_expire(usvc_mngr.s, usvc.id, usvc.expires_at)
-        await usvc_mngr.schedule_auto_renew_if_enabled(usvc, service)
     await usvc_mngr.s.commit()
-    return Order.from_model(usvc)
+    response.headers["Location"] = f"/api/v1/user/operations/{op.id}"
+    await publish_operation_updated(request.app.state.valkey, op)
+    return Operation.from_model(op)
 
 
 @router.post(
     "/services/{service_id}/renew",
-    response_model=Order,
+    response_model=Operation,
+    status_code=status.HTTP_202_ACCEPTED,
     summary="Renew existing user service from balance",
+    description=(
+        "Charges balance under account lock, then enqueues async renewal (Lua runs "
+        "in worker). Returns 202 + operation."
+    ),
     dependencies=[
         Depends(require_perm("user.services.create")),
         Depends(rate_limit("services.renew", LimitKind.SENSITIVE, require_auth=True)),
@@ -474,14 +546,44 @@ async def user_service_action(
 async def renew_user_service(
     service_id: int,
     body: OrderRenewRequest,
+    request: Request,
+    response: Response,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     acc: UserModel = Depends(get_current_acc),
     usvc_mngr: UserServicesMngr = Depends(get_usersvc_mngr),
     svc_mngr: ServiceMngr = Depends(get_service_mngr),
     promo_mngr: PromoCodesMngr = Depends(get_promo_mngr),
-    triggers: TriggerDispatcher = Depends(get_dispatcher),
-) -> Order:
+) -> Operation:
+    idem_key = _normalize_idem_key(idempotency_key)
+    req_hash = (
+        hash_operation_request(
+            {
+                "service_id": service_id,
+                **body.model_dump(mode="json"),
+            }
+        )
+        if idem_key is not None
+        else None
+    )
     # Строгий порядок блокировок: сначала аккаунт, затем услуга.
     await lock_account(usvc_mngr.s, acc.id)
+    if idem_key is not None:
+        existing_op = await find_operation_by_idempotency(
+            usvc_mngr.s,
+            account_id=acc.id,
+            kind=OperationKind.SERVICE_RENEW,
+            idempotency_key=idem_key,
+        )
+        if existing_op is not None:
+            if existing_op.request_hash != req_hash:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "Idempotency-Key was already used with a different request",
+                )
+            response.headers["Location"] = (
+                f"/api/v1/user/operations/{existing_op.id}"
+            )
+            return Operation.from_model(existing_op)
     usvc = await usvc_mngr.s.scalar(
         select(UserServicesModel)
         .where(
@@ -489,6 +591,7 @@ async def renew_user_service(
             UserServicesModel.account_id == acc.id,
         )
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if usvc is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "service order not found")
@@ -535,55 +638,62 @@ async def renew_user_service(
 
     final_price = apply_discount_with_floor(service, quote.resolved, discount)
     settings = dict(service.settings or {})
-    allow_bonus = bool(settings.get("allow_promotions", True))
-    full_bonus_only = bool(settings.get("full_bonus_only", False))
-    UserServicesMngr._charge(
+    charged_bonus, charged_balance = UserServicesMngr._charge(
         acc,
         final_price,
-        allow_bonus=allow_bonus,
-        full_bonus_only=full_bonus_only,
-    )
-
-    await usvc_mngr.apply_renew(
-        usvc,
-        service,
-        acc,
-        duration=quote.duration,
-        target_config=target_config,
-        price=quote.price,
+        allow_bonus=bool(settings.get("allow_promotions", True)),
+        full_bonus_only=bool(settings.get("full_bonus_only", False)),
     )
     if promo is not None:
-        await promo_mngr.record_use(promo, acc, usvc.id)
-    await audit(
-        usvc_mngr.s,
-        action="service.renew",
-        actor_id=acc.id,
-        target_type="user_service",
-        target_id=str(usvc.id),
-        meta={
-            "service_id": service.id,
-            "price": str(final_price),
-            "duration": quote.duration,
-            "config_changed": quote.config_changed,
-        },
-    )
-    await usvc_mngr.s.commit()
-    if target_config is not None and usvc.pending_apply_at is not None:
-        await triggers.fire(
-            TriggerEvent.SERVICE_CONFIG_SCHEDULED,
-            {
-                "order": {"id": usvc.id, "service_id": service.id},
-                "apply_at": usvc.pending_apply_at.isoformat(),
-                "user": {"id": acc.id, "login": acc.login},
-            },
+        await promo_mngr.reserve(
+            promo,
+            acc,
+            usvc.id,
+            ttl_sec=request.app.state.settings.PROMO_RESERVATION_TTL_SEC,
         )
-    return Order.from_model(usvc)
+
+    op, created = await create_operation(
+        usvc_mngr.s,
+        account_id=acc.id,
+        actor_id=acc.id,
+        kind=OperationKind.SERVICE_RENEW,
+        target_type="user_service",
+        target_id=usvc.id,
+        request_payload={
+            "source": "balance",
+            "service_id": service.id,
+            "duration": quote.duration,
+            "price": str(quote.price),
+            "final_price": str(final_price),
+            "target_config": target_config,
+            "config_changed": quote.config_changed,
+            "promocode_id": promo.id if promo is not None else None,
+            "charged_bonus": str(charged_bonus),
+            "charged_balance": str(charged_balance),
+            "via": "user",
+        },
+        idempotency_key=idem_key,
+        request_hash=req_hash,
+    )
+    if created:
+        await enqueue_operation_task(
+            usvc_mngr.s, op, payload={"user_svc_id": usvc.id}
+        )
+    await usvc_mngr.s.commit()
+    response.headers["Location"] = f"/api/v1/user/operations/{op.id}"
+    await publish_operation_updated(request.app.state.valkey, op)
+    return Operation.from_model(op)
 
 
 @router.post(
     "/services/{service_id}/upgrade",
-    response_model=Order,
+    response_model=Operation,
+    status_code=status.HTTP_202_ACCEPTED,
     summary="Instant upgrade of an active user service from balance",
+    description=(
+        "Charges prorated delta under account lock, then enqueues async upgrade. "
+        "Returns 202 + operation."
+    ),
     dependencies=[
         Depends(require_perm("user.services.create")),
         Depends(rate_limit("services.upgrade", LimitKind.SENSITIVE, require_auth=True)),
@@ -592,12 +702,43 @@ async def renew_user_service(
 async def upgrade_user_service(
     service_id: int,
     body: OrderUpgradeRequest,
+    request: Request,
+    response: Response,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     acc: UserModel = Depends(get_current_acc),
     usvc_mngr: UserServicesMngr = Depends(get_usersvc_mngr),
     svc_mngr: ServiceMngr = Depends(get_service_mngr),
     promo_mngr: PromoCodesMngr = Depends(get_promo_mngr),
-) -> Order:
+) -> Operation:
+    idem_key = _normalize_idem_key(idempotency_key)
+    req_hash = (
+        hash_operation_request(
+            {
+                "service_id": service_id,
+                **body.model_dump(mode="json"),
+            }
+        )
+        if idem_key is not None
+        else None
+    )
     await lock_account(usvc_mngr.s, acc.id)
+    if idem_key is not None:
+        existing_op = await find_operation_by_idempotency(
+            usvc_mngr.s,
+            account_id=acc.id,
+            kind=OperationKind.SERVICE_UPGRADE,
+            idempotency_key=idem_key,
+        )
+        if existing_op is not None:
+            if existing_op.request_hash != req_hash:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "Idempotency-Key was already used with a different request",
+                )
+            response.headers["Location"] = (
+                f"/api/v1/user/operations/{existing_op.id}"
+            )
+            return Operation.from_model(existing_op)
     usvc = await usvc_mngr.s.scalar(
         select(UserServicesModel)
         .where(
@@ -605,6 +746,7 @@ async def upgrade_user_service(
             UserServicesModel.account_id == acc.id,
         )
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if usvc is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "service order not found")
@@ -635,29 +777,50 @@ async def upgrade_user_service(
 
     charge_amt = max(Decimal("0.00"), quote.delta_price - discount)
     settings = dict(service.settings or {})
-    UserServicesMngr._charge(
+    charged_bonus, charged_balance = UserServicesMngr._charge(
         acc,
         charge_amt,
         allow_bonus=bool(settings.get("allow_promotions", True)),
         full_bonus_only=bool(settings.get("full_bonus_only", False)),
     )
-
-    new_cfg = {**quote.resolved.order_config, "settings": quote.resolved.effective_settings}
-    await usvc_mngr.apply_upgrade(
-        usvc, service, acc, new_config=new_cfg, new_price=quote.new_price
-    )
     if promo is not None:
-        await promo_mngr.record_use(promo, acc, usvc.id)
-    await audit(
+        await promo_mngr.reserve(
+            promo,
+            acc,
+            usvc.id,
+            ttl_sec=request.app.state.settings.PROMO_RESERVATION_TTL_SEC,
+        )
+    new_cfg = {**quote.resolved.order_config, "settings": quote.resolved.effective_settings}
+    op, created = await create_operation(
         usvc_mngr.s,
-        action="service.upgrade",
+        account_id=acc.id,
         actor_id=acc.id,
+        kind=OperationKind.SERVICE_UPGRADE,
         target_type="user_service",
-        target_id=str(usvc.id),
-        meta={"service_id": service.id, "delta_price": str(charge_amt), "new_price": str(quote.new_price)},
+        target_id=usvc.id,
+        request_payload={
+            "source": "balance",
+            "service_id": service.id,
+            "new_config": new_cfg,
+            "new_price": str(quote.new_price),
+            "old_config": dict(usvc.order_config or {}),
+            "old_price": str(usvc.price),
+            "promocode_id": promo.id if promo is not None else None,
+            "charged_bonus": str(charged_bonus),
+            "charged_balance": str(charged_balance),
+            "via": "user",
+        },
+        idempotency_key=idem_key,
+        request_hash=req_hash,
     )
+    if created:
+        await enqueue_operation_task(
+            usvc_mngr.s, op, payload={"user_svc_id": usvc.id}
+        )
     await usvc_mngr.s.commit()
-    return Order.from_model(usvc)
+    response.headers["Location"] = f"/api/v1/user/operations/{op.id}"
+    await publish_operation_updated(request.app.state.valkey, op)
+    return Operation.from_model(op)
 
 
 @router.patch(

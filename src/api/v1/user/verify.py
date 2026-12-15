@@ -13,6 +13,7 @@ from lifecycle.triggers import TriggerDispatcher, TriggerEvent
 from models.user import UserModel
 from models.user_oauth import UserOauthMngr
 from schemas.auth import Account, EmailVerifyConfirm
+from services.trigger_events import enqueue_trigger_event
 
 router = APIRouter()
 
@@ -63,11 +64,13 @@ async def confirm_email(
     :return: обновлённый профиль аккаунта.
     """
     acc = await svc.confirm_email(acc, body.code)
-    await svc.s.commit()
-    await triggers.fire(
+    await enqueue_trigger_event(
+        svc.s,
         TriggerEvent.USER_VERIFIED,
         {"user": {"id": acc.id, "login": acc.login, "email": acc.email}},
+        event_id=f"user:{acc.id}:verified",
     )
+    await svc.s.commit()
     conns = await UserOauthMngr(svc.s).list_for_account(acc.id)
     return Account.from_account(acc, oauth_providers=[c.provider for c in conns])
 

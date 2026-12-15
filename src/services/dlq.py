@@ -11,7 +11,6 @@ from core.config import AppConfig
 from security.sec.bus_sign import sign_fields
 from telemetry.metrics import dlq_pending
 from utils.datetime_utils import utc_now
-from utils.retry import clear_attempts
 
 log = logging.getLogger("saviorbill.dlq")
 
@@ -135,11 +134,7 @@ class DeadLetters:
                     sign_fields(self.cfg.BUS_SIGNING_KEY, payload),
                 )
             else:
-                member = data.get("member")
-                if not member:
-                    return False
-                await self.vk.zadd(self.cfg.BILLING_QUEUE_KEY, {member: utc_now().timestamp()})
-                await self._clear_billing_attempts(member)
+                return False
         elif spec.kind == "zset":
             member = data.get("member")
             if not member:
@@ -162,12 +157,6 @@ class DeadLetters:
         await self.vk.xdel(spec.dead_key, entry_id)
         log.info("dlq: retried %s entry %s", queue, entry_id)
         return True
-
-    async def _clear_billing_attempts(self, member: str) -> None:
-        """Сбросить счётчик попыток, иначе задача сразу уйдёт обратно в DLQ."""
-        prefix, _, ref = member.partition(":")
-        if prefix == "svc" and ref:
-            await clear_attempts(self.vk, f"svc:action:{ref}")
 
 
 def _s(value) -> str:

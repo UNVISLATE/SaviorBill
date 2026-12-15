@@ -119,6 +119,7 @@ class Payment(BaseModel):
     user_svc_id: int | None = None
     public_data: dict
     payment_url: str | None = None
+    operation_id: int | None = None
     created_at: datetime
 
     @classmethod
@@ -128,7 +129,11 @@ class Payment(BaseModel):
         :arg m: модель платежа.
         :return: схема ответа.
         """
-        return cls.model_validate(m)
+        obj = cls.model_validate(m)
+        op_id = getattr(m, "_operation_id", None)
+        if op_id is not None:
+            obj.operation_id = int(op_id)
+        return obj
 
 
 class PaymentAdmin(Payment):

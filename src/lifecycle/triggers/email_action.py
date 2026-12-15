@@ -36,6 +36,9 @@ class EmailAction(BaseAction):
         tpl = await self.templates.by_id(int(template_id))
         if tpl is None or not tpl.is_active:
             return False
+        session = getattr(self.templates, "s", None)
+        if session is not None:
+            await session.commit()
 
         await self.sender.send_by_template(tpl, str(to), ctx)
         return True

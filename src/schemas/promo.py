@@ -37,6 +37,8 @@ class PromoResult(BaseModel):
     message: str
     bonus_added: Decimal | None = None
     order_id: int | None = None
+    operation_id: int | None = None
+    status: str | None = None
 
 
 class PromoCatalog(BaseModel):

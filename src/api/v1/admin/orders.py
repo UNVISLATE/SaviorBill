@@ -4,27 +4,31 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from dependencies.auth import get_current_acc
 from dependencies.catalog import ServiceMngr, get_service_mngr
 from dependencies.db import get_db_session
 from dependencies.rbac import require_perm
-from dependencies.triggers import get_dispatcher
 from dependencies.usersvc import UserServicesMngr, get_usersvc_mngr
-from enums import UsvcStatus
-from lifecycle.triggers import TriggerDispatcher, TriggerEvent
+from enums import OperationKind, UsvcStatus
+from lifecycle.triggers import TriggerEvent
 from models.user import UserModel
 from models.user_services import UserServicesModel
+from schemas.operations import OperationAdmin
 from schemas.orders import OrderAdmin, OrderGrant
 from schemas.page import Page
 from services.audit import audit
-from services.scheduler_outbox import (
-    schedule_provision_poll,
-    schedule_service_expire,
+from services.operations import (
+    create_operation,
+    enqueue_operation_task,
+    publish_operation_updated,
 )
+from services.scheduler_outbox import schedule_delivery
+from services.trigger_events import enqueue_trigger_event
 from utils.datetime_utils import utc_now
 from utils.pagination import (
     PageParams,
@@ -100,94 +104,135 @@ async def get_order(
 
 @router.post(
     "/{order_id}/action",
-    response_model=OrderAdmin,
+    response_model=OperationAdmin,
+    status_code=status.HTTP_202_ACCEPTED,
     dependencies=[Depends(require_perm("orders.action"))],
     summary="Run lifecycle action on a user service",
+    description="Enqueues async lifecycle action; returns 202 + operation.",
 )
 async def admin_order_action(
     order_id: int,
     body: OrderAdminAction,
     request: Request,
+    response: Response,
     session: AsyncSession = Depends(get_db_session),
     svc_mngr: ServiceMngr = Depends(get_service_mngr),
-    usvc_mngr: UserServicesMngr = Depends(get_usersvc_mngr),
-) -> OrderAdmin:
+    caller: UserModel = Depends(get_current_acc),
+) -> OperationAdmin:
     usvc = await session.scalar(
         select(UserServicesModel)
         .where(UserServicesModel.id == order_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if usvc is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "order not found")
     service = await svc_mngr.by_id(usvc.service_id)
     if service is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "service not found")
-    acc = await session.get(UserModel, usvc.account_id)
-    if acc is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "user not found")
-
-    await usvc_mngr.run_action(usvc, service, acc, body.action)
+    if usvc.status == UsvcStatus.PROVISIONING:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "service is currently provisioning"
+        )
+    if service.delivery != "lua":
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "lifecycle actions are not supported for key services",
+        )
+    op, created = await create_operation(
+        session,
+        account_id=usvc.account_id,
+        actor_id=caller.id,
+        kind=OperationKind.SERVICE_ACTION,
+        target_type="user_service",
+        target_id=usvc.id,
+        request_payload={
+            "action": body.action,
+            "service_id": service.id,
+            "via": "admin",
+        },
+    )
+    if created:
+        await enqueue_operation_task(
+            session, op, payload={"user_svc_id": usvc.id}
+        )
     await audit(
         session,
         action="order.admin_action",
+        actor_id=caller.id,
         target_type="user_service",
         target_id=str(usvc.id),
         ip=request.client.host if request.client else None,
-        meta={"service_id": service.id, "action": body.action},
+        meta={"service_id": service.id, "action": body.action, "operation_id": op.id},
     )
     await session.commit()
-    return OrderAdmin.from_model(usvc)
+    response.headers["Location"] = f"/api/v1/admin/operations/jobs/{op.id}"
+    await publish_operation_updated(request.app.state.valkey, op)
+    return OperationAdmin.from_model(op)
 
 
 @router.post(
     "/{order_id}/retry",
-    response_model=OrderAdmin,
+    response_model=OperationAdmin,
+    status_code=status.HTTP_202_ACCEPTED,
     dependencies=[Depends(require_perm("orders.action"))],
     summary="Retry delivery or provisioning poll",
+    description="Enqueues async retry outbox task; returns 202 + operation.",
 )
 async def admin_order_retry(
     order_id: int,
     request: Request,
+    response: Response,
     session: AsyncSession = Depends(get_db_session),
     svc_mngr: ServiceMngr = Depends(get_service_mngr),
-    usvc_mngr: UserServicesMngr = Depends(get_usersvc_mngr),
-) -> OrderAdmin:
+    caller: UserModel = Depends(get_current_acc),
+) -> OperationAdmin:
     usvc = await session.scalar(
         select(UserServicesModel)
         .where(UserServicesModel.id == order_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if usvc is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "order not found")
     service = await svc_mngr.by_id(usvc.service_id)
     if service is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "service not found")
-    acc = await session.get(UserModel, usvc.account_id)
-    if acc is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "user not found")
-
-    if usvc.status == UsvcStatus.PROVISIONING:
-        await schedule_provision_poll(session, usvc.id, utc_now())
-        result = "provision_poll"
-    elif usvc.status == UsvcStatus.FAILED:
-        await usvc_mngr.deliver(usvc, service, acc)
-        result = f"delivery:{usvc.status}"
-    else:
+    if usvc.status not in (UsvcStatus.PROVISIONING, UsvcStatus.FAILED):
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "retry is only possible for failed or provisioning services",
         )
-
+    op, created = await create_operation(
+        session,
+        account_id=usvc.account_id,
+        actor_id=caller.id,
+        kind=OperationKind.SERVICE_RETRY,
+        target_type="user_service",
+        target_id=usvc.id,
+        request_payload={
+            "service_id": service.id,
+            "source_status": usvc.status,
+            "via": "admin",
+        },
+    )
+    if created:
+        await enqueue_operation_task(
+            session, op, payload={"user_svc_id": usvc.id}
+        )
     await audit(
         session,
         action="order.admin_retry",
+        actor_id=caller.id,
         target_type="user_service",
         target_id=str(usvc.id),
         ip=request.client.host if request.client else None,
-        meta={"service_id": service.id, "result": result},
+        meta={"service_id": service.id, "operation_id": op.id},
     )
     await session.commit()
-    return OrderAdmin.from_model(usvc)
+    response.headers["Location"] = f"/api/v1/admin/operations/jobs/{op.id}"
+    await publish_operation_updated(request.app.state.valkey, op)
+    return OperationAdmin.from_model(op)
 
 
 @router.post(
@@ -196,15 +241,16 @@ async def admin_order_retry(
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(require_perm("orders.create"))],
     summary="Grant service",
-    description="Create an order without a payment.",
+    description="Creates a pending order (optionally charging balance) and enqueues async delivery.",
 )
 async def grant(
     body: OrderGrant,
     request: Request,
+    response: Response,
     session: AsyncSession = Depends(get_db_session),
     svc_mngr: ServiceMngr = Depends(get_service_mngr),
     usvc_mngr: UserServicesMngr = Depends(get_usersvc_mngr),
-    triggers: TriggerDispatcher = Depends(get_dispatcher),
+    caller: UserModel = Depends(get_current_acc),
 ) -> OrderAdmin:
     acc = await session.get(UserModel, body.account_id)
     if acc is None:
@@ -219,22 +265,42 @@ async def grant(
         components=body.components,
         form=body.form,
         charge=body.charge,
+        deliver=False,
     )
-    if body.charge and usvc.status not in (UsvcStatus.ACTIVE, UsvcStatus.PROVISIONING):
-        await usvc_mngr.s.rollback()
-        raise HTTPException(
-            status.HTTP_502_BAD_GATEWAY, f"service delivery failed: {usvc.error}"
+    op, created = await create_operation(
+        session,
+        account_id=acc.id,
+        actor_id=caller.id,
+        kind=OperationKind.SERVICE_CREATE,
+        target_type="user_service",
+        target_id=usvc.id,
+        request_payload={"service_id": service.id, "via": "admin_grant"},
+    )
+    if created:
+        await schedule_delivery(
+            session,
+            usvc.id,
+            utc_now(),
+            payload={
+                "via": "admin_grant",
+                "operation_id": op.id,
+                "charge": bool(body.charge),
+            },
+            rearm=False,
         )
-    if usvc.status == UsvcStatus.ACTIVE and usvc.expires_at is not None:
-        await schedule_service_expire(usvc_mngr.s, usvc.id, usvc.expires_at)
-    await usvc_mngr.s.commit()
-    await triggers.fire(
+    await enqueue_trigger_event(
+        session,
         TriggerEvent.ORDER_CREATED,
         {
             "order": {"id": usvc.id, "service_id": service.id, "via": "admin_grant"},
             "user": {"id": acc.id, "login": acc.login},
         },
+        event_id=f"order:{usvc.id}:created",
     )
+    await session.commit()
+    usvc._operation_id = op.id
+    response.headers["Location"] = f"/api/v1/admin/orders/{usvc.id}"
+    await publish_operation_updated(request.app.state.valkey, op)
     return OrderAdmin.from_model(usvc)
 
 

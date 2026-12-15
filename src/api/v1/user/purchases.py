@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
+import re
 from decimal import Decimal, ROUND_HALF_UP
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,7 +27,7 @@ from dependencies.rbac import require_perm
 from dependencies.ratelimit import LimitKind, rate_limit
 from dependencies.triggers import get_dispatcher
 from dependencies.usersvc import UserServicesMngr, get_usersvc_mngr
-from enums import PayStatus, PayTarget, PriceType, PromoKind
+from enums import OperationKind, PayStatus, PayTarget, PriceType, PromoKind
 from lifecycle.triggers import TriggerDispatcher, TriggerEvent
 from models.user import UserModel
 from models.user_payments import UserPaymentsModel
@@ -33,7 +36,15 @@ from schemas.page import Page
 from schemas.payment_provider import PayProviderPublic
 from schemas.payments import PaymentCreate, Payment
 from services.account_events import publish_account_event
+from services.idempotency_keys import claim_idempotency_key
 from services.lifecycle_pricing import assert_renew_allowed, resolve_renew_quote, resolve_upgrade_quote
+from services.operations import (
+    create_operation,
+    enqueue_operation_task,
+    latest_operation_for_target,
+    publish_operation_updated,
+)
+from services.trigger_events import enqueue_trigger_event
 from services.pricing import (
     apply_discount_with_floor,
     assert_promotions_allowed,
@@ -154,14 +165,49 @@ async def my_purchases(
     )
 
 
+@router.get(
+    "/purchases/{payment_id}",
+    response_model=Payment,
+    summary="Get my payment",
+    description=(
+        "Returns payment state including operation_id for async creation; "
+        "poll this endpoint (or account SSE) until payment_url is available."
+    ),
+    dependencies=[
+        Depends(require_perm("user.purchases.read")),
+    ],
+)
+async def get_my_purchase(
+    payment_id: int,
+    acc: UserModel = Depends(get_current_acc),
+    session: AsyncSession = Depends(get_db_session),
+) -> Payment:
+    payment = await session.scalar(
+        select(UserPaymentsModel).where(
+            UserPaymentsModel.id == payment_id,
+            UserPaymentsModel.account_id == acc.id,
+        )
+    )
+    if payment is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "payment not found")
+    op = await latest_operation_for_target(
+        session, target_type="payment", target_id=payment.id
+    )
+    if op is not None:
+        payment._operation_id = op.id
+    return Payment.from_model(payment)
+
+
 @router.post(
     "/purchases/create",
     response_model=Payment,
     status_code=status.HTTP_201_CREATED,
     summary="Create payment",
     description=(
-        "Creates a payment. For `target=service`, `service_id` is required and "
-        "the service is delivered after a successful callback."
+        "Creates a pending payment and enqueues provider creation. Returns 201 "
+        "with Location; poll GET /user/purchases/{id} (or account SSE) for pay_url. "
+        "For `target=service`, service_id is required and the service is delivered "
+        "after a successful callback."
     ),
     dependencies=[
         Depends(require_perm("user.purchases.create")),
@@ -170,7 +216,9 @@ async def my_purchases(
 )
 async def create_purchase(
     request: Request,
+    response: Response,
     body: PaymentCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     acc: UserModel = Depends(get_current_acc),
     pay_mngr: PayMngr = Depends(get_pay_mngr),
     svc_mngr: ServiceMngr = Depends(get_service_mngr),
@@ -188,6 +236,60 @@ async def create_purchase(
                 status.HTTP_400_BAD_REQUEST,
                 "return_url must be a relative path or a project origin",
             )
+
+    idem_row = None
+    request_hash = None
+    idem_key = None
+    if idempotency_key is not None:
+        key = idempotency_key.strip()
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{8,128}", key):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Idempotency-Key must be 8-128 chars: letters, digits, . _ : -",
+            )
+        idem_key = key
+        request_hash = hashlib.sha256(
+            json.dumps(
+                body.model_dump(mode="json"),
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        idem_row, existing_idem = await claim_idempotency_key(
+            pay_mngr.s,
+            account_id=acc.id,
+            scope="user.purchases.create",
+            key=key,
+            request_hash=request_hash,
+            ttl_sec=request.app.state.settings.IDEMPOTENCY_TTL_SEC,
+        )
+        if existing_idem is not None:
+            if existing_idem.request_hash != request_hash:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "Idempotency-Key was already used with a different request",
+                )
+            if existing_idem.response_payment_id is None:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "request with this Idempotency-Key is still being processed",
+                )
+            existing_payment = await pay_mngr.s.get(
+                UserPaymentsModel, existing_idem.response_payment_id
+            )
+            if existing_payment is None or existing_payment.account_id != acc.id:
+                raise HTTPException(
+                    status.HTTP_404_NOT_FOUND, "payment not found"
+                )
+            op = await latest_operation_for_target(
+                pay_mngr.s, target_type="payment", target_id=existing_payment.id
+            )
+            if op is not None:
+                existing_payment._operation_id = op.id
+            response.headers["Location"] = (
+                f"/api/v1/user/purchases/{existing_payment.id}"
+            )
+            return Payment.from_model(existing_payment)
 
     user_svc_id: int | None = None
     # Авторитетная сумма: для услуги — только server-side service.price
@@ -266,11 +368,21 @@ async def create_purchase(
             if (
                 cand_usvc.order_config == expected_order_config
                 and (cand_usvc.private_data or {}).get("promocode_id") == promo_id
-                and cand_pay.payment_url
             ):
                 existing_pending = cand_pay
                 break
         if existing_pending is not None:
+            if idem_row is not None:
+                idem_row.response_payment_id = existing_pending.id
+                await pay_mngr.s.commit()
+            op = await latest_operation_for_target(
+                pay_mngr.s, target_type="payment", target_id=existing_pending.id
+            )
+            if op is not None:
+                existing_pending._operation_id = op.id
+            response.headers["Location"] = (
+                f"/api/v1/user/purchases/{existing_pending.id}"
+            )
             return Payment.from_model(existing_pending)
 
         # Создаём отложенную выдачу (без списания/доставки — доставит колбэк).
@@ -437,7 +549,7 @@ async def create_purchase(
             cfg: AppConfig = request.app.state.settings
             effective_return_url = f"{cfg.PUBLIC_URL.rstrip('/')}/profile/services/{user_svc_id}"
 
-    payment = await pay_mngr.create(
+    payment = await pay_mngr.create_pending(
         acc,
         amount,
         body.provider,
@@ -445,13 +557,59 @@ async def create_purchase(
         user_svc_id=user_svc_id,
         currency=body.currency,
         amount_in_payment_currency=body.amount_in_payment_currency,
-        return_url=effective_return_url,
     )
     if renew_meta is not None:
         payment.private_data = {**(payment.private_data or {}), "renew": renew_meta}
     if upgrade_meta is not None:
         payment.private_data = {**(payment.private_data or {}), "upgrade": upgrade_meta}
+    op, created = await create_operation(
+        pay_mngr.s,
+        account_id=acc.id,
+        actor_id=acc.id,
+        kind=OperationKind.PAYMENT_CREATE,
+        target_type="payment",
+        target_id=payment.id,
+        request_payload={"return_url": effective_return_url},
+        idempotency_key=idem_key,
+        request_hash=request_hash,
+    )
+    if created:
+        await enqueue_operation_task(
+            pay_mngr.s, op, payload={"payment_id": payment.id}
+        )
+    if idem_row is not None:
+        idem_row.response_payment_id = payment.id
+    if body.target == PayTarget.SERVICE and user_svc_id:
+        await enqueue_trigger_event(
+            pay_mngr.s,
+            TriggerEvent.ORDER_CREATED,
+            {
+                "order": {
+                    "id": user_svc_id,
+                    "service_id": body.service_id,
+                    "via": "payment",
+                },
+                "user": {"id": acc.id, "login": acc.login},
+            },
+            event_id=f"order:{user_svc_id}:created",
+        )
     await pay_mngr.s.commit()
+    payment._operation_id = op.id
+    response.headers["Location"] = f"/api/v1/user/purchases/{payment.id}"
+    await publish_operation_updated(request.app.state.valkey, op)
+    await publish_account_event(
+        request.app.state.valkey,
+        acc.id,
+        "payment.updated",
+        {
+            "payment_id": payment.id,
+            "status": payment.status,
+            "target": payment.target,
+            "user_svc_id": payment.user_svc_id,
+            "payment_url": None,
+            "operation_id": op.id,
+        },
+    )
     if body.target == PayTarget.SERVICE and user_svc_id:
         await publish_account_event(
             request.app.state.valkey,
@@ -462,18 +620,6 @@ async def create_purchase(
                 "service_id": body.service_id,
                 "status": "pending",
                 "via": "payment",
-            },
-        )
-    if body.target == PayTarget.SERVICE:
-        await triggers.fire(
-            TriggerEvent.ORDER_CREATED,
-            {
-                "order": {
-                    "id": user_svc_id,
-                    "service_id": body.service_id,
-                    "via": "payment",
-                },
-                "user": {"id": acc.id, "login": acc.login},
             },
         )
     return Payment.from_model(payment)

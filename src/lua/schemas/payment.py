@@ -24,12 +24,12 @@ class LuaProvider(BaseModel):
         """Собрать из ORM-провайдера и уже расшифрованных секретов."""
         return cls(
             slug=prov.slug,
-            title=prov.title,
-            currency=prov.currency,
+            title=getattr(prov, "title", None),
+            currency=getattr(prov, "currency", "RUB"),
             currencies=getattr(prov, "currencies", []) or [],
-            enabled=prov.enabled,
+            enabled=bool(getattr(prov, "enabled", True)),
             secrets=secrets or {},
-            extra=prov.extra or {},
+            extra=getattr(prov, "extra", {}) or {},
         )
 
 

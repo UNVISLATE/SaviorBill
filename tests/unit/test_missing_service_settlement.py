@@ -100,12 +100,32 @@ async def test_missing_service_refund_is_queued_for_review(monkeypatch):
 async def test_service_settle_enqueues_async_delivery(monkeypatch):
     mngr, acc, session = _mngr("balance")
     usvc = SimpleNamespace(
-        id=10, service_id=2, status="pending", error=None, private_data={}
+        id=10,
+        account_id=1,
+        service_id=2,
+        status="pending",
+        error=None,
+        private_data={},
     )
     service = SimpleNamespace(id=2)
-    session.get = AsyncMock(side_effect=[usvc, service])
+
+    async def _get(model, pk, **kw):
+        name = getattr(model, "__name__", "")
+        if name == "UserServicesModel":
+            return usvc
+        if name == "ServiceModel":
+            return service
+        return None
+
+    session.get = AsyncMock(side_effect=_get)
     monkeypatch.setattr("dependencies.payment.lock_account", AsyncMock(return_value=acc))
     monkeypatch.setattr("dependencies.payment.audit", AsyncMock())
+    monkeypatch.setattr(
+        "services.trigger_events.enqueue_trigger_event", AsyncMock()
+    )
+    op = SimpleNamespace(id=55)
+    create_op = AsyncMock(return_value=(op, True))
+    monkeypatch.setattr("dependencies.payment.create_operation", create_op)
     schedule = AsyncMock()
     monkeypatch.setattr("dependencies.payment.schedule_delivery", schedule)
     payment = _payment()
@@ -116,7 +136,11 @@ async def test_service_settle_enqueues_async_delivery(monkeypatch):
     assert payment.status == PayStatus.PAID
     assert payment.paid_at is not None
     assert usvc.status == "pending"
+    create_op.assert_awaited_once()
+    assert create_op.await_args.kwargs["kind"] == "service.create"
     schedule.assert_awaited_once()
+    assert schedule.await_args.kwargs["payload"]["operation_id"] == 55
+    assert payment.private_data["fulfill_operation_id"] == 55
     session.commit.assert_awaited()
 
 
@@ -125,6 +149,7 @@ async def test_resume_fulfillment_marks_paid_payment(monkeypatch):
     mngr, acc, session = _mngr("balance")
     usvc = SimpleNamespace(
         id=10,
+        account_id=1,
         service_id=2,
         status="pending",
         error=None,
@@ -135,9 +160,25 @@ async def test_resume_fulfillment_marks_paid_payment(monkeypatch):
     payment = _payment()
     payment.status = PayStatus.PAID
     payment.private_data = {}
-    session.get = AsyncMock(side_effect=[usvc, service])
+
+    async def _get(model, pk, **kw):
+        name = getattr(model, "__name__", "")
+        if name == "UserServicesModel":
+            return usvc
+        if name == "ServiceModel":
+            return service
+        return None
+
+    session.get = AsyncMock(side_effect=_get)
     monkeypatch.setattr("dependencies.payment.lock_account", AsyncMock(return_value=acc))
     monkeypatch.setattr("dependencies.payment.audit", AsyncMock())
+    monkeypatch.setattr(
+        "services.trigger_events.enqueue_trigger_event", AsyncMock()
+    )
+    monkeypatch.setattr(
+        "dependencies.payment.create_operation",
+        AsyncMock(return_value=(SimpleNamespace(id=56), True)),
+    )
     schedule = AsyncMock()
     monkeypatch.setattr("dependencies.payment.schedule_delivery", schedule)
     deliver = AsyncMock()
@@ -148,6 +189,7 @@ async def test_resume_fulfillment_marks_paid_payment(monkeypatch):
     deliver.assert_not_awaited()
     schedule.assert_awaited_once()
     assert payment.private_data["fulfilled_payment_id"] == payment.id
+    assert payment.private_data["fulfill_operation_id"] == 56
 
 
 @pytest.mark.asyncio
