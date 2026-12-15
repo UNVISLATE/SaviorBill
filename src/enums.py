@@ -120,6 +120,38 @@ class ScriptKind:
     EMAIL = "email"  # почтовый транспорт (отправка писем через API провайдера)
 
 
+class OperationStatus:
+    """Статусы асинхронной операции (operations)."""
+
+    PENDING = "pending"
+    PROCESSING = "processing"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    REVIEW = "review"
+
+    ACTIVE = (PENDING, PROCESSING)
+    TERMINAL = (SUCCEEDED, FAILED, CANCELLED, REVIEW)
+
+
+class OperationKind:
+    """Виды асинхронных операций."""
+
+    PAYMENT_CREATE = "payment.create"
+    PAYMENT_RECHECK = "payment.recheck"
+    PAYMENT_REFUND = "payment.refund"
+    PAYMENT_REFUND_TO_BALANCE = "payment.refund_to_balance"
+    SERVICE_CREATE = "service.create"
+    SERVICE_ACTION = "service.action"
+    SERVICE_RENEW = "service.renew"
+    SERVICE_UPGRADE = "service.upgrade"
+    SERVICE_AUTO_RENEW = "service.auto_renew"
+    SERVICE_RETRY = "service.retry"
+    SERVICE_APPLY_CONFIG = "service.apply_config"
+    PROMO_REDEEM_SERVICE = "promo.redeem_service"
+    PAYMENT_FULFILL = "payment.fulfill"
+
+
 class BaseRole:
     """Стабильные ключи базовых ролей (не зависят от переименования в БД)."""
 
@@ -145,5 +177,7 @@ __all__ = [
     "DiscountType",
     "PriceType",
     "ScriptKind",
+    "OperationStatus",
+    "OperationKind",
     "BaseRole",
 ]

@@ -36,6 +36,7 @@ from .scheduled_tasks import ScheduledTaskModel
 from .idempotency import IdempotencyKeyModel
 from .system_plugins import SystemPluginModel
 from .admin_tasks import AdminTaskModel, AdminTasksMngr
+from .operations import OperationModel
 
 __all__ = [
     "Base",
@@ -93,4 +94,5 @@ __all__ = [
     "SystemPluginModel",
     "AdminTaskModel",
     "AdminTasksMngr",
+    "OperationModel",
 ]

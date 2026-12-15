@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dependencies.auth import get_current_acc
@@ -11,6 +11,7 @@ from dependencies.db import get_db_session
 from dependencies.rbac import require_perm
 from enums import PayAction, PayTarget, UsvcStatus
 from models.admin_tasks import AdminTaskModel, AdminTasksMngr
+from models.operations import OperationModel
 from models.payment_providers import PaymentProvidersModel
 from models.service import ServiceModel
 from models.system_scripts import SystemScriptsModel
@@ -18,6 +19,7 @@ from models.user import UserModel
 from models.user_payments import UserPaymentsModel
 from models.user_services import UserServicesModel
 from schemas.admin_task import AdminTask, AdminTaskIgnore, AdminTaskResolve
+from schemas.operations import OperationAdmin
 from schemas.page import Page
 from security.rbac import has_perm
 from services.audit import audit
@@ -192,6 +194,71 @@ async def _get_task_or_404(session: AsyncSession, task_id: int):
     if task is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "operation task not found")
     return task
+
+
+@router.get(
+    "/jobs",
+    response_model=Page[OperationAdmin],
+    dependencies=[Depends(require_perm("operations.read"))],
+    summary="Async operations",
+    description="Durable asynchronous operations (payment/service actions) with filters.",
+)
+async def list_operation_jobs(
+    status_filter: str | None = Query(default=None, alias="status"),
+    kind: str | None = Query(default=None),
+    target_type: str | None = Query(default=None),
+    target_id: int | None = Query(default=None),
+    account_id: int | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_db_session),
+) -> Page[OperationAdmin]:
+    stmt = select(OperationModel)
+    if status_filter:
+        statuses = tuple(s.strip() for s in status_filter.split(",") if s.strip())
+        if statuses:
+            stmt = stmt.where(OperationModel.status.in_(statuses))
+    if kind:
+        stmt = stmt.where(OperationModel.kind == kind)
+    if target_type:
+        stmt = stmt.where(OperationModel.target_type == target_type)
+    if target_id is not None:
+        stmt = stmt.where(OperationModel.target_id == target_id)
+    if account_id is not None:
+        stmt = stmt.where(OperationModel.account_id == account_id)
+    total = int(
+        await session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    )
+    rows = list(
+        (
+            await session.scalars(
+                stmt.order_by(OperationModel.id.desc()).limit(limit).offset(offset)
+            )
+        ).all()
+    )
+    return Page(
+        items=[OperationAdmin.from_model(row) for row in rows],
+        total=total,
+        limit=limit,
+        offset=offset,
+        has_more=offset + len(rows) < total,
+    )
+
+
+@router.get(
+    "/jobs/{operation_id}",
+    response_model=OperationAdmin,
+    dependencies=[Depends(require_perm("operations.read"))],
+    summary="Async operation details",
+)
+async def get_operation_job(
+    operation_id: int,
+    session: AsyncSession = Depends(get_db_session),
+) -> OperationAdmin:
+    op = await session.get(OperationModel, operation_id)
+    if op is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "operation not found")
+    return OperationAdmin.from_model(op)
 
 
 @router.get(
