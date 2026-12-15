@@ -477,9 +477,9 @@ class BillingExecutor:
                     "status": usvc.status,
                 }
                 await session.commit()
-        except Exception:  # noqa: BLE001 - lease recovery will retry
+        except Exception:  # noqa: BLE001 - consumer retry/lease recovery must see this
             log.exception("failed to persist delivery failure usvc=%s", usvc_id)
-            return
+            raise
         if order_event is not None:
             await publish_order_updated(
                 self.vk,

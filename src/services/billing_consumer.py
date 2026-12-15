@@ -131,39 +131,55 @@ class BillingTaskConsumer:
     async def _process_entry(self, msg_id: object, raw_data: dict) -> None:
         data = {_s(k): _s(v) for k, v in raw_data.items()}
         async with self._sem:
+            ack = False
             try:
                 if not verify_fields(self.cfg.BUS_SIGNING_KEY, data):
                     bus_signature_rejected_total.labels(bus="billing_ready").inc()
                     log.warning("billing-consumer: message %s rejected (bad sig)", msg_id)
-                    return
-                await self.handle_message(data)
-            except Exception:  # noqa: BLE001
+                    ack = True
+                else:
+                    ack = await self.handle_message(data)
+            except Exception as exc:  # noqa: BLE001
                 log.exception("billing-consumer: unhandled error for msg=%s", msg_id)
-            finally:
                 try:
-                    await self.vk.xack(
-                        self.cfg.BILLING_READY_STREAM,
-                        self.cfg.BILLING_READY_GROUP,
-                        msg_id,
-                    )
-                except Exception:  # noqa: BLE001
-                    log.exception("billing-consumer: xack failed for msg=%s", msg_id)
+                    task_id = int(data.get("task_id") or "")
+                except ValueError:
+                    task_id = None
+                if task_id is not None:
+                    ack = await self._handle_failure(task_id, exc)
+                else:
+                    # Cron/мусор без задачи: повтор не поможет, фиксируем как обработанное.
+                    ack = True
+            if not ack:
+                log.warning(
+                    "billing-consumer: leaving msg=%s in PEL after failed failure-persist",
+                    msg_id,
+                )
+                return
+            try:
+                await self.vk.xack(
+                    self.cfg.BILLING_READY_STREAM,
+                    self.cfg.BILLING_READY_GROUP,
+                    msg_id,
+                )
+            except Exception:  # noqa: BLE001
+                log.exception("billing-consumer: xack failed for msg=%s", msg_id)
 
-    async def handle_message(self, data: dict[str, str]) -> None:
+    async def handle_message(self, data: dict[str, str]) -> bool:
         task_kind = data.get("task_kind", "")
         task_id_raw = data.get("task_id")
 
         # Периодические cron-события без строки в scheduled_tasks.
         if not task_id_raw:
             await self._handle_cron(task_kind)
-            return
+            return True
 
         try:
             task_id = int(task_id_raw)
             msg_version = int(data.get("version") or 1)
         except ValueError:
             log.warning("billing-consumer: invalid task_id/version in %r", data)
-            return
+            return True
 
         if task_kind in (
             "svc_deliver",
@@ -172,8 +188,7 @@ class BillingTaskConsumer:
             "svc_expire",
             "svc_apply_config",
         ):
-            await self._handle_split_task(task_id, msg_version)
-            return
+            return await self._handle_split_task(task_id, msg_version)
 
         media_deletes: list[tuple[str, list[str]]] = []
         try:
@@ -184,12 +199,12 @@ class BillingTaskConsumer:
                     .with_for_update(skip_locked=True)
                 )
                 if task is None:
-                    return
+                    return True
                 if task.status not in ("dispatched", "pending"):
-                    return
+                    return True
                 if task.version != msg_version:
                     # Устаревший таймер — актуальная задача уже перепланирована/отменена.
-                    return
+                    return True
 
                 task.status = "processing"
                 task.updated_at = utc_now()
@@ -211,15 +226,15 @@ class BillingTaskConsumer:
                 await session.commit()
         except Exception as exc:  # noqa: BLE001
             log.exception("billing-consumer: task %s (%s) failed", task_id, task_kind)
-            await self._handle_failure(task_id, exc)
-            return
+            return await self._handle_failure(task_id, exc)
 
         if media_deletes:
             bus = self.executor.media_bus()
             for backend, keys in media_deletes:
                 await bus.enqueue_delete(backend, keys)
+        return True
 
-    async def _handle_split_task(self, task_id: int, msg_version: int) -> None:
+    async def _handle_split_task(self, task_id: int, msg_version: int) -> bool:
         """Claim + lease в короткой транзакции, затем выполнение без удержания БД."""
         payload: dict = {}
         ref_id: int | None = None
@@ -231,11 +246,11 @@ class BillingTaskConsumer:
                 .with_for_update(skip_locked=True)
             )
             if task is None or task.status not in ("dispatched", "pending"):
-                return
+                return True
             if task.version != msg_version:
-                return
+                return True
             if task.ref_id is None:
-                return
+                return True
             task.status = "processing"
             task.locked_until = utc_now() + timedelta(
                 seconds=max(30, int(getattr(self.cfg, "BILLING_TASK_LEASE_SEC", 180)))
@@ -247,7 +262,7 @@ class BillingTaskConsumer:
             await session.commit()
 
         if ref_id is None:
-            return
+            return True
         try:
             if stored_kind in ("svc_deliver", "dlv_retry"):
                 await self.executor.exec_service_delivery(
@@ -260,7 +275,7 @@ class BillingTaskConsumer:
             elif stored_kind == "svc_apply_config":
                 await self.executor.exec_svc_apply_config_split(self.sm, ref_id)
             else:
-                return
+                return True
         except Exception as exc:  # noqa: BLE001 - unexpected -> retry/dead
             log.exception(
                 "billing-consumer: split task %s (kind=%s ref=%s) failed",
@@ -268,8 +283,7 @@ class BillingTaskConsumer:
                 stored_kind,
                 ref_id,
             )
-            await self._handle_failure(task_id, exc)
-            return
+            return await self._handle_failure(task_id, exc)
 
         # Executor could reschedule the same row (status=pending/version+1);
         # only mark done when this claim is still processing.
@@ -281,7 +295,7 @@ class BillingTaskConsumer:
                     .with_for_update()
                 )
                 if task is None:
-                    return
+                    return True
                 if task.status == "processing":
                     task.status = "done"
                     task.locked_until = None
@@ -292,6 +306,7 @@ class BillingTaskConsumer:
             log.exception(
                 "billing-consumer: failed to finalize delivery task=%s", task_id
             )
+        return True
 
     async def _handle_cron(self, task_kind: str) -> None:
         media_deletes: list[tuple[str, list[str]]] = []
@@ -340,7 +355,7 @@ class BillingTaskConsumer:
         log.warning("billing-consumer: unknown task_kind=%s ref_id=%s", task_kind, ref_id)
         return []
 
-    async def _handle_failure(self, task_id: int, exc: Exception) -> None:
+    async def _handle_failure(self, task_id: int, exc: Exception) -> bool:
         err_text = f"{type(exc).__name__}: {exc}"[:1000]
         try:
             async with self.sm() as session:
@@ -350,7 +365,7 @@ class BillingTaskConsumer:
                     .with_for_update()
                 )
                 if task is None:
-                    return
+                    return True
                 task.attempts += 1
                 task.last_error = err_text
                 task.locked_until = None
@@ -392,8 +407,10 @@ class BillingTaskConsumer:
                     task.run_at = now + timedelta(seconds=backoff)
 
                 await session.commit()
+            return True
         except Exception:  # noqa: BLE001
             log.exception("billing-consumer: failed to persist failure for task=%s", task_id)
+            return False
 
 
 __all__ = ["BillingTaskConsumer"]
