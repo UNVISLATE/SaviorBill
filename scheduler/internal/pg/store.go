@@ -93,6 +93,48 @@ func (s *Store) AcquireLeader(ctx context.Context, lockKey string) (*pgxpool.Con
 	return conn, nil
 }
 
+// StillLeader проверяет, что лидерское соединение живо и advisory-lock всё ещё
+// удерживается. Проверка идёт с отдельного соединения: pg_try_advisory_lock с
+// этого же соединения реентерабелен и не отличил бы потерю лока от владения.
+func (s *Store) StillLeader(ctx context.Context, leader *pgxpool.Conn, lockKey string) (bool, error) {
+	if err := leader.Ping(ctx); err != nil {
+		return false, nil
+	}
+	probe, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer probe.Release()
+	var acquired bool
+	if err := probe.QueryRow(ctx, "SELECT pg_try_advisory_lock(hashtext($1))", lockKey).Scan(&acquired); err != nil {
+		return false, err
+	}
+	if acquired {
+		if _, err := probe.Exec(ctx, "SELECT pg_advisory_unlock(hashtext($1))", lockKey); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+// ReleaseDispatched возвращает задачу в pending, если XADD в Valkey не удался.
+func (s *Store) ReleaseDispatched(ctx context.Context, id int64, version int32, retryAt time.Time) error {
+	_, err := s.pool.Exec(
+		ctx,
+		`UPDATE scheduled_tasks
+		 SET status = 'pending',
+		     locked_until = NULL,
+		     run_at = GREATEST(run_at, $3),
+		     updated_at = now()
+		 WHERE id = $1 AND status = 'dispatched' AND version = $2`,
+		id,
+		version,
+		retryAt,
+	)
+	return err
+}
+
 func (s *Store) LoadHorizon(ctx context.Context, horizon time.Duration, limit int) ([]HorizonItem, error) {
 	secs := int64(horizon.Seconds())
 	rows, err := s.pool.Query(

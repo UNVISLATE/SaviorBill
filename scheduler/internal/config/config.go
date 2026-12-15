@@ -64,7 +64,15 @@ func resolveDatabaseURL() string {
 	host := envOr("DB_HOST", "postgres")
 	port := envOr("DB_PORT", "5432")
 	user := url.QueryEscape(envOr("DB_USER", "saviorbill"))
-	passRaw := os.Getenv("DB_PASSWORD")
+	passRaw := ""
+	if passFile := strings.TrimSpace(os.Getenv("DB_PASS_FILE")); passFile != "" {
+		if raw, err := os.ReadFile(passFile); err == nil {
+			passRaw = strings.TrimSpace(string(raw))
+		}
+	}
+	if passRaw == "" {
+		passRaw = os.Getenv("DB_PASSWORD")
+	}
 	if passRaw == "" {
 		passRaw = envOr("DB_PASS", "saviorbill")
 	}

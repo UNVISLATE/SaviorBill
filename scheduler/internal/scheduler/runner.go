@@ -2,10 +2,13 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"log"
 	"strconv"
 	"sync/atomic"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"saviorbill/scheduler/internal/config"
 	"saviorbill/scheduler/internal/heap"
@@ -68,6 +71,9 @@ func (r *Runner) Run(ctx context.Context) error {
 	metricsTicker := time.NewTicker(r.cfg.MetricsInterval)
 	defer metricsTicker.Stop()
 
+	leaderTicker := time.NewTicker(3 * time.Second)
+	defer leaderTicker.Stop()
+
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
 	defer timer.Stop()
@@ -124,11 +130,22 @@ func (r *Runner) Run(ctx context.Context) error {
 
 		case <-metricsTicker.C:
 			r.pushHeartbeat(ctx)
+
+		case <-leaderTicker.C:
+			ok, err := r.store.StillLeader(ctx, leaderConn, r.cfg.AdvisoryLockKey)
+			if err != nil {
+				log.Printf("leader lock check error: %v", err)
+				continue
+			}
+			if !ok {
+				log.Printf("lost advisory leader lock")
+				return errors.New("lost advisory leader lock")
+			}
 		}
 	}
 }
 
-func (r *Runner) waitLeadership(ctx context.Context) (interface{ Release() }, error) {
+func (r *Runner) waitLeadership(ctx context.Context) (*pgxpool.Conn, error) {
 	for {
 		conn, err := r.store.AcquireLeader(ctx, r.cfg.AdvisoryLockKey)
 		if err != nil {
@@ -188,10 +205,15 @@ func (r *Runner) sweep(ctx context.Context) {
 
 func (r *Runner) dispatchDue(ctx context.Context) {
 	backlog, err := r.bus.PendingBacklog(ctx)
-	if err == nil {
-		r.lastBacklog.Store(backlog)
+	if err != nil {
+		// Fail-safe: если backlog неизвестен (Valkey недоступен), не переводим
+		// задачи в dispatched — иначе они зависнут до lease-reclaim.
+		log.Printf("backlog check error: %v", err)
+		r.backpressureUntil = time.Now().Add(1 * time.Second)
+		return
 	}
-	if err == nil && backlog >= r.cfg.MaxPending {
+	r.lastBacklog.Store(backlog)
+	if backlog >= r.cfg.MaxPending {
 		r.backpressureTotal.Add(1)
 		if !r.backpressureActive {
 			r.backpressureActive = true
@@ -239,6 +261,12 @@ func (r *Runner) dispatchDue(ctx context.Context) {
 		}
 		if err := r.bus.PublishReady(ctx, fields); err != nil {
 			log.Printf("valkey xadd error for task=%d: %v", t.ID, err)
+			retryAt := time.Now().UTC().Add(2 * time.Second)
+			if relErr := r.store.ReleaseDispatched(ctx, t.ID, t.Version, retryAt); relErr != nil {
+				log.Printf("release dispatched task=%d error: %v", t.ID, relErr)
+			}
+			r.heap.Upsert(t.ID, retryAt, t.Version)
+			r.backpressureUntil = time.Now().Add(1 * time.Second)
 			continue
 		}
 		r.dispatched.Add(1)
