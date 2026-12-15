@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -73,3 +74,22 @@ async def test_handle_failure_returns_false_when_db_fails() -> None:
     handled = await consumer._handle_failure(42, RuntimeError("delivery error"))
 
     assert handled is False
+
+
+@pytest.mark.asyncio
+async def test_lease_heartbeat_extends_processing_task(monkeypatch) -> None:
+    session = AsyncMock()
+    ctx = MagicMock()
+    ctx.__aenter__ = AsyncMock(return_value=session)
+    ctx.__aexit__ = AsyncMock(return_value=None)
+    sm = MagicMock(return_value=ctx)
+    consumer = BillingTaskConsumer(sm, AsyncMock(), _cfg())
+
+    monkeypatch.setattr(
+        "services.billing_consumer.asyncio.sleep",
+        AsyncMock(side_effect=[None, asyncio.CancelledError()]),
+    )
+    await consumer._heartbeat_lease(42, 3)
+
+    session.execute.assert_awaited_once()
+    session.commit.assert_awaited_once()

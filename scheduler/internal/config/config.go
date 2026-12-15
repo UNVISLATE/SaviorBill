@@ -10,23 +10,23 @@ import (
 )
 
 type Config struct {
-	DatabaseURL          string
-	ValkeyURL            string
-	BusSigningKey        string
-	ReadyStream          string
-	ReadyGroup           string
-	DLQStream            string
-	InstanceID           string
-	HTTPAddr             string
-	Horizon              time.Duration
-	SweepInterval        time.Duration
-	BatchSize            int
-	MaxPending           int64
-	CronMediaCleanup     time.Duration
-	CronMediaSweep       time.Duration
-	MetricsInterval      time.Duration
-	MetricsTTL           time.Duration
-	AdvisoryLockKey      string
+	DatabaseURL      string
+	ValkeyURL        string
+	BusSigningKey    string
+	ReadyStream      string
+	ReadyGroup       string
+	DLQStream        string
+	InstanceID       string
+	HTTPAddr         string
+	Horizon          time.Duration
+	SweepInterval    time.Duration
+	BatchSize        int
+	MaxPending       int64
+	CronMediaCleanup time.Duration
+	CronMediaSweep   time.Duration
+	MetricsInterval  time.Duration
+	MetricsTTL       time.Duration
+	AdvisoryLockKey  string
 }
 
 func Load() Config {
@@ -45,7 +45,7 @@ func Load() Config {
 		InstanceID:       envOr("INSTANCE_ID", fmt.Sprintf("scheduler-%s-%d", host, os.Getpid())),
 		HTTPAddr:         envOr("SCHEDULER_HTTP_ADDR", ":8090"),
 		Horizon:          time.Duration(envInt("SCHEDULER_HORIZON_SEC", 3600)) * time.Second,
-		SweepInterval:    time.Duration(envInt("SCHEDULER_SWEEP_INTERVAL_SEC", 30)) * time.Second,
+		SweepInterval:    time.Duration(envInt("SCHEDULER_SWEEP_INTERVAL_SEC", 10)) * time.Second,
 		BatchSize:        envInt("SCHEDULER_BATCH_SIZE", 50),
 		MaxPending:       int64(envInt("SCHEDULER_MAX_PENDING", 5000)),
 		CronMediaCleanup: time.Duration(envInt("SCHEDULER_CRON_MEDIA_CLEANUP_SEC", 600)) * time.Second,

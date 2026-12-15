@@ -234,8 +234,10 @@ class AppConfig(BaseSettings):
     BILLING_QUEUE_DLQ: str = Field(default="billing:queue:dead")
     BILLING_QUEUE_MAX_ATTEMPTS: int = Field(default=5)
     # Lease на processing-строку scheduled_tasks и reclaim PEL billing-consumer.
-    BILLING_TASK_LEASE_SEC: int = Field(default=180, ge=30, le=3600)
-    BILLING_RECLAIM_IDLE_MS: int = Field(default=120_000, ge=1000, le=600_000)
+    # Короткий lease безопасен: consumer продлевает его heartbeat'ом во время
+    # долгих Lua-вызовов, а после kill задача восстанавливается быстрее.
+    BILLING_TASK_LEASE_SEC: int = Field(default=45, ge=30, le=3600)
+    BILLING_RECLAIM_IDLE_MS: int = Field(default=30_000, ge=1000, le=600_000)
     # TTL ключа идемпотентности создания заказа (сек).
     IDEMPOTENCY_TTL_SEC: int = Field(default=86_400, ge=60, le=2_592_000)
 

@@ -162,7 +162,7 @@ func (s *Store) ReconcileStale(ctx context.Context) (requeued int64, dead []Dead
 		     attempts = attempts + 1,
 		     version = version + 1,
 		     locked_until = NULL,
-		     run_at = now() + (LEAST(300, 15 * power(2, LEAST(attempts, 5))) * interval '1 second'),
+		     run_at = now() + (LEAST(120, 5 * power(2, LEAST(attempts, 5))) * interval '1 second'),
 		     last_error = COALESCE(last_error, 'dispatch timeout / valkey recovery'),
 		     updated_at = now()
 		 WHERE status IN ('dispatched', 'processing')

@@ -8,7 +8,7 @@ import logging
 from datetime import timedelta
 
 import valkey.asyncio as valkey
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from core.config import AppConfig
@@ -283,6 +283,37 @@ class BillingTaskConsumer:
                 await bus.enqueue_delete(backend, keys)
         return True
 
+    async def _heartbeat_lease(self, task_id: int, version: int) -> None:
+        """Продлевать lease processing-задачи, пока идёт долгий executor/Lua."""
+        lease = max(30, int(getattr(self.cfg, "BILLING_TASK_LEASE_SEC", 180)))
+        interval = max(5.0, lease / 3.0)
+        try:
+            while True:
+                await asyncio.sleep(interval)
+                try:
+                    async with self.sm() as session:
+                        await session.execute(
+                            update(ScheduledTaskModel)
+                            .where(
+                                ScheduledTaskModel.id == task_id,
+                                ScheduledTaskModel.status == "processing",
+                                ScheduledTaskModel.version == version,
+                            )
+                            .values(
+                                locked_until=utc_now() + timedelta(seconds=lease),
+                                updated_at=utc_now(),
+                            )
+                        )
+                        await session.commit()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - heartbeat best-effort
+                    log.exception(
+                        "billing-consumer: lease heartbeat failed task=%s", task_id
+                    )
+        except asyncio.CancelledError:
+            return
+
     async def _handle_split_task(self, task_id: int, msg_version: int) -> bool:
         """Claim + lease в короткой транзакции, затем выполнение без удержания БД."""
         payload: dict = {}
@@ -312,6 +343,10 @@ class BillingTaskConsumer:
 
         if ref_id is None:
             return True
+        heartbeat = asyncio.create_task(
+            self._heartbeat_lease(task_id, msg_version),
+            name=f"billing-lease-{task_id}",
+        )
         try:
             if stored_kind in ("svc_deliver", "dlv_retry"):
                 await self.executor.exec_service_delivery(
@@ -333,6 +368,9 @@ class BillingTaskConsumer:
                 ref_id,
             )
             return await self._handle_failure(task_id, exc)
+        finally:
+            heartbeat.cancel()
+            await asyncio.gather(heartbeat, return_exceptions=True)
 
         # Executor could reschedule the same row (status=pending/version+1);
         # only mark done when this claim is still processing.
