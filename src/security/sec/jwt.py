@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from functools import lru_cache
 
 import jwt
+from jwt.algorithms import RSAAlgorithm
 
 from utils.datetime_utils import timestamp_now
 
@@ -48,6 +50,18 @@ def _check_alg(alg: str) -> None:
         )
 
 
+@lru_cache(maxsize=8)
+def _prepare_private_key(pem: str):
+    # load_pem_private_key дорогой для каждого encode; объект ключа
+    # immutable и безопасно переиспользуется в рамках процесса.
+    return RSAAlgorithm(RSAAlgorithm.SHA256).prepare_key(pem)
+
+
+@lru_cache(maxsize=16)
+def _prepare_public_key(pem: str):
+    return RSAAlgorithm(RSAAlgorithm.SHA256).prepare_key(pem)
+
+
 def _encode(
     sub: str,
     typ: str,
@@ -71,7 +85,12 @@ def _encode(
     }
     if extra:
         payload.update(extra)
-    return jwt.encode(payload, private_key, algorithm=alg, headers={"kid": kid})
+    return jwt.encode(
+        payload,
+        _prepare_private_key(private_key),
+        algorithm=alg,
+        headers={"kid": kid},
+    )
 
 
 def make_access(
@@ -130,7 +149,7 @@ def decode_jwt(token: str, public_keys: dict[str, str], alg: str, iss: str) -> J
     try:
         data = jwt.decode(
             token,
-            public_keys[kid],
+            _prepare_public_key(public_keys[kid]),
             algorithms=[alg],
             issuer=iss,
             audience=AUDIENCE,
