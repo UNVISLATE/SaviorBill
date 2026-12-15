@@ -107,7 +107,7 @@ class LoginGuard:
             note_degraded("login_guard", exc)
 
 
-def get_login_guard(
+async def get_login_guard(
     vk: valkey.Valkey = Depends(get_valkey_client),
     settings: SystemSettingsMngr = Depends(get_settings_mngr),
 ) -> LoginGuard:

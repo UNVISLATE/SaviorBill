@@ -15,6 +15,7 @@ import valkey.asyncio as valkey
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from sqlalchemy import Text, cast, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload, noload
 
 from dependencies.auth import get_current_acc
 from dependencies.catalog import ServiceMngr, get_service_mngr
@@ -111,11 +112,15 @@ async def my_services(
 async def get_user_service_by_id(
     service_id: int,
     acc: UserModel = Depends(get_current_acc),
-    usvc_mngr: UserServicesMngr = Depends(get_usersvc_mngr),
+    session: AsyncSession = Depends(get_db_session),
 ) -> Order:
     """Получить данные конкретного заказа/услуги пользователя по ID."""
-    usvc = await usvc_mngr.s.scalar(
-        select(UserServicesModel).where(
+    usvc = await session.scalar(
+        select(UserServicesModel)
+        .options(
+            joinedload(UserServicesModel.service).noload(ServiceModel.attachments)
+        )
+        .where(
             UserServicesModel.id == service_id,
             UserServicesModel.account_id == acc.id,
         )
@@ -198,7 +203,7 @@ async def create_service(
             )
             return Order.from_model(existing_usvc)
 
-    service = await svc_mngr.get_active(body.service_id)
+    service = await svc_mngr.get_active_for_order(body.service_id)
     resolved = resolve_service_order(
         service,
         custom_amount=body.custom_amount,

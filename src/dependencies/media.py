@@ -12,18 +12,18 @@ from core.config import AppConfig
 from utils.storage import StorageSvc
 
 
-def get_storage_svc(request: Request) -> StorageSvc:
+async def get_storage_svc(request: Request) -> StorageSvc:
     cfg: AppConfig = request.app.state.settings
     return StorageSvc(cfg)
 
 
-def get_media_mngr(
+async def get_media_mngr(
     session: AsyncSession = Depends(get_db_session),
 ) -> SystemMediaMngr:
     return SystemMediaMngr(session)
 
 
-def get_worker_jobs_mngr(
+async def get_worker_jobs_mngr(
     session: AsyncSession = Depends(get_db_session),
 ) -> WorkerJobsMngr:
     return WorkerJobsMngr(session)

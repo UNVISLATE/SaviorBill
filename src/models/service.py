@@ -23,7 +23,7 @@ from sqlalchemy import (
 from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, noload, relationship
 
 from models import Base
 from enums import Delivery, PriceType, UsvcStatus
@@ -204,6 +204,34 @@ class ServiceMngr:
         if svc.delivery == Delivery.LUA and svc.lua_script_id:
             script = await self.s.get(SystemScriptsModel, svc.lua_script_id)
             if script is None or not script.is_active:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "service fulfillment script is not available",
+                )
+        return svc
+
+    async def get_active_for_order(self, service_id: int) -> ServiceModel:
+        """Лёгкая выборка услуги для заказа: без attachments и с проверкой скрипта одним запросом."""
+        stmt = (
+            select(ServiceModel)
+            .options(noload(ServiceModel.attachments))
+            .outerjoin(
+                SystemScriptsModel,
+                SystemScriptsModel.id == ServiceModel.lua_script_id,
+            )
+            .where(
+                ServiceModel.id == service_id,
+                ServiceModel.is_active.is_(True),
+            )
+            .add_columns(SystemScriptsModel.is_active)
+        )
+        row = (await self.s.execute(stmt)).first()
+        if row is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "service not found")
+        svc = row[0]
+        script_active = row[1]
+        if svc.delivery == Delivery.LUA and svc.lua_script_id:
+            if script_active is not True:
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
                     "service fulfillment script is not available",

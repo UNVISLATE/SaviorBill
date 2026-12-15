@@ -22,36 +22,36 @@ def _scripts_dir(request: Request) -> str:
     return cfg.LUA_SCRIPTS_DIR
 
 
-def get_service_mngr(session: AsyncSession = Depends(get_db_session)) -> ServiceMngr:
+async def get_service_mngr(session: AsyncSession = Depends(get_db_session)) -> ServiceMngr:
     return ServiceMngr(session)
 
 
-def get_attachment_mngr(
+async def get_attachment_mngr(
     session: AsyncSession = Depends(get_db_session),
 ) -> ServiceAttachmentMngr:
     return ServiceAttachmentMngr(session)
 
 
-def get_catalog_mngr(
+async def get_catalog_mngr(
     session: AsyncSession = Depends(get_db_session),
 ) -> ServiceCatalogsMngr:
     return ServiceCatalogsMngr(session)
 
 
-def get_servicekeys_mngr(
+async def get_servicekeys_mngr(
     session: AsyncSession = Depends(get_db_session),
     box: SecBox = Depends(get_secbox),
 ) -> ServiceKeysMngr:
     return ServiceKeysMngr(session, box)
 
 
-def get_script_mngr(
+async def get_script_mngr(
     request: Request, session: AsyncSession = Depends(get_db_session)
 ) -> SystemScriptsMngr:
     return SystemScriptsMngr(session, _scripts_dir(request))
 
 
-def get_storage(request: Request) -> StorageSvc:
+async def get_storage(request: Request) -> StorageSvc:
     return StorageSvc(request.app.state.settings)
 
 

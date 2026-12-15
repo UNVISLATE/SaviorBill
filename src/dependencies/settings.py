@@ -13,7 +13,7 @@ from models.system_settings import SystemSettingsMngr
 from core.config import AppConfig
 
 
-def get_settings_mngr(
+async def get_settings_mngr(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
     vk: valkey.Valkey = Depends(get_valkey_client),
@@ -22,7 +22,7 @@ def get_settings_mngr(
     return SystemSettingsMngr(session, vk, make_secbox(cfg), cfg.SETTINGS_CACHE_TTL)
 
 
-def get_settings_reader(
+async def get_settings_reader(
     request: Request,
     vk: valkey.Valkey = Depends(get_valkey_client),
 ) -> SystemSettingsMngr:

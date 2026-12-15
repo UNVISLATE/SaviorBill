@@ -18,7 +18,7 @@ from core.config import AppConfig
 from lua.bus import LuaBus
 
 
-def get_trigger_mngr(
+async def get_trigger_mngr(
     session: AsyncSession = Depends(get_db_session),
 ) -> TriggerMngr:
     """Менеджер триггеров.

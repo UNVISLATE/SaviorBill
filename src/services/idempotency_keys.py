@@ -47,11 +47,10 @@ async def claim_idempotency_key(
                 .on_conflict_do_nothing(
                     index_elements=["account_id", "scope", "key"]
                 )
-                .returning(IdempotencyKeyModel.id)
+                .returning(IdempotencyKeyModel)
             )
-            new_id = await session.scalar(stmt)
-            if new_id is not None:
-                row = await session.get(IdempotencyKeyModel, int(new_id))
+            row = (await session.scalars(stmt)).first()
+            if row is not None:
                 return row, None
         else:
             existing = await session.scalar(

@@ -25,17 +25,17 @@ def _cfg(request: Request) -> AppConfig:
     return request.app.state.settings
 
 
-def get_acc_mngr(session: AsyncSession = Depends(get_db_session)) -> UserMngr:
+async def get_acc_mngr(session: AsyncSession = Depends(get_db_session)) -> UserMngr:
     return UserMngr(session)
 
 
-def get_banned_domains_mngr(
+async def get_banned_domains_mngr(
     session: AsyncSession = Depends(get_db_session),
 ) -> BannedEmailDomainsMngr:
     return BannedEmailDomainsMngr(session)
 
 
-def get_token_svc(
+async def get_token_svc(
     request: Request,
     vk: valkey.Valkey = Depends(get_valkey_client),
     settings: SystemSettingsMngr = Depends(get_settings_mngr),
@@ -73,6 +73,17 @@ async def _release_db_read(mngr: UserMngr) -> None:
         await commit()
 
 
+def _extract_token(
+    request: Request, cred: HTTPAuthorizationCredentials | None
+) -> str | None:
+    headers = getattr(request, "headers", None)
+    app_token_header = headers.get("X-App-Token") if headers is not None else None
+    cookies = getattr(request, "cookies", {}) or {}
+    return cred.credentials if cred is not None else (
+        app_token_header or cookies.get(ACCESS_COOKIE)
+    )
+
+
 async def get_current_acc(
     request: Request,
     cred: HTTPAuthorizationCredentials | None = Depends(_bearer),
@@ -84,10 +95,7 @@ async def get_current_acc(
     если заголовка нет, httpOnly cookie ``sb_access`` (adminui, см.
     ``security/sec/cookies.py``) — заголовок в приоритете, если передан.
     """
-    headers = getattr(request, "headers", None)
-    app_token_header = headers.get("X-App-Token") if headers is not None else None
-    cookies = getattr(request, "cookies", {}) or {}
-    token = cred.credentials if cred is not None else (app_token_header or cookies.get(ACCESS_COOKIE))
+    token = _extract_token(request, cred)
     if not token:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "bearer required")
 

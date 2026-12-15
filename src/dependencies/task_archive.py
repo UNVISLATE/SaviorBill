@@ -9,7 +9,7 @@ from dependencies.db import get_db_session
 from models.task_archive import TaskArchiveMngr
 
 
-def get_task_archive_mngr(
+async def get_task_archive_mngr(
     session: AsyncSession = Depends(get_db_session),
 ) -> TaskArchiveMngr:
     return TaskArchiveMngr(session)

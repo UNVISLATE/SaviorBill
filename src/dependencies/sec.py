@@ -13,7 +13,7 @@ def make_secbox(cfg: AppConfig) -> SecBox:
     return SecBox(cfg.SECRETS_KEY)
 
 
-def get_secbox(request: Request) -> SecBox:
+async def get_secbox(request: Request) -> SecBox:
     """FastAPI-зависимость: SecBox на основе ключа из ``app.state.settings``."""
     cfg: AppConfig = request.app.state.settings
     return make_secbox(cfg)

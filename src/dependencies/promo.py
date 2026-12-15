@@ -10,14 +10,14 @@ from models.promo_catalogs import PromoCatalogsMngr
 from models.promo_codes import PromoCodesMngr
 
 
-def get_promo_mngr(
+async def get_promo_mngr(
     session: AsyncSession = Depends(get_db_session),
 ) -> PromoCodesMngr:
     """Менеджер промокодов."""
     return PromoCodesMngr(session)
 
 
-def get_promo_catalog_mngr(
+async def get_promo_catalog_mngr(
     session: AsyncSession = Depends(get_db_session),
 ) -> PromoCatalogsMngr:
     """Менеджер каталогов промокодов."""
