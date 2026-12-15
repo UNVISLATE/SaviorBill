@@ -14,13 +14,16 @@ import (
 )
 
 type Runner struct {
-	cfg               config.Config
-	store             *pg.Store
-	bus               *valkey.Bus
-	heap              *heap.TimerHeap
-	dispatched        atomic.Int64
-	ready             atomic.Bool
-	backpressureUntil time.Time
+	cfg                config.Config
+	store              *pg.Store
+	bus                *valkey.Bus
+	heap               *heap.TimerHeap
+	dispatched         atomic.Int64
+	ready              atomic.Bool
+	backpressureUntil  time.Time
+	backpressureActive bool
+	backpressureTotal  atomic.Int64
+	lastBacklog        atomic.Int64
 }
 
 func NewRunner(cfg config.Config, store *pg.Store, bus *valkey.Bus) *Runner {
@@ -185,10 +188,21 @@ func (r *Runner) sweep(ctx context.Context) {
 
 func (r *Runner) dispatchDue(ctx context.Context) {
 	backlog, err := r.bus.PendingBacklog(ctx)
+	if err == nil {
+		r.lastBacklog.Store(backlog)
+	}
 	if err == nil && backlog >= r.cfg.MaxPending {
-		log.Printf("backpressure active: stream backlog=%d >= %d", backlog, r.cfg.MaxPending)
+		r.backpressureTotal.Add(1)
+		if !r.backpressureActive {
+			r.backpressureActive = true
+			log.Printf("backpressure active: stream backlog=%d >= %d", backlog, r.cfg.MaxPending)
+		}
 		r.backpressureUntil = time.Now().Add(1 * time.Second)
 		return
+	}
+	if r.backpressureActive {
+		r.backpressureActive = false
+		log.Printf("backpressure cleared: stream backlog=%d < %d", backlog, r.cfg.MaxPending)
 	}
 
 	due := r.heap.PopDue(time.Now().UTC(), r.cfg.BatchSize)
@@ -238,9 +252,16 @@ func (r *Runner) publishCron(ctx context.Context, kind string) {
 }
 
 func (r *Runner) pushHeartbeat(ctx context.Context) {
+	backpressureActive := 0
+	if r.backpressureActive {
+		backpressureActive = 1
+	}
 	err := r.bus.PushHeartbeat(ctx, r.cfg.MetricsTTL, map[string]any{
-		"heap_size":        r.heap.Len(),
-		"dispatched_total": r.dispatched.Load(),
+		"heap_size":           r.heap.Len(),
+		"dispatched_total":    r.dispatched.Load(),
+		"stream_backlog":      r.lastBacklog.Load(),
+		"backpressure_active": backpressureActive,
+		"backpressure_total":  r.backpressureTotal.Load(),
 	})
 	if err != nil {
 		log.Printf("heartbeat push error: %v", err)

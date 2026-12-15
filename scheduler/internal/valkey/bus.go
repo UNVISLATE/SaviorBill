@@ -80,20 +80,72 @@ func SignFields(key string, fields map[string]string, now time.Time) map[string]
 	return out
 }
 
+// EnsureGroup идемпотентно создаёт consumer group для ready-stream.
+// Группа может быть создана как scheduler'ом (раньше billing), так и billing.
+func (b *Bus) EnsureGroup(ctx context.Context) error {
+	err := b.client.XGroupCreateMkStream(ctx, b.stream, b.group, "0").Err()
+	if err == nil {
+		return nil
+	}
+	if strings.Contains(err.Error(), "BUSYGROUP") {
+		return nil
+	}
+	return err
+}
+
+// backlogFromGroup считает реальный необработанный backlog consumer group:
+// lag (не доставлено) + pending (доставлено, но не ack).
+// Если Redis не смог посчитать lag (<0), используем оценку по entries_read,
+// чтобы не возвращаться к XLEN всей истории stream'а.
+func backlogFromGroup(group *redis.XInfoGroup, xlen int64) int64 {
+	if group == nil {
+		return 0
+	}
+	pending := group.Pending
+	if pending < 0 {
+		pending = 0
+	}
+	if group.Lag >= 0 {
+		return pending + group.Lag
+	}
+	undelivered := xlen - group.EntriesRead
+	if undelivered < 0 {
+		undelivered = 0
+	}
+	return pending + undelivered
+}
+
 func (b *Bus) PendingBacklog(ctx context.Context) (int64, error) {
-	xlen, err := b.client.XLen(ctx, b.stream).Result()
+	groups, err := b.client.XInfoGroups(ctx, b.stream).Result()
 	if err != nil {
+		if strings.Contains(err.Error(), "NOGROUP") || strings.Contains(err.Error(), "no such key") {
+			if ensureErr := b.EnsureGroup(ctx); ensureErr != nil {
+				return 0, ensureErr
+			}
+			groups, err = b.client.XInfoGroups(ctx, b.stream).Result()
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+	for i := range groups {
+		if groups[i].Name == b.group {
+			group := groups[i]
+			backlog := backlogFromGroup(&group, 0)
+			if group.Lag < 0 {
+				xlen, xerr := b.client.XLen(ctx, b.stream).Result()
+				if xerr != nil {
+					return 0, xerr
+				}
+				backlog = backlogFromGroup(&group, xlen)
+			}
+			return backlog, nil
+		}
+	}
+	if err := b.EnsureGroup(ctx); err != nil {
 		return 0, err
 	}
-	pending, err := b.client.XPending(ctx, b.stream, b.group).Result()
-	if err != nil {
-		// Группа может быть ещё не создана до старта billing — возвращаем XLEN.
-		return xlen, nil
-	}
-	if pending != nil && pending.Count > xlen {
-		return pending.Count, nil
-	}
-	return xlen, nil
+	return 0, nil
 }
 
 func (b *Bus) PublishReady(ctx context.Context, fields map[string]string) error {
