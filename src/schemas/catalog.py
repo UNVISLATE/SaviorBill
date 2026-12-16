@@ -46,6 +46,9 @@ class CatalogPatch(BaseModel):
     """Update catalog."""
 
     name: str | None = Field(default=None, description="Catalog name")
+    slug: str | None = Field(
+        default=None, min_length=2, max_length=64, description="Unique slug"
+    )
     parent_id: int | None = Field(default=None, description="Parent catalog ID")
     description: str | None = Field(default=None, description="Description")
     icon: str | None = Field(default=None, description="Icon URL/path")

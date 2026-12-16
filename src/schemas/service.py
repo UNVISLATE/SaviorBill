@@ -310,7 +310,7 @@ def _validate_service_settings(settings: dict) -> dict:
 class ServiceCreate(BaseModel):
     """Create service."""
 
-    slug: str = Field(min_length=2, max_length=64, description="Unique service slug")
+    slug: str = Field(min_length=2, max_length=64, description="Unique storefront slug")
     name: str = Field(min_length=1, max_length=128, description="Service name")
     description: str | None = Field(default=None, description="Description (optional)")
     catalog_id: int | None = Field(default=None, description="Catalog ID; null = root")
@@ -357,6 +357,9 @@ class ServiceCreate(BaseModel):
 class ServicePatch(BaseModel):
     """Update service."""
 
+    slug: str | None = Field(
+        default=None, min_length=2, max_length=64, description="Unique storefront slug"
+    )
     name: str | None = Field(default=None, min_length=1, max_length=255, description="Service name")
     description: str | None = Field(default=None, description="Description")
     catalog_id: int | None = Field(default=None, ge=1, description="Catalog ID")

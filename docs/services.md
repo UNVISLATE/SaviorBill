@@ -43,12 +43,22 @@
 
 - `GET /api/v1/catalog/services/by-slug/{slug}` — возвращает активную услугу по
   её `slug` (тот же ответ `Service`, что и `GET /catalog/services/{id}`; для
-  неактивной/неизвестной услуги — `404`). Витрина строит вложенные slug-пути
-  вида `/catalog/{catalogSlug}/{...}/{serviceSlug}`: каталоги образуют дерево
-  через `parent_id`, услуга привязана к каталогу через `catalog_id`.
+  неактивной/неизвестной услуги — `404`).
+- Плоские маршруты витрины (вложенность каталогов в URL не отражается):
+  - `/catalog` — корневая страница каталога;
+  - `/catalog/{catalog_slug}` — страница каталога;
+  - `/catalog/{service_slug}` — страница корневого товара (`catalog_id = null`);
+  - `/catalog/{catalog_slug}/{service_slug}` — страница товара в каталоге
+    (проверяется `service.catalog_id === catalog.id`).
+- `slug` глобально уникален среди каталогов и услуг: реестр `storefront_slugs`
+  и триггеры на `svc_catalogs`/`services` не позволяют двум сущностям занять
+  один `slug` (включая неактивные/архивные записи). Админские API при коллизии
+  возвращают `409`.
 - `GET /api/v1/catalog/services?catalog_id=<id>&include_children=true` — фильтр
   по каталогу вместе со всеми вложенными подкаталогами (по умолчанию
   `include_children=false` — только точный `catalog_id`).
+- Параметр `q` в `GET /api/v1/catalog/services` ищет по `name`, `description`
+  и `slug` активных услуг.
 
 Витрина использует `manifest` для формы заказа (`client_order_form`), SDUI-макета
 (`layout`), просмотра выданной услуги (`view_layout` / `view_manifest` /

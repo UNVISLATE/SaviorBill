@@ -209,7 +209,11 @@ async def list_services(
             stmt = stmt.where(ServiceModel.catalog_id == catalog_id)
         if q and q.strip():
             term = f"%{q.strip()}%"
-            stmt = stmt.where(ServiceModel.name.ilike(term) | ServiceModel.description.ilike(term))
+            stmt = stmt.where(
+                ServiceModel.name.ilike(term)
+                | ServiceModel.description.ilike(term)
+                | ServiceModel.slug.ilike(term)
+            )
         if sort == "price_asc":
             stmt = stmt.order_by(ServiceModel.price.asc(), ServiceModel.id.asc())
         elif sort == "price_desc":

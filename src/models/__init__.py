@@ -10,7 +10,11 @@ from .account_email_history import AccountEmailHistoryModel, AccountEmailHistory
 from .oauth_providers import OAuthProvidersModel, OAuthProvidersMngr
 from .user_oauth import UserOauthModel, UserOauthMngr
 from .system_scripts import SystemScriptsModel, SystemScriptsMngr
-from .service_catalogs import ServiceCatalogsModel, ServiceCatalogsMngr
+from .service_catalogs import (
+    ServiceCatalogsModel,
+    ServiceCatalogsMngr,
+    StorefrontSlugModel,
+)
 from .service import ServiceModel, ServiceMngr
 from .service_attachment import ServiceAttachmentModel, ServiceAttachmentMngr
 from .service_keys import ServiceKeysModel, ServiceKeysMngr
@@ -51,6 +55,7 @@ __all__ = [
     "SystemScriptsMngr",
     "ServiceCatalogsModel",
     "ServiceCatalogsMngr",
+    "StorefrontSlugModel",
     "ServiceModel",
     "ServiceMngr",
     "ServiceAttachmentModel",

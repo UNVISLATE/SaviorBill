@@ -22,6 +22,7 @@ from sqlalchemy import (
 )
 from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, noload, relationship
 
@@ -325,11 +326,38 @@ class ServiceMngr:
             settings.pop("manifest", None)
         return settings
 
+    async def _ensure_slug_available(
+        self, slug: str, *, exclude_service_id: int | None = None
+    ) -> None:
+        service_id = await self.s.scalar(
+            select(ServiceModel.id).where(ServiceModel.slug == slug)
+        )
+        if service_id is not None and service_id != exclude_service_id:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "slug already taken by service"
+            )
+        catalog_id = await self.s.scalar(
+            select(ServiceCatalogsModel.id).where(ServiceCatalogsModel.slug == slug)
+        )
+        if catalog_id is not None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "slug already taken by catalog"
+            )
+
+    async def _flush_slug_guard(self) -> None:
+        try:
+            await self.s.flush()
+        except IntegrityError as exc:
+            await self.s.rollback()
+            if "storefront_slugs" in str(exc.orig):
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "slug already taken by catalog or service",
+                ) from exc
+            raise
+
     async def create(self, data: dict) -> ServiceModel:
-        if await self.s.scalar(
-            select(ServiceModel).where(ServiceModel.slug == data["slug"])
-        ):
-            raise HTTPException(status.HTTP_409_CONFLICT, "service slug already taken")
+        await self._ensure_slug_available(data["slug"])
         await self._validate_catalog(data.get("catalog_id"))
         delivery = data.get("delivery", Delivery.KEY)
         lua_script_id = data.get("lua_script_id")
@@ -351,7 +379,7 @@ class ServiceMngr:
 
         svc = ServiceModel(**data)
         self.s.add(svc)
-        await self.s.flush()
+        await self._flush_slug_guard()
         return svc
 
     async def update(
@@ -362,6 +390,9 @@ class ServiceMngr:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "service not found")
         if "catalog_id" in data:
             await self._validate_catalog(data["catalog_id"])
+        new_slug = data.get("slug")
+        if new_slug is not None and new_slug != svc.slug:
+            await self._ensure_slug_available(new_slug, exclude_service_id=svc.id)
         if "delivery" in data or "lua_script_id" in data:
             delivery = data.get("delivery", svc.delivery)
             lua_script_id = data.get("lua_script_id", svc.lua_script_id)
@@ -408,7 +439,7 @@ class ServiceMngr:
 
         for field, value in data.items():
             setattr(svc, field, value)
-        await self.s.flush()
+        await self._flush_slug_guard()
         return svc, warnings
 
 

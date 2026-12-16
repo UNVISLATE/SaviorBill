@@ -5,7 +5,18 @@ from __future__ import annotations
 from datetime import datetime
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, Boolean, DateTime, ForeignKey, Integer, String, select
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    UniqueConstraint,
+    func,
+    select,
+)
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -48,6 +59,25 @@ class ServiceCatalogsModel(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
+class StorefrontSlugModel(Base):
+    """Global slug registry shared by catalogs and services."""
+
+    __tablename__ = "storefront_slugs"
+    __table_args__ = (
+        UniqueConstraint(
+            "entity_type", "entity_id", name="uq_storefront_slugs_entity"
+        ),
+        CheckConstraint(
+            "entity_type IN ('catalog', 'service')",
+            name="ck_storefront_slugs_entity_type",
+        ),
+    )
+
+    slug: Mapped[str] = mapped_column(String(64), primary_key=True)
+    entity_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    entity_id: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class ServiceCatalogsMngr:
     """CRUD иерархических каталогов услуг."""
 
@@ -65,19 +95,46 @@ class ServiceCatalogsMngr:
     async def by_id(self, catalog_id: int) -> ServiceCatalogsModel | None:
         return await self.s.get(ServiceCatalogsModel, catalog_id)
 
-    async def create(self, data: dict) -> ServiceCatalogsModel:
-        if await self.s.scalar(
-            select(ServiceCatalogsModel).where(
-                ServiceCatalogsModel.slug == data["slug"]
+    async def _ensure_slug_available(
+        self, slug: str, *, exclude_catalog_id: int | None = None
+    ) -> None:
+        from models.service import ServiceModel
+
+        catalog_id = await self.s.scalar(
+            select(ServiceCatalogsModel.id).where(ServiceCatalogsModel.slug == slug)
+        )
+        if catalog_id is not None and catalog_id != exclude_catalog_id:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "slug already taken by catalog"
             )
-        ):
-            raise HTTPException(status.HTTP_409_CONFLICT, "catalog slug already taken")
+        service_id = await self.s.scalar(
+            select(ServiceModel.id).where(ServiceModel.slug == slug)
+        )
+        if service_id is not None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "slug already taken by service"
+            )
+
+    async def _flush_slug_guard(self) -> None:
+        try:
+            await self.s.flush()
+        except IntegrityError as exc:
+            await self.s.rollback()
+            if "storefront_slugs" in str(exc.orig):
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "slug already taken by catalog or service",
+                ) from exc
+            raise
+
+    async def create(self, data: dict) -> ServiceCatalogsModel:
+        await self._ensure_slug_available(data["slug"])
         parent_id = data.get("parent_id")
         if parent_id is not None and await self.by_id(parent_id) is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "parent catalog not found")
         cat = ServiceCatalogsModel(**data)
         self.s.add(cat)
-        await self.s.flush()
+        await self._flush_slug_guard()
         return cat
 
     async def update(self, catalog_id: int, data: dict) -> ServiceCatalogsModel:
@@ -88,9 +145,12 @@ class ServiceCatalogsMngr:
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST, "catalog cannot be its own parent"
             )
+        new_slug = data.get("slug")
+        if new_slug is not None and new_slug != cat.slug:
+            await self._ensure_slug_available(new_slug, exclude_catalog_id=cat.id)
         for field, value in data.items():
             setattr(cat, field, value)
-        await self.s.flush()
+        await self._flush_slug_guard()
         return cat
 
     async def delete(self, catalog_id: int) -> None:
@@ -101,4 +161,8 @@ class ServiceCatalogsMngr:
         await self.s.flush()
 
 
-__all__ = ["ServiceCatalogsModel", "ServiceCatalogsMngr"]
+__all__ = [
+    "ServiceCatalogsModel",
+    "ServiceCatalogsMngr",
+    "StorefrontSlugModel",
+]
