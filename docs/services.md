@@ -39,6 +39,17 @@
 отдельным полем `service.manifest`. В `pricing_config.manifest` манифеста больше
 нет.
 
+### Публичные slug-маршруты каталога
+
+- `GET /api/v1/catalog/services/by-slug/{slug}` — возвращает активную услугу по
+  её `slug` (тот же ответ `Service`, что и `GET /catalog/services/{id}`; для
+  неактивной/неизвестной услуги — `404`). Витрина строит вложенные slug-пути
+  вида `/catalog/{catalogSlug}/{...}/{serviceSlug}`: каталоги образуют дерево
+  через `parent_id`, услуга привязана к каталогу через `catalog_id`.
+- `GET /api/v1/catalog/services?catalog_id=<id>&include_children=true` — фильтр
+  по каталогу вместе со всеми вложенными подкаталогами (по умолчанию
+  `include_children=false` — только точный `catalog_id`).
+
 Витрина использует `manifest` для формы заказа (`client_order_form`), SDUI-макета
 (`layout`), просмотра выданной услуги (`view_layout` / `view_manifest` /
 `view_form`) и кастомных действий (`custom_actions`). Публикуются только

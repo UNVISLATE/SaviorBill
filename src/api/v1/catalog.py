@@ -53,6 +53,85 @@ async def _with_stock(
     return svc.with_stock(available == 0)
 
 
+async def _catalog_subtree_ids(mngr: ServiceMngr, root_id: int) -> list[int]:
+    """Вернуть ID каталога и всех его вложенных подкаталогов."""
+    catalogs = await ServiceCatalogsMngr(mngr.s).list_all()
+    children: dict[int | None, list[int]] = {}
+    for cat in catalogs:
+        children.setdefault(cat.parent_id, []).append(cat.id)
+    result: list[int] = []
+    seen: set[int] = set()
+    stack = [root_id]
+    while stack:
+        cid = stack.pop()
+        if cid in seen:
+            continue
+        seen.add(cid)
+        result.append(cid)
+        stack.extend(children.get(cid, []))
+    return result
+
+
+async def _serve_public_service(
+    request: Request,
+    response: Response,
+    *,
+    svc_model,
+    promo: str | None,
+    acc: UserModel | None,
+    keys_mngr: ServiceKeysMngr,
+    promo_mngr: PromoCodesMngr,
+    settings: SystemSettingsMngr,
+    vk: valkey.Valkey,
+) -> Service:
+    service_id = int(svc_model.id)
+    cache_enabled_raw = await settings.get("catalog.cache.enabled", "1")
+    cache_enabled = cache_enabled_raw.strip().lower() in ("1", "true", "yes", "on")
+
+    ttl_raw = await settings.get("cache.catalog.ttl_sec", "3600")
+    ttl = int(ttl_raw) if ttl_raw and ttl_raw.isdigit() else 3600
+
+    if cache_enabled and not promo:
+        raw_cached = await get_cached_service_raw(vk, service_id)
+        if raw_cached is not None:
+            return Response(content=raw_cached, media_type="application/json")
+
+    result = await _with_stock(Service.from_model(svc_model), service_id, keys_mngr)
+
+    if cache_enabled:
+        await set_cached_service_entities(
+            vk, {service_id: result.model_dump()}, ttl_sec=ttl
+        )
+
+    if promo:
+        if acc is None:
+            raise HTTPException(
+                status.HTTP_401_UNAUTHORIZED,
+                "authentication required to preview promo code",
+            )
+        await enforce_rate_limit(
+            request,
+            response,
+            settings,
+            authenticated_ident(acc),
+            "catalog.promo_quote",
+            LimitKind.SENSITIVE,
+        )
+        valid, discount, reason = await promo_mngr.quote_for(promo, svc_model, acc)
+        result = result.with_promo_quote(
+            PromoQuote(
+                valid=valid,
+                code=promo,
+                service_id=service_id,
+                price=svc_model.price,
+                discount=discount,
+                final_price=svc_model.price - discount,
+                reason=reason,
+            )
+        )
+    return result
+
+
 @router.get(
     "/catalogs",
     response_model=list[CatalogResponse],
@@ -88,6 +167,10 @@ async def list_catalogs(
 @router.get("/services", response_model=Page[Service], summary="Services")
 async def list_services(
     catalog_id: int | None = Query(default=None, description="filter by catalog"),
+    include_children: bool = Query(
+        default=False,
+        description="include services from nested subcatalogs of catalog_id",
+    ),
     q: str | None = Query(default=None, description="search query"),
     sort: str | None = Query(default=None, description="sort: popular | price_asc | price_desc | newest"),
     pp: PageParams = Depends(page_params),
@@ -113,10 +196,16 @@ async def list_services(
     cache_enabled_raw = await settings.get("catalog.cache.enabled", "1")
     cache_enabled = cache_enabled_raw.strip().lower() in ("1", "true", "yes", "on")
 
+    catalog_ids: list[int] | None = None
+    if catalog_id is not None and include_children:
+        catalog_ids = await _catalog_subtree_ids(mngr, catalog_id)
+
     # Если кэширование выключено в настройках или есть поиск/сортировка — идём напрямую в PostgreSQL
-    if not cache_enabled or (q and q.strip()) or sort:
+    if not cache_enabled or (q and q.strip()) or sort or include_children:
         stmt = select(ServiceModel).where(ServiceModel.is_active.is_(True))
-        if catalog_id is not None:
+        if catalog_ids is not None:
+            stmt = stmt.where(ServiceModel.catalog_id.in_(catalog_ids))
+        elif catalog_id is not None:
             stmt = stmt.where(ServiceModel.catalog_id == catalog_id)
         if q and q.strip():
             term = f"%{q.strip()}%"
@@ -233,6 +322,41 @@ async def list_services(
 
 
 @router.get(
+    "/services/by-slug/{slug}",
+    response_model=Service,
+    summary="Service details by slug",
+    dependencies=[Depends(rate_limit("catalog.read", LimitKind.DEFAULT))],
+)
+async def get_service_by_slug(
+    request: Request,
+    response: Response,
+    slug: str,
+    promo: str | None = Query(
+        default=None, description="Preview discount for this promo code"
+    ),
+    acc: UserModel | None = Depends(get_current_acc_optional),
+    mngr: ServiceMngr = Depends(get_service_mngr),
+    keys_mngr: ServiceKeysMngr = Depends(get_servicekeys_mngr),
+    promo_mngr: PromoCodesMngr = Depends(get_promo_mngr),
+    settings: SystemSettingsMngr = Depends(get_settings_reader),
+    vk: valkey.Valkey = Depends(get_valkey_client),
+) -> Service:
+    """Получить активную услугу по slug (для slug-маршрутов витрины)."""
+    svc = await mngr.get_active_by_slug(slug)
+    return await _serve_public_service(
+        request,
+        response,
+        svc_model=svc,
+        promo=promo,
+        acc=acc,
+        keys_mngr=keys_mngr,
+        promo_mngr=promo_mngr,
+        settings=settings,
+        vk=vk,
+    )
+
+
+@router.get(
     "/services/{service_id}",
     response_model=Service,
     summary="Service details",
@@ -256,49 +380,23 @@ async def get_service(
     cache_enabled_raw = await settings.get("catalog.cache.enabled", "1")
     cache_enabled = cache_enabled_raw.strip().lower() in ("1", "true", "yes", "on")
 
-    ttl_raw = await settings.get("cache.catalog.ttl_sec", "3600")
-    ttl = int(ttl_raw) if ttl_raw and ttl_raw.isdigit() else 3600
-
     if cache_enabled and not promo:
         raw_cached = await get_cached_service_raw(vk, service_id)
         if raw_cached is not None:
             return Response(content=raw_cached, media_type="application/json")
 
     svc = await mngr.get_active(service_id)
-    result = await _with_stock(Service.from_model(svc), service_id, keys_mngr)
-
-    if cache_enabled:
-        await set_cached_service_entities(
-            vk, {service_id: result.model_dump()}, ttl_sec=ttl
-        )
-
-    if promo:
-        if acc is None:
-            raise HTTPException(
-                status.HTTP_401_UNAUTHORIZED,
-                "authentication required to preview promo code",
-            )
-        await enforce_rate_limit(
-            request,
-            response,
-            settings,
-            authenticated_ident(acc),
-            "catalog.promo_quote",
-            LimitKind.SENSITIVE,
-        )
-        valid, discount, reason = await promo_mngr.quote_for(promo, svc, acc)
-        result = result.with_promo_quote(
-            PromoQuote(
-                valid=valid,
-                code=promo,
-                service_id=service_id,
-                price=svc.price,
-                discount=discount,
-                final_price=svc.price - discount,
-                reason=reason,
-            )
-        )
-    return result
+    return await _serve_public_service(
+        request,
+        response,
+        svc_model=svc,
+        promo=promo,
+        acc=acc,
+        keys_mngr=keys_mngr,
+        promo_mngr=promo_mngr,
+        settings=settings,
+        vk=vk,
+    )
 
 
 __all__ = ["router"]

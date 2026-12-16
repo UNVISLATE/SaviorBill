@@ -210,6 +210,17 @@ class ServiceMngr:
                 )
         return svc
 
+    async def get_active_by_slug(self, slug: str) -> ServiceModel:
+        service_id = await self.s.scalar(
+            select(ServiceModel.id).where(
+                ServiceModel.slug == slug,
+                ServiceModel.is_active.is_(True),
+            )
+        )
+        if service_id is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "service not found")
+        return await self.get_active(int(service_id))
+
     async def get_active_for_order(self, service_id: int) -> ServiceModel:
         """Лёгкая выборка услуги для заказа: без attachments и с проверкой скрипта одним запросом."""
         stmt = (

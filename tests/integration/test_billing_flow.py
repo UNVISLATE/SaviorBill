@@ -80,6 +80,92 @@ async def test_catalog_lists_seeded_service(http, seed):
     assert r_detail.json()["id"] == sid
 
 
+async def test_catalog_slug_lookup_and_nested_children_filter(http, engine):
+    root_slug = uniq("cat_root")
+    child_slug = uniq("cat_child")
+    deep_slug = uniq("cat_deep")
+    svc_root_slug = uniq("svc_root")
+    svc_child_slug = uniq("svc_child")
+    svc_deep_slug = uniq("svc_deep")
+    svc_plain_slug = uniq("svc_plain")
+    async with engine.begin() as c:
+        root_id = await c.scalar(
+            text(
+                "INSERT INTO svc_catalogs (name,slug,parent_id,sort,is_active) "
+                "VALUES ('Root',:slug,NULL,0,true) RETURNING id"
+            ),
+            {"slug": root_slug},
+        )
+        child_id = await c.scalar(
+            text(
+                "INSERT INTO svc_catalogs (name,slug,parent_id,sort,is_active) "
+                "VALUES ('Child',:slug,:pid,0,true) RETURNING id"
+            ),
+            {"slug": child_slug, "pid": root_id},
+        )
+        deep_id = await c.scalar(
+            text(
+                "INSERT INTO svc_catalogs (name,slug,parent_id,sort,is_active) "
+                "VALUES ('Deep',:slug,:pid,0,true) RETURNING id"
+            ),
+            {"slug": deep_slug, "pid": child_id},
+        )
+        svc_root_id = await c.scalar(
+            text(
+                "INSERT INTO services (slug,name,price,currency,delivery,catalog_id,is_active) "
+                "VALUES (:slug,'Root svc','1.00','RUB','key',:cid,true) RETURNING id"
+            ),
+            {"slug": svc_root_slug, "cid": root_id},
+        )
+        svc_child_id = await c.scalar(
+            text(
+                "INSERT INTO services (slug,name,price,currency,delivery,catalog_id,is_active) "
+                "VALUES (:slug,'Child svc','1.00','RUB','key',:cid,true) RETURNING id"
+            ),
+            {"slug": svc_child_slug, "cid": child_id},
+        )
+        svc_deep_id = await c.scalar(
+            text(
+                "INSERT INTO services (slug,name,price,currency,delivery,catalog_id,is_active) "
+                "VALUES (:slug,'Deep svc','1.00','RUB','key',:cid,true) RETURNING id"
+            ),
+            {"slug": svc_deep_slug, "cid": deep_id},
+        )
+        svc_plain_id = await c.scalar(
+            text(
+                "INSERT INTO services (slug,name,price,currency,delivery,catalog_id,is_active) "
+                "VALUES (:slug,'Plain svc','1.00','RUB','key',NULL,true) RETURNING id"
+            ),
+            {"slug": svc_plain_slug},
+        )
+
+    detail = await http.get(f"/api/v1/catalog/services/by-slug/{svc_child_slug}")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["id"] == svc_child_id
+    assert detail.json()["catalog_id"] == child_id
+    assert detail.json()["slug"] == svc_child_slug
+    missing = await http.get(f"/api/v1/catalog/services/by-slug/{uniq('missing_svc')}")
+    assert missing.status_code == 404, missing.text
+
+    exact = await http.get(
+        "/api/v1/catalog/services",
+        params={"catalog_id": root_id, "limit": 100},
+    )
+    assert exact.status_code == 200, exact.text
+    exact_ids = {item["id"] for item in exact.json()["items"]}
+    assert svc_root_id in exact_ids
+    assert svc_child_id not in exact_ids
+
+    nested = await http.get(
+        "/api/v1/catalog/services",
+        params={"catalog_id": root_id, "include_children": "true", "limit": 100},
+    )
+    assert nested.status_code == 200, nested.text
+    nested_ids = {item["id"] for item in nested.json()["items"]}
+    assert {svc_root_id, svc_child_id, svc_deep_id} <= nested_ids
+    assert svc_plain_id not in nested_ids
+
+
 async def test_services_json_columns_default_when_omitted(engine):
     """Регресс: params/settings должны получать серверный дефолт '{}',
 
