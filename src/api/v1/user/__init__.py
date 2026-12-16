@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from .events import router as events_router
 from .gdpr import router as gdpr_router
+from .idempotency import router as idempotency_router
 from .me import router as me_router
 from .media import router as media_router
 from .oauth import router as oauth_router
@@ -23,6 +24,7 @@ router.include_router(services_router)
 router.include_router(sessions_router)
 router.include_router(purchases_router)
 router.include_router(operations_router)
+router.include_router(idempotency_router)
 router.include_router(oauth_router)
 router.include_router(verify_router)
 router.include_router(gdpr_router)

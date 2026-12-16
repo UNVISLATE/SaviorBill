@@ -109,6 +109,9 @@ DB-транзакцию на время внешнего вызова.
 - SSE-события `order.updated`, `operation.updated`, `payment.updated` —
   best-effort подсказки; источник истины — `GET`-эндпоинты заказа, платежа и
   `GET /api/v1/user/operations/{id}` / `GET /api/v1/admin/operations/jobs/{id}`.
+- `Idempotency-Key` из `POST /user/services/create` сохраняется в операции
+  `service.create`; разрешить ключ в `payment_id`/`order_id`/`operation_id`
+  можно через `GET /api/v1/user/idempotency/{key}` (см. `docs/payments.md`).
 - Триггеры (`order.created`, `payment.paid`, `service.delivered`,
   `service.auto_renew.*` и т.д.) пишутся в event-outbox
   (`scheduled_tasks(task_kind="trigger_event")`) в той же транзакции, что и

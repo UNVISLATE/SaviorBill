@@ -108,6 +108,18 @@ Lua-скриптом, который изолирует её особеннос�
 > показывает очередь операций на `/operations/jobs` и опрашивает активные
 > операции до терминального статуса.
 >
+> **Разрешение `Idempotency-Key`.** `POST /user/purchases/create` и
+> `POST /user/services/create` сохраняют ключ идемпотентности в `operations`
+> (и в `idempotency_keys` для повторов create-запросов). Авторизованный
+> эндпоинт `GET /api/v1/user/idempotency/{key}` (право `user.profile.read`,
+> только в рамках текущего аккаунта) возвращает
+> `{payment_id, order_id, operation_id, target_type, target_id, status}` по
+> ключу; отсутствующие связи — `null`. Неизвестный/чужой ключ — `404`,
+> невалидный формат — `400`, ключ, использованный в разных операциях с разными
+> целями, — `409`. Это позволяет клиенту передавать в `return_url` страницу с
+> ключом (например `/profile/order?idem=<key>`) и после возврата с оплаты
+> заменять его на канонический `?id=<payment_id>` / `?id=<order_id>`.
+>
 > Задержки и лимит — настройки `billing.pay_recheck.after_sec`,
 > `billing.pay_recheck.interval_sec`, `billing.pay_recheck.max_attempts`
 > (страница `/settings/billing`, RAW Settings). Первичный seed — из ENV

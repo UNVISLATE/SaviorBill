@@ -244,6 +244,144 @@ async def test_admin_recheck_and_refund_async_operations(
     assert {recheck_op["id"], refund_op["id"]} <= ids
 
 
+async def test_idempotency_key_resolver_links_payments_orders_and_operations(
+    http, new_user, seed, engine
+):
+    provider = await seed.pay_provider(secret=CALLBACK_SECRET)
+    sid = await seed.lua_service(price="5.00")
+    login, _pwd, hdr = await _auth(http, new_user)
+    async with engine.begin() as c:
+        await c.execute(
+            text("UPDATE accounts SET balance=100 WHERE login=:l"), {"l": login}
+        )
+
+    # 1. Пополнение баланса: ключ -> payment + payment.create operation.
+    topup_key = uniq("topup")
+    balance_return_url = f"/profile/payments?idem={topup_key}"
+    r = await http.post(
+        "/api/v1/user/purchases/create",
+        json={
+            "amount": "10.00",
+            "provider": provider,
+            "target": "balance",
+            "return_url": balance_return_url,
+        },
+        headers={**hdr, "Idempotency-Key": topup_key},
+    )
+    assert r.status_code == 201, r.text
+    topup = r.json()
+    rr = await http.get(f"/api/v1/user/idempotency/{topup_key}", headers=hdr)
+    assert rr.status_code == 200, rr.text
+    resolved = rr.json()
+    assert resolved["payment_id"] == topup["id"]
+    assert resolved["order_id"] is None
+    assert resolved["operation_id"] == topup["operation_id"]
+    assert resolved["target_type"] == "payment"
+    assert resolved["target_id"] == topup["id"]
+    assert resolved["status"] in ("pending", "processing", "succeeded")
+    async with engine.begin() as c:
+        stored_url = await c.scalar(
+            text(
+                "SELECT request_payload->>'return_url' FROM operations WHERE id=:i"
+            ),
+            {"i": topup["operation_id"]},
+        )
+    assert stored_url == balance_return_url
+
+    # 2. Покупка услуги провайдером: ключ -> payment + связанный заказ.
+    service_key = uniq("svcpay")
+    service_return_url = f"/profile/order?idem={service_key}"
+    r = await http.post(
+        "/api/v1/user/purchases/create",
+        json={
+            "target": "service",
+            "service_id": sid,
+            "provider": provider,
+            "return_url": service_return_url,
+        },
+        headers={**hdr, "Idempotency-Key": service_key},
+    )
+    assert r.status_code == 201, r.text
+    svc_pay = r.json()
+    assert svc_pay["user_svc_id"] is not None
+    rr = await http.get(f"/api/v1/user/idempotency/{service_key}", headers=hdr)
+    assert rr.status_code == 200, rr.text
+    resolved = rr.json()
+    assert resolved["payment_id"] == svc_pay["id"]
+    assert resolved["order_id"] == svc_pay["user_svc_id"]
+    assert resolved["operation_id"] == svc_pay["operation_id"]
+    assert resolved["target_type"] == "payment"
+    assert resolved["target_id"] == svc_pay["id"]
+
+    # 3. Ветка переиспользования pending-счёта: новый ключ резолвится через idempotency_keys.
+    reuse_key = uniq("reuse")
+    r = await http.post(
+        "/api/v1/user/purchases/create",
+        json={
+            "target": "service",
+            "service_id": sid,
+            "provider": provider,
+        },
+        headers={**hdr, "Idempotency-Key": reuse_key},
+    )
+    assert r.status_code == 201, r.text
+    reused = r.json()
+    assert reused["id"] == svc_pay["id"]
+    assert reused["user_svc_id"] == svc_pay["user_svc_id"]
+    rr = await http.get(f"/api/v1/user/idempotency/{reuse_key}", headers=hdr)
+    assert rr.status_code == 200, rr.text
+    resolved = rr.json()
+    assert resolved["payment_id"] == svc_pay["id"]
+    assert resolved["order_id"] == svc_pay["user_svc_id"]
+    assert resolved["operation_id"] == svc_pay["operation_id"]
+
+    # 4. Покупка с баланса: ключ -> order + service.create operation.
+    balance_svc_key = uniq("svcbal")
+    r = await http.post(
+        "/api/v1/user/services/create",
+        json={"service_id": sid},
+        headers={**hdr, "Idempotency-Key": balance_svc_key},
+    )
+    assert r.status_code == 201, r.text
+    order = r.json()
+    rr = await http.get(f"/api/v1/user/idempotency/{balance_svc_key}", headers=hdr)
+    assert rr.status_code == 200, rr.text
+    resolved = rr.json()
+    assert resolved["payment_id"] is None
+    assert resolved["order_id"] == order["id"]
+    assert resolved["operation_id"] == order["operation_id"]
+    assert resolved["target_type"] == "user_service"
+    assert resolved["target_id"] == order["id"]
+    await _wait_order_active(http, hdr, order["id"])
+
+    # 5. Действие над услугой: ключ из operations -> order + operation.
+    action_key = uniq("action")
+    r = await http.post(
+        f"/api/v1/user/services/{order['id']}/action",
+        json={"action": "freeze"},
+        headers={**hdr, "Idempotency-Key": action_key},
+    )
+    assert r.status_code == 202, r.text
+    action_op = r.json()
+    rr = await http.get(f"/api/v1/user/idempotency/{action_key}", headers=hdr)
+    assert rr.status_code == 200, rr.text
+    resolved = rr.json()
+    assert resolved["payment_id"] is None
+    assert resolved["order_id"] == order["id"]
+    assert resolved["operation_id"] == action_op["id"]
+    assert resolved["target_type"] == "user_service"
+    assert resolved["target_id"] == order["id"]
+
+    # 6. Изоляция аккаунтов и ошибки.
+    _login2, _pwd2, hdr2 = await _auth(http, new_user)
+    foreign = await http.get(f"/api/v1/user/idempotency/{service_key}", headers=hdr2)
+    assert foreign.status_code == 404, foreign.text
+    missing = await http.get(f"/api/v1/user/idempotency/{uniq('missing')}", headers=hdr)
+    assert missing.status_code == 404, missing.text
+    malformed = await http.get("/api/v1/user/idempotency/short", headers=hdr)
+    assert malformed.status_code == 400, malformed.text
+
+
 async def test_public_guest_purchase_async_polling(http, seed):
     provider = await seed.pay_provider(secret=CALLBACK_SECRET)
     sid = await seed.lua_service(price="5.00")
