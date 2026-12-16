@@ -31,6 +31,16 @@ def test_dockerignore_excludes_env_and_private_data():
     assert "**/.env" in lines
 
 
+def test_dockerignore_keeps_adminui_build_inputs():
+    lines = {
+        line.strip()
+        for line in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    }
+    assert "adminui" not in lines
+    assert "vendor" not in lines
+
+
 def test_setup_wizard_preserves_existing_secrets():
     text = (ROOT / "deploy" / "setup.sh").read_text(encoding="utf-8")
     assert 'existing_db_pass="$(get_env_var "DB_PASS")"' in text

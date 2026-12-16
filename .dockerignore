@@ -29,11 +29,11 @@ data-private
 examples
 
 # Другие сервисы собираются из своих контекстов.
+# adminui и vendor не исключаем: adminui/Dockerfile собирается из корневого
+# контекста (см. .github/workflows/release.yml) и копирует adminui/ + vendor/sbuiSDK.
 luaworker
 mediaworker
 scheduler
-adminui
-vendor
 
 # Документация и деплой-обвязка (кроме нужного pytest.ini) не нужны в образе.
 docs
