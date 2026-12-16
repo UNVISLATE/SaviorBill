@@ -83,6 +83,15 @@ async def test_wrong_password_rejected(http, new_user):
     assert r.status_code == 401
 
 
+async def test_login_unknown_user_returns_401_not_500(http):
+    for identifier in ("ghost_user", "ghost@example.test", "not an email"):
+        r = await http.post(
+            "/api/v1/auth/login",
+            json={"login": identifier, "password": "some-password"},
+        )
+        assert r.status_code == 401, (identifier, r.status_code, r.text)
+
+
 async def test_admin_route_forbidden_for_user(http, new_user):
     _, _, tokens = await new_user()
     r = await http.get(

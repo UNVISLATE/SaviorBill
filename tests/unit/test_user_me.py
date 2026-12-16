@@ -134,6 +134,22 @@ class TestUserMngrByLoginOrEmail:
 
         assert await mngr.by_login_or_email("nobody") is None
 
+    @pytest.mark.asyncio
+    async def test_by_email_invalid_identifier_returns_none_without_query(self) -> None:
+        session = SimpleNamespace(scalar=AsyncMock())
+        mngr = UserMngr(session=session)
+
+        assert await mngr.by_email("not-an-email") is None
+        session.scalar.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_by_login_or_email_unknown_plain_login_returns_none(self) -> None:
+        session = SimpleNamespace(scalar=AsyncMock(return_value=None))
+        mngr = UserMngr(session=session)
+
+        assert await mngr.by_login_or_email("ghost") is None
+        assert session.scalar.await_count == 1
+
 
 class TestLoginSchema:
     def test_accepts_email_as_login_field(self) -> None:

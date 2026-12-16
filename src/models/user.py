@@ -182,7 +182,12 @@ class UserMngr:
         сравнение через ``lower()`` защищает и от старых записей, созданных до
         нормализации.
         """
-        norm = normalize_email(email)
+        try:
+            norm = normalize_email(email)
+        except ValueError:
+            # Идентификатор может быть логином без @ (вход по логину/email,
+            # повторная установка email и т.п.) — это не ошибка поиска.
+            return None
         if norm is None:
             return None
         return await self.s.scalar(
