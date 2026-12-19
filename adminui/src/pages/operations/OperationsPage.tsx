@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react"
 import { Link } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
+  AlertCircle,
   Ban,
   CheckCircle2,
   ExternalLink,
@@ -254,35 +255,80 @@ function reasonHelp(task: AdminTask): string | undefined {
   return REASON_HELP[reasonOf(task)]
 }
 
-function ReasonInfo({ task }: { task: AdminTask }) {
+function ReasonInfo({
+  task,
+  showError = true,
+}: {
+  task: AdminTask
+  showError?: boolean
+}) {
+  const inlineError =
+    task.last_error && task.last_error !== reasonOf(task) ? task.last_error : null
   return (
-    <div className="flex max-w-64 items-center gap-1.5 text-xs">
-      <span className="leading-tight">{reasonLabel(task)}</span>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <button
-              type="button"
-              aria-label="Пояснение причины"
-              className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
-            >
-              <HelpCircle className="size-3.5" />
-            </button>
-          }
-        />
-        <TooltipContent className="max-w-sm">
-          <div className="space-y-1">
-            <p className="font-medium">{reasonLabel(task)}</p>
-            <p className="text-xs opacity-80">
-              {reasonHelp(task) ??
-                "Причина не распознана; полный payload смотрите в технических данных."}
-            </p>
-            <p className="font-mono text-[10px] opacity-60">{reasonOf(task)}</p>
-          </div>
-        </TooltipContent>
-      </Tooltip>
+    <div className="flex max-w-64 flex-col gap-0.5 text-xs">
+      <div className="flex items-center gap-1.5">
+        <span className="leading-tight">{reasonLabel(task)}</span>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                aria-label="Пояснение причины"
+                className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <HelpCircle className="size-3.5" />
+              </button>
+            }
+          />
+          <TooltipContent className="max-w-sm">
+            <div className="space-y-1">
+              <p className="font-medium">{reasonLabel(task)}</p>
+              <p className="text-xs opacity-80">
+                {reasonHelp(task) ??
+                  "Причина не распознана; полный payload смотрите в технических данных."}
+              </p>
+              <p className="font-mono text-[10px] opacity-60">{reasonOf(task)}</p>
+              {inlineError && (
+                <p className="whitespace-pre-wrap break-all font-mono text-[10px] text-destructive">
+                  {inlineError}
+                </p>
+              )}
+            </div>
+          </TooltipContent>
+        </Tooltip>
+      </div>
+      {showError && inlineError && (
+        <span
+          className="line-clamp-2 font-mono text-[10px] leading-tight text-destructive"
+          title={inlineError}
+        >
+          {inlineError}
+        </span>
+      )}
     </div>
   )
+}
+
+function relatedOperationError(
+  task: AdminTask,
+  operation?: AsyncOperationJob | null,
+): string | null {
+  if (!operation?.error_message) return null
+  if (
+    operation.target_type === "payment" &&
+    task.payment_id != null &&
+    operation.target_id === task.payment_id
+  ) {
+    return operation.error_message
+  }
+  if (
+    operation.target_type === "user_service" &&
+    task.order_id != null &&
+    operation.target_id === task.order_id
+  ) {
+    return operation.error_message
+  }
+  return null
 }
 
 function HandledBadge({ task }: { task: AdminTask }) {
@@ -606,6 +652,15 @@ export function OperationsPage() {
     setResolution("resolved")
     setTab("general")
   }
+
+  const selectedErrors = useMemo(() => {
+    if (!selected) return []
+    const messages = [
+      selected.last_error?.trim(),
+      relatedOperationError(selected, activeOp.data)?.trim(),
+    ].filter((value): value is string => Boolean(value))
+    return [...new Set(messages)]
+  }, [selected, activeOp.data])
 
   const columns: DataTableColumn<AdminTask>[] = useMemo(
     () => [
@@ -975,7 +1030,7 @@ export function OperationsPage() {
                         <div className="sm:col-span-2">
                           <p className="text-xs text-muted-foreground">Причина</p>
                           <div className="mt-1">
-                            <ReasonInfo task={selected} />
+                            <ReasonInfo task={selected} showError={false} />
                           </div>
                         </div>
                         {selected.handled_at && (
@@ -991,6 +1046,25 @@ export function OperationsPage() {
                           </div>
                         )}
                       </div>
+
+                      {selectedErrors.length > 0 && (
+                        <div
+                          role="alert"
+                          className="space-y-1.5 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+                        >
+                          <p className="flex items-center gap-1.5 font-medium">
+                            <AlertCircle className="size-3.5" /> Ошибка
+                          </p>
+                          {selectedErrors.map((message) => (
+                            <p
+                              key={message}
+                              className="whitespace-pre-wrap break-words font-mono text-[11px]"
+                            >
+                              {message}
+                            </p>
+                          ))}
+                        </div>
+                      )}
 
                       <DataPropertySheet
                         title="Технические данные (payload, только админы)"

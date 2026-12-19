@@ -177,6 +177,7 @@ async def test_capability_error_routes_to_review(monkeypatch) -> None:
     assert payment.private_data["review_reason"] == "check_error"
     assert "payment provider not found" in payment.private_data["check_error"]
     assert opened["kwargs"]["payload"] == {"reason": "check_error"}
+    assert "payment provider not found" in opened["kwargs"]["last_error"]
     vk.hdel.assert_awaited_once_with("billing:pay_attempts", str(payment.id))
 
 
@@ -247,7 +248,9 @@ async def test_recheck_error_routes_to_review(monkeypatch) -> None:
 
     assert payment.status == PayStatus.REVIEW
     assert payment.private_data["review_reason"] == "check_error"
+    assert payment.private_data["check_error"] == "provider timeout"
     assert opened["kwargs"]["payload"] == {"reason": "check_error"}
+    assert opened["kwargs"]["last_error"] == "provider timeout"
 
 
 @pytest.mark.asyncio

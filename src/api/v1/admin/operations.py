@@ -101,6 +101,10 @@ async def _enrich_tasks(
     out: list[AdminTask] = []
     for task in rows:
         item = AdminTask.from_model(task)
+        if not item.last_error and isinstance(task.payload, dict):
+            payload_error = task.payload.get("error")
+            if payload_error:
+                item.last_error = str(payload_error)[:512]
         if task.handled_by:
             handler = accounts.get(task.handled_by)
             item.handled_by_login = handler.login if handler else None
@@ -108,6 +112,16 @@ async def _enrich_tasks(
         if task.ref_type == "payment" and task.ref_id:
             payment = payments.get(task.ref_id)
             if payment is not None:
+                private = payment.private_data or {}
+                if not item.last_error:
+                    raw_error = (
+                        private.get("check_error")
+                        or private.get("fulfillment_error")
+                        or private.get("refund_error")
+                        or private.get("provider_error")
+                    )
+                    if raw_error:
+                        item.last_error = str(raw_error)[:512]
                 item.payment_id = payment.id
                 item.payment_status = payment.status
                 item.payment_amount = str(payment.amount)
@@ -135,6 +149,9 @@ async def _enrich_tasks(
             if usvc is not None:
                 item.order_status = usvc.status
                 item.order_price = str(usvc.price)
+                usvc_error = getattr(usvc, "error", None)
+                if not item.last_error and usvc_error:
+                    item.last_error = str(usvc_error)[:512]
 
         usvc = usvcs.get(task.ref_id) if task.ref_type == "user_service" else None
         if usvc is None and payment is not None and payment.user_svc_id:

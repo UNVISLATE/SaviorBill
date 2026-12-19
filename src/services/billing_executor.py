@@ -827,6 +827,7 @@ class BillingExecutor:
         )
         from models.admin_tasks import AdminTasksMngr
 
+        raw_error = (payment.private_data or {}).get("check_error")
         await AdminTasksMngr(session, vk=self.vk).open(
             task_type="payment_review",
             ref_type="payment",
@@ -834,6 +835,7 @@ class BillingExecutor:
             severity=severity,
             payload={"reason": reason},
             required_perm="purchases.review",
+            last_error=str(raw_error)[:512] if raw_error else None,
         )
 
     # --- перепроверка платежа ----------------------------------------------
@@ -1987,6 +1989,7 @@ class BillingExecutor:
             )
             from models.admin_tasks import AdminTasksMngr
 
+            delivery_error = getattr(usvc, "error", None) or private.get("delivery_error")
             await AdminTasksMngr(session, vk=self.vk).open(
                 task_type=(
                     "delivery_refund_required"
@@ -2004,6 +2007,9 @@ class BillingExecutor:
                     "price": str(usvc.price),
                     "attempts": usvc.delivery_attempts,
                 },
+                last_error=(
+                    str(delivery_error)[:512] if delivery_error else None
+                ),
             )
             return
 

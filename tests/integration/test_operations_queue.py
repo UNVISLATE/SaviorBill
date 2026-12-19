@@ -63,9 +63,10 @@ async def test_operations_summary_and_enriched_context(
                 text(
                     "INSERT INTO payments "
                     "(account_id, provider, amount, currency, base_amount, base_currency, "
-                    "status, target, external_id, paid_at) "
+                    "status, target, external_id, paid_at, private_data) "
                     "VALUES (:aid,'testpay',12.34,'RUB',10.00,'USD',"
-                    "'review','service','ext-test',now()) RETURNING id"
+                    "'review','service','ext-test',now(),"
+                    "CAST('{\"check_error\":\"RuntimeError: provider check failed\"}' AS JSON)) RETURNING id"
                 ),
                 {"aid": acc_id},
             )
@@ -105,6 +106,7 @@ async def test_operations_summary_and_enriched_context(
     assert payment_task["payment_provider_refund_available"] is False
     assert payment_task["payment_balance_refund_available"] is True
     assert payment_task["payment_check_available"] is False
+    assert payment_task["last_error"] == "RuntimeError: provider check failed"
 
     async with engine.begin() as c:
         await c.execute(

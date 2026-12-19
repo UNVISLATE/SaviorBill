@@ -636,7 +636,7 @@ class PayMngr:
                 requested_version=prov.script_version,
                 script_sha256=script_sha256,
             )
-        except Exception:
+        except Exception as exc:
             # Не возвращаем PAID: провайдер мог выполнить возврат, но не ответить или упасть по таймауту.
             # Оставляем REFUNDING до ручной сверки или refund-callback.
             await audit(
@@ -656,6 +656,7 @@ class PayMngr:
                 severity="critical",
                 required_perm="purchases.refund",
                 payload={"provider": payment.provider},
+                last_error=str(exc)[:512],
             )
             raise
 
@@ -1194,6 +1195,13 @@ class PayMngr:
         """Поставить REVIEW-платёж в операционную очередь админки."""
         from models.admin_tasks import AdminTasksMngr
 
+        private = getattr(payment, "private_data", None) or {}
+        raw_error = (
+            private.get("check_error")
+            or private.get("fulfillment_error")
+            or private.get("refund_error")
+            or private.get("provider_error")
+        )
         await AdminTasksMngr(self.s, vk=(self.bus.vk if self.bus else None)).open(
             task_type="payment_review",
             ref_type="payment",
@@ -1201,6 +1209,7 @@ class PayMngr:
             severity="critical",
             required_perm="purchases.review",
             payload={"reason": reason},
+            last_error=str(raw_error)[:512] if raw_error else None,
         )
 
     async def _enqueue_refund_service_operation(

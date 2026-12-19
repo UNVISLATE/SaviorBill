@@ -737,6 +737,7 @@ async def _compensate_payment_refund(
         severity="critical",
         required_perm="purchases.refund",
         payload={"provider": payment.provider, "error": (message or "")[:256]},
+        last_error=(message or code or "refund_unconfirmed")[:512],
     )
     return OperationStatus.REVIEW
 
