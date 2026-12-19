@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import timedelta
 
 import pytest
 import valkey.asyncio as valkey
@@ -520,13 +521,16 @@ async def test_processing_lease_recovered_by_scheduler(
 async def test_outbox_enqueue_does_not_rearm_processing(engine):
     sm = async_sessionmaker(engine, expire_on_commit=False)
     key = uniq("dlv_test")
+    # Далёкий run_at: живой scheduler в integration-стеке не должен успеть
+    # диспатчить синтетическую задачу между commit и проверкой статуса.
+    future_run_at = utc_now() + timedelta(hours=2)
     async with sm() as session:
         mngr = ScheduledTasksMngr(session)
         await mngr.upsert(
             dedup_key=key,
             task_kind="svc_deliver",
             ref_id=1,
-            run_at=utc_now(),
+            run_at=future_run_at,
             rearm=False,
         )
         await session.commit()
@@ -543,7 +547,7 @@ async def test_outbox_enqueue_does_not_rearm_processing(engine):
                 dedup_key=key,
                 task_kind="svc_deliver",
                 ref_id=1,
-                run_at=utc_now(),
+                run_at=future_run_at,
                 rearm=False,
             )
             await session.commit()
@@ -553,13 +557,14 @@ async def test_outbox_enqueue_does_not_rearm_processing(engine):
             )
             assert row is not None and row.status == "processing"
         async with sm() as session:
-            await ScheduledTasksMngr(session).reschedule(key, utc_now())
+            await ScheduledTasksMngr(session).reschedule(key, future_run_at)
             await session.commit()
         async with sm() as session:
             row = await session.scalar(
                 select(ScheduledTaskModel).where(ScheduledTaskModel.dedup_key == key)
             )
             assert row is not None and row.status == "pending"
+            assert row.locked_until is None
     finally:
         async with sm() as session:
             row = await session.scalar(
