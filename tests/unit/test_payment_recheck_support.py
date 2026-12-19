@@ -344,7 +344,7 @@ async def test_cancel_unpaid_cancels_pending_order_and_releases_keys(
 
         async def release_for_order(self, order_id):
             released["order_id"] = order_id
-            return 1
+            return []
 
     import models.service_keys as service_keys_module
 

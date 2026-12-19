@@ -147,6 +147,20 @@ def validate_pricing_config(price_type: str, config: dict | None) -> dict:
         raise ValueError(f"unknown price_type: {price_type!r}")
 
 
+_KEY_DELIVERY_PRICE_TYPES = (PriceType.FIXED, PriceType.TIERED)
+
+
+def _validate_delivery_price_type(delivery: str | None, price_type: str | None) -> None:
+    if (
+        delivery == "key"
+        and price_type is not None
+        and price_type not in _KEY_DELIVERY_PRICE_TYPES
+    ):
+        raise ValueError(
+            "delivery 'key' is only supported for price_type 'fixed' or 'tiered'"
+        )
+
+
 def _check_delivery(v: str) -> str:
     """Валидировать способ доставки по реестру зарегистрированных issuer'ов.
 
@@ -193,7 +207,15 @@ class Service(BaseModel):
     )
     out_of_stock: bool | None = Field(
         default=None,
-        description="Out of stock for key delivery; null = lua delivery",
+        description="Out of stock for key delivery; null for non-key delivery",
+    )
+    stock_status: str | None = Field(
+        default=None,
+        description="Public availability: in_stock | low_stock | out_of_stock; null for non-key delivery",
+    )
+    stock_status_by_tier: dict[str, str] = Field(
+        default_factory=dict,
+        description="Public availability per tariff code for tiered key services",
     )
     promo_quote: PromoQuote | None = Field(
         default=None,
@@ -232,7 +254,32 @@ class Service(BaseModel):
 
     def with_stock(self, out_of_stock: bool | None) -> "Service":
         """Вернуть копию с проставленным ``out_of_stock`` (для delivery=key)."""
-        return self.model_copy(update={"out_of_stock": out_of_stock})
+        status_val = None
+        if out_of_stock is not None:
+            status_val = "out_of_stock" if out_of_stock else "in_stock"
+        return self.model_copy(
+            update={"out_of_stock": out_of_stock, "stock_status": status_val}
+        )
+
+    def with_stock_status(
+        self, stock_status: str | None, by_tier: dict[str, str] | None = None
+    ) -> "Service":
+        """Вернуть копию с публичным ``stock_status`` и статусами тарифов."""
+        if stock_status is None:
+            return self.model_copy(
+                update={
+                    "out_of_stock": None,
+                    "stock_status": None,
+                    "stock_status_by_tier": {},
+                }
+            )
+        return self.model_copy(
+            update={
+                "out_of_stock": stock_status == "out_of_stock",
+                "stock_status": stock_status,
+                "stock_status_by_tier": dict(by_tier or {}),
+            }
+        )
 
     def with_promo_quote(self, quote: PromoQuote | None) -> "Service":
         """Вернуть копию с проставленным превью скидки (для ``?promo=CODE``)."""
@@ -347,8 +394,10 @@ class ServiceCreate(BaseModel):
             raise ValueError(
                 f"unknown price_type: {self.price_type!r} (available: {', '.join(PriceType.ALL)})"
             )
-        if self.delivery == "key" and self.price_type != PriceType.FIXED:
-            raise ValueError("delivery 'key' is only supported for price_type='fixed'")
+        if self.delivery == "key" and self.price_type not in _KEY_DELIVERY_PRICE_TYPES:
+            raise ValueError(
+                "delivery 'key' is only supported for price_type 'fixed' or 'tiered'"
+            )
         self.pricing_config = validate_pricing_config(self.price_type, self.pricing_config)
         self.settings = _validate_service_settings(self.settings)
         return self
@@ -387,8 +436,7 @@ class ServicePatch(BaseModel):
             raise ValueError(
                 f"unknown price_type: {self.price_type!r} (available: {', '.join(PriceType.ALL)})"
             )
-        if self.delivery == "key" and self.price_type is not None and self.price_type != PriceType.FIXED:
-            raise ValueError("delivery 'key' is only supported for price_type='fixed'")
+        _validate_delivery_price_type(self.delivery, self.price_type)
         if self.price_type is not None and self.pricing_config is not None:
             self.pricing_config = validate_pricing_config(self.price_type, self.pricing_config)
         if "settings" in self.model_fields_set:

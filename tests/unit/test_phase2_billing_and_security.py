@@ -12,7 +12,11 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 from api.v1.auth.claim import verify_claim_code
-from api.v1.internal.service_keys import import_keys_internal, require_lua_token
+from api.v1.internal.service_keys import (
+    LuaKeysImportIn,
+    import_keys_internal,
+    require_lua_token,
+)
 from dependencies.auth import get_current_acc
 from dependencies.payment import PayMngr
 from enums import Delivery, PayStatus, PayTarget, PriceType, UsvcStatus
@@ -372,6 +376,7 @@ async def test_internal_service_keys_token_and_create_batch():
     await require_lua_token(req, authorization="Bearer secret-tok")
 
     svc = SimpleNamespace(id=4, name="Keys", delivery=Delivery.KEY)
+    vk = AsyncMock()
     mngr = SimpleNamespace(
         s=SimpleNamespace(
             get=AsyncMock(return_value=svc),
@@ -380,8 +385,8 @@ async def test_internal_service_keys_token_and_create_batch():
         ),
         create_batch=AsyncMock(return_value=([SimpleNamespace(), SimpleNamespace()], 0)),
     )
-    body = MagicMock(service="4", keys=["k1", "k2"])
-    out = await import_keys_internal(body, mngr=mngr)
+    body = LuaKeysImportIn(service="4", keys=["k1", "k2"])
+    out = await import_keys_internal(body, mngr=mngr, vk=vk)
     assert out.imported == 2
     assert out.available_total == 2
     mngr.create_batch.assert_awaited_once_with(4, ["k1", "k2"])

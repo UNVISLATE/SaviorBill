@@ -52,6 +52,17 @@ import { ServiceSelect } from "@/components/common/ServiceSelect"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/shadsnui/tabs"
 import { toastError, toastSuccess } from "@/lib/toast"
 
+interface ServiceStockPool {
+  pool_key: string
+  tier_code: string | null
+  tier_title: string | null
+  available: number
+  used: number
+  total: number
+  out_of_stock: boolean
+  stock_status: "ok" | "low" | "out_of_stock"
+}
+
 interface ServiceStockItem {
   service_id: number
   service_name: string
@@ -60,11 +71,13 @@ interface ServiceStockItem {
   catalog_name: string | null
   price: string
   currency: string
+  price_type?: "fixed" | "custom" | "tiered" | "configurable"
   is_active: boolean
   available_keys: number
   used_keys: number
   total_keys: number
   stock_status: "ok" | "low" | "out_of_stock"
+  pools?: ServiceStockPool[]
 }
 
 interface ServiceKeysOverview {
@@ -80,6 +93,7 @@ interface ServiceKeysOverview {
 interface ServiceKeyItem {
   id: number
   service_id: number
+  pool_key?: string
   service_name: string | null
   service_slug: string | null
   is_used: boolean
@@ -112,6 +126,11 @@ function ImportKeysModal({
     defaultServiceId ? String(defaultServiceId) : (services[0]?.service_id ? String(services[0].service_id) : "")
   )
 
+  const selectedService = services.find((s) => String(s.service_id) === selectedServiceId)
+  const selectedPools = selectedService?.pools ?? []
+  const isTiered = selectedService?.price_type === "tiered"
+  const [selectedPool, setSelectedPool] = useState("")
+
   useEffect(() => {
     if (defaultServiceId) {
       setSelectedServiceId(String(defaultServiceId))
@@ -120,11 +139,22 @@ function ImportKeysModal({
     }
   }, [defaultServiceId, services, open])
 
+  useEffect(() => {
+    if (!selectedServiceId) {
+      setSelectedPool("")
+      return
+    }
+    const svc = services.find((s) => String(s.service_id) === selectedServiceId)
+    const pools = svc?.pools ?? []
+    setSelectedPool(pools[0]?.pool_key ?? "")
+  }, [selectedServiceId, services])
+
   const [text, setText] = useState("")
   const fileInputRef = useRef<HTMLInputElement>(null)
   const qc = useQueryClient()
 
   const keysCount = text.split("\n").map((s) => s.trim()).filter(Boolean).length
+  const canImport = Boolean(selectedServiceId) && keysCount > 0 && (!isTiered || Boolean(selectedPool))
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -146,6 +176,7 @@ function ImportKeysModal({
         await api.post("/v1/admin/service-keys/import", {
           service_id: Number(selectedServiceId),
           values,
+          ...(selectedPool ? { pool_key: selectedPool } : {}),
         })
       ).data
     },
@@ -181,6 +212,29 @@ function ImportKeysModal({
               placeholder="Выберите товар"
             />
           </div>
+
+          {isTiered && (
+            <div className="space-y-1.5">
+              <Label>Тариф (пул ключей)</Label>
+              <Select value={selectedPool} onValueChange={(v) => setSelectedPool(v ?? "")}>
+                <SelectTrigger>
+                  <SelectValue placeholder="Выберите тариф" />
+                </SelectTrigger>
+                <SelectContent>
+                  {selectedPools.map((p) => (
+                    <SelectItem key={p.pool_key} value={p.pool_key}>
+                      {p.tier_title || p.tier_code || p.pool_key} — свободно {p.available} шт.
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {selectedPools.length === 0 && (
+                <p className="text-xs text-destructive">
+                  У услуги не настроены тарифы — добавьте тарифы в редакторе услуги.
+                </p>
+              )}
+            </div>
+          )}
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
@@ -222,7 +276,7 @@ function ImportKeysModal({
             Отмена
           </Button>
           <Button
-            disabled={!selectedServiceId || keysCount === 0 || importMutation.isPending}
+            disabled={!canImport || importMutation.isPending}
             onClick={() => importMutation.mutate()}
           >
             {importMutation.isPending ? "Импорт…" : `Импортировать ${keysCount} ключей`}
@@ -244,6 +298,7 @@ export function ServiceKeysPage() {
   const activeTab = searchParams.get("tab") || "overview"
   const serviceFilter = searchParams.get("service_id") || "all"
   const statusFilter = searchParams.get("status") || "all"
+  const poolFilter = searchParams.get("pool_key") || "all"
   const [searchQuery, setSearchQuery] = useState("")
 
   const [importModalOpen, setImportModalOpen] = useState(false)
@@ -285,14 +340,20 @@ export function ServiceKeysPage() {
   // Запрос журнала ключей
   const isUsedParam = statusFilter === "available" ? false : statusFilter === "used" ? true : undefined
   const serviceIdParam = serviceFilter !== "all" ? Number(serviceFilter) : undefined
+  const poolParam = poolFilter !== "all" ? poolFilter : undefined
+  const selectedOverviewService = overview?.items.find(
+    (i) => String(i.service_id) === serviceFilter
+  )
+  const filterPools = selectedOverviewService?.pools ?? []
 
   const { data: keysPage, isLoading: isKeysLoading, refetch: refetchKeys } = useQuery({
-    queryKey: ["admin-global-service-keys", serviceIdParam, isUsedParam, searchQuery],
+    queryKey: ["admin-global-service-keys", serviceIdParam, poolParam, isUsedParam, searchQuery],
     queryFn: async () =>
       (
         await api.get<KeysPageResponse>("/v1/admin/service-keys", {
           params: {
             service_id: serviceIdParam,
+            pool_key: poolParam,
             is_used: isUsedParam,
             order_id: searchQuery && !isNaN(Number(searchQuery)) ? Number(searchQuery) : undefined,
             limit: 50,
@@ -339,6 +400,7 @@ export function ServiceKeysPage() {
       const n = new URLSearchParams(prev)
       if (serviceId === "all") n.delete("service_id")
       else n.set("service_id", serviceId)
+      n.delete("pool_key")
       n.set("tab", "keys")
       return n
     })
@@ -628,6 +690,47 @@ export function ServiceKeysPage() {
                         >
                           {item.available_keys}
                         </span>
+                        {item.price_type === "tiered" && (item.pools?.length ?? 0) > 0 && (
+                          <div className="mt-2 space-y-1.5">
+                            {item.pools!.map((p) => (
+                              <div
+                                key={p.pool_key}
+                                className="flex items-center gap-2 whitespace-nowrap text-[11px]"
+                              >
+                                <span className="text-muted-foreground max-w-[130px] truncate">
+                                  {p.tier_title || p.tier_code || p.pool_key}
+                                </span>
+                                <span
+                                  className={`font-mono font-semibold ${
+                                    p.stock_status === "out_of_stock"
+                                      ? "text-red-500"
+                                      : p.stock_status === "low"
+                                      ? "text-amber-500"
+                                      : "text-emerald-500"
+                                  }`}
+                                >
+                                  {p.available} шт.
+                                </span>
+                                <Badge
+                                  variant="outline"
+                                  className={`text-[9px] px-1 py-0 ${
+                                    p.stock_status === "out_of_stock"
+                                      ? "border-red-500/40 text-red-500"
+                                      : p.stock_status === "low"
+                                      ? "border-amber-500/40 text-amber-500"
+                                      : "border-emerald-500/40 text-emerald-500"
+                                  }`}
+                                >
+                                  {p.stock_status === "out_of_stock"
+                                    ? "Нет"
+                                    : p.stock_status === "low"
+                                    ? "Мало"
+                                    : "Есть"}
+                                </Badge>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </TableCell>
                       <TableCell className="font-mono text-xs text-muted-foreground">
                         {item.used_keys}
@@ -699,6 +802,7 @@ export function ServiceKeysPage() {
                         const n = new URLSearchParams(prev)
                         if (val === "all") n.delete("service_id")
                         else n.set("service_id", val ?? "")
+                        n.delete("pool_key")
                         return n
                       })
                     }}
@@ -715,6 +819,32 @@ export function ServiceKeysPage() {
                       ))}
                     </SelectContent>
                   </Select>
+
+                  {selectedOverviewService?.price_type === "tiered" && filterPools.length > 0 && (
+                    <Select
+                      value={poolFilter}
+                      onValueChange={(val) => {
+                        setSearchParams((prev) => {
+                          const n = new URLSearchParams(prev)
+                          if (val === "all") n.delete("pool_key")
+                          else n.set("pool_key", val ?? "")
+                          return n
+                        })
+                      }}
+                    >
+                      <SelectTrigger className="w-[170px] h-8 text-xs">
+                        <SelectValue placeholder="Все тарифы" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">Все тарифы</SelectItem>
+                        {filterPools.map((p) => (
+                          <SelectItem key={p.pool_key} value={p.pool_key}>
+                            {p.tier_title || p.tier_code || p.pool_key}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
 
                   {/* Статус */}
                   <Select
@@ -757,6 +887,7 @@ export function ServiceKeysPage() {
                   <TableRow>
                     <TableHead className="w-16">ID</TableHead>
                     <TableHead>Товар / Услуга</TableHead>
+                    <TableHead>Пул / Тариф</TableHead>
                     <TableHead>Значение ключа</TableHead>
                     <TableHead>Статус</TableHead>
                     <TableHead>Заказ</TableHead>
@@ -767,14 +898,14 @@ export function ServiceKeysPage() {
                 <TableBody>
                   {isKeysLoading && (
                     <TableRow>
-                      <TableCell colSpan={7} className="py-8 text-center text-sm text-muted-foreground">
+                      <TableCell colSpan={8} className="py-8 text-center text-sm text-muted-foreground">
                         Загрузка ключей…
                       </TableCell>
                     </TableRow>
                   )}
                   {!isKeysLoading && (keysPage?.items?.length ?? 0) === 0 && (
                     <TableRow>
-                      <TableCell colSpan={7} className="py-8 text-center text-sm text-muted-foreground">
+                      <TableCell colSpan={8} className="py-8 text-center text-sm text-muted-foreground">
                         Ключей с выбранными фильтрами не найдено.
                       </TableCell>
                     </TableRow>
@@ -791,6 +922,15 @@ export function ServiceKeysPage() {
                         >
                           {k.service_name || `Услуга #${k.service_id}`}
                         </Link>
+                      </TableCell>
+                      <TableCell>
+                        {k.pool_key ? (
+                          <Badge variant="outline" className="text-[10px] font-mono">
+                            {filterPools.find((p) => p.pool_key === k.pool_key)?.tier_title || k.pool_key}
+                          </Badge>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">Базовый</span>
+                        )}
                       </TableCell>
                       <TableCell className="font-mono text-xs">
                         {revealed[k.id] ? (

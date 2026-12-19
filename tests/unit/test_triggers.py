@@ -217,9 +217,12 @@ async def test_key_stock_triggers():
     disp.fired.clear()
     session.scalar.return_value = 2
     await check_and_fire_key_stock_triggers(session, svc, disp)
-    assert len(disp.fired) == 1
-    assert disp.fired[0][0] == TriggerEvent.SERVICE_KEYS_LOW
+    assert [e for e, _ in disp.fired] == [
+        TriggerEvent.SERVICE_KEYS_LOW,
+        TriggerEvent.KEY_STOCK_LOW,
+    ]
     assert disp.fired[0][1]["keys_left"] == 2
+    assert disp.fired[0][1]["tier_code"] is None
 
     disp.fired.clear()
     session.scalar.return_value = 10

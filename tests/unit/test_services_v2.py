@@ -452,7 +452,10 @@ def test_pydantic_schemas_services_v2():
         CustomPricingConfig(min=Decimal("500"), max=Decimal("100"))
 
     # 2. ServiceCreate with custom and delivery constraints
-    with pytest.raises(ValueError, match="delivery 'key' is only supported for price_type='fixed'"):
+    with pytest.raises(
+        ValueError,
+        match="delivery 'key' is only supported for price_type 'fixed' or 'tiered'",
+    ):
         ServiceCreate(
             slug="new-custom",
             name="New Custom",

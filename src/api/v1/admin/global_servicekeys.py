@@ -1,36 +1,41 @@
-"""Админ: глобальное управление пулом цифровых ключей (/api/v1/admin/service-keys)."""
+"""Админ: глобальный реестр цифровых ключей (/api/v1/admin/service-keys)."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func, select
+from types import SimpleNamespace
 
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
+import valkey.asyncio as valkey
+from sqlalchemy import select
+
+from api.v1.admin.servicekeys import _pool_or_400, build_service_stock
 from dependencies.catalog import (
     ServiceKeysMngr,
     ServiceMngr,
     get_service_mngr,
     get_servicekeys_mngr,
 )
-import valkey.asyncio as valkey
 from dependencies.rbac import require_perm
-from dependencies.valkey import get_valkey_client
-from services.catalog_cache import invalidate_catalog_cache, invalidate_service_entity
-from models.service_catalogs import ServiceCatalogsModel
-from models.service import ServiceModel
-from models.service_keys import ServiceKeysModel
-from schemas.page import Page
-from pydantic import BaseModel, Field
 from dependencies.settings import SystemSettingsMngr, get_settings_mngr
 from dependencies.triggers import TriggerDispatcher, get_dispatcher
+from dependencies.valkey import get_valkey_client
 from lifecycle.triggers.stock import check_and_fire_key_stock_triggers
+from models.service import ServiceModel
+from models.service_catalogs import ServiceCatalogsModel
+from models.service_keys import ServiceKeysModel
+from schemas.page import Page
 from schemas.service_keys import (
     GlobalServiceKeysImportIn,
     ServiceKeyGlobalOut,
+    ServiceKeyOut,
     ServiceKeyRevealOut,
     ServiceKeysImportOut,
     ServiceKeysOverviewOut,
     ServiceStockItem,
+    ServiceStockPoolOut,
 )
+from services.key_stock import invalidate_stock
 from utils.pagination import (
     PageParams,
     apply_sort,
@@ -52,10 +57,13 @@ _KEY_SORT_FIELDS = {"id", "created_at", "is_used", "used_at"}
 )
 async def list_global_keys(
     service_id: int | None = None,
+    pool_key: str | None = None,
+    tier_code: str | None = None,
     is_used: bool | None = None,
     order_id: int | None = None,
     pp: PageParams = Depends(page_params),
     sort: str | None = Depends(sort_param),
+    svc_mngr: ServiceMngr = Depends(get_service_mngr),
     mngr: ServiceKeysMngr = Depends(get_servicekeys_mngr),
 ) -> Page[ServiceKeyGlobalOut]:
     stmt = (
@@ -69,6 +77,17 @@ async def list_global_keys(
 
     if service_id is not None:
         stmt = stmt.where(ServiceKeysModel.service_id == service_id)
+    raw_pool = (tier_code or "").strip() or (pool_key or "").strip()
+    if service_id is not None and (pool_key is not None or tier_code is not None):
+        service = await svc_mngr.by_id(service_id)
+        if service is not None:
+            selected = _pool_or_400(service, pool_key, tier_code)
+            if selected is not None:
+                stmt = stmt.where(ServiceKeysModel.pool_key == selected)
+        elif raw_pool:
+            stmt = stmt.where(ServiceKeysModel.pool_key == raw_pool)
+    elif raw_pool:
+        stmt = stmt.where(ServiceKeysModel.pool_key == raw_pool)
     if is_used is not None:
         stmt = stmt.where(ServiceKeysModel.is_used == is_used)
     if order_id is not None:
@@ -79,15 +98,13 @@ async def list_global_keys(
         stmt = stmt.order_by(ServiceKeysModel.created_at.desc())
 
     def _transform(row) -> ServiceKeyGlobalOut:  # noqa: ANN001
-        # row can be a Row tuple (ServiceKeysModel, service_name, service_slug)
         key_model = row[0]
-        s_name = row[1]
-        s_slug = row[2]
         return ServiceKeyGlobalOut(
             id=key_model.id,
             service_id=key_model.service_id,
-            service_name=s_name,
-            service_slug=s_slug,
+            pool_key=str(key_model.pool_key or ""),
+            service_name=row[1],
+            service_slug=row[2],
             is_used=key_model.is_used,
             used_at=key_model.used_at,
             order_id=key_model.order_id,
@@ -116,7 +133,6 @@ async def get_keys_overview(
 ) -> ServiceKeysOverviewOut:
     if threshold is None or threshold <= 0:
         threshold = await settings.get_int("service.keys_low_threshold", 5) or 5
-    # Запрашиваем все услуги с типом выдачи key
     services_stmt = (
         select(
             ServiceModel.id,
@@ -127,6 +143,10 @@ async def get_keys_overview(
             ServiceModel.price,
             ServiceModel.currency,
             ServiceModel.is_active,
+            ServiceModel.price_type,
+            ServiceModel.pricing_config,
+            ServiceModel.settings,
+            ServiceModel.delivery,
         )
         .outerjoin(ServiceCatalogsModel, ServiceModel.catalog_id == ServiceCatalogsModel.id)
         .where(ServiceModel.delivery == "key")
@@ -134,69 +154,67 @@ async def get_keys_overview(
     )
     services_res = (await mngr.s.execute(services_stmt)).all()
 
-    # Группировка ключей по service_id и is_used
-    counts_stmt = (
-        select(
-            ServiceKeysModel.service_id,
-            ServiceKeysModel.is_used,
-            func.count(ServiceKeysModel.id).label("cnt"),
-        )
-        .group_by(ServiceKeysModel.service_id, ServiceKeysModel.is_used)
-    )
-    counts_res = (await mngr.s.execute(counts_stmt)).all()
-
-    counts_map: dict[int, dict[bool, int]] = {}
-    for sid, is_used, cnt in counts_res:
-        if sid not in counts_map:
-            counts_map[sid] = {False: 0, True: 0}
-        counts_map[sid][bool(is_used)] = int(cnt or 0)
-
     items: list[ServiceStockItem] = []
     total_avail = 0
     total_used = 0
+    total_keys = 0
     out_of_stock_count = 0
     low_stock_count = 0
 
     for s in services_res:
-        sid = s.id
-        sc = counts_map.get(sid, {False: 0, True: 0})
-        avail = sc.get(False, 0)
-        used = sc.get(True, 0)
-        total = avail + used
+        service_obj = SimpleNamespace(
+            id=s.id,
+            price_type=s.price_type,
+            pricing_config=s.pricing_config or {},
+        )
+        stock = await build_service_stock(service_obj, mngr.s, int(threshold))
+        avail = int(stock.available)
+        pools = list(stock.pools)
+        used = sum(p.used for p in pools)
+        total = sum(p.total for p in pools)
+        if not pools:
+            pools = [
+                ServiceStockPoolOut.build(
+                    pool_key="",
+                    available=avail,
+                    used=0,
+                    total=0,
+                    threshold=int(threshold),
+                )
+            ]
 
         total_avail += avail
         total_used += used
+        total_keys += total
 
-        if avail == 0:
-            status_str = "out_of_stock"
+        if stock.stock_status == "out_of_stock":
             out_of_stock_count += 1
-        elif avail < threshold:
-            status_str = "low"
+        elif stock.stock_status == "low":
             low_stock_count += 1
-        else:
-            status_str = "ok"
 
         items.append(
             ServiceStockItem(
-                service_id=sid,
+                service_id=s.id,
                 service_name=s.name,
                 service_slug=s.slug,
                 catalog_id=s.catalog_id,
                 catalog_name=s.catalog_name,
                 price=s.price,
                 currency=s.currency,
+                price_type=s.price_type or "fixed",
                 is_active=s.is_active,
                 available_keys=avail,
                 used_keys=used,
                 total_keys=total,
-                stock_status=status_str,
+                stock_status=stock.stock_status,
+                pools=pools,
             )
         )
 
     return ServiceKeysOverviewOut(
         total_available=total_avail,
         total_used=total_used,
-        total_keys=total_avail + total_used,
+        total_keys=total_keys,
         out_of_stock_count=out_of_stock_count,
         low_stock_count=low_stock_count,
         threshold=threshold,
@@ -220,10 +238,12 @@ async def import_keys_globally(
     svc = await svc_mngr.by_id(body.service_id)
     if svc is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "service not found")
-    created, skipped = await mngr.create_batch(body.service_id, body.values)
+    pool = _pool_or_400(svc, body.pool_key, body.tier_code, required=True)
+    created, skipped = await mngr.create_batch(
+        body.service_id, body.values, pool_key=pool
+    )
     await mngr.s.commit()
-    await invalidate_service_entity(vk, body.service_id)
-    from schemas.service_keys import ServiceKeyOut
+    await invalidate_stock(vk, body.service_id, pool)
     return ServiceKeysImportOut(
         added=len(created),
         skipped=skipped,
@@ -248,7 +268,7 @@ async def reveal_key_globally(
 
 
 class KeysThresholdIn(BaseModel):
-    threshold: int = Field(ge=1, le=10000, description="Новый порог малого остатка ключей")
+    threshold: int = Field(ge=1, le=10000, description="Порог малого остатка ключей")
 
 
 @router.post(
@@ -281,12 +301,15 @@ async def delete_key_globally(
     if key is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "key not found")
     service_id = key.service_id
+    pool_key = str(key.pool_key or "")
     await mngr.delete(key_id)
     await mngr.s.commit()
-    await invalidate_service_entity(vk, service_id)
+    await invalidate_stock(vk, service_id, pool_key)
     service = await mngr.s.get(ServiceModel, service_id)
     if service is not None:
-        await check_and_fire_key_stock_triggers(mngr.s, service, dispatcher)
+        await check_and_fire_key_stock_triggers(
+            mngr.s, service, dispatcher, pool_key=pool_key
+        )
 
 
 __all__ = ["router"]

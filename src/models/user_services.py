@@ -310,11 +310,18 @@ class UserServicesMngr:
             mode = await self.settings.get("keys.reservation.mode", "none")
             if str(mode or "none").strip().lower() == "ttl":
                 ttl = await self.settings.get_int("keys.reservation.ttl_sec", 1800)
-                from models.service_keys import ServiceKeysMngr
+                from models.service_keys import ServiceKeysMngr, key_pool_for_order
 
-                await ServiceKeysMngr(self.s, self.box).reserve_for_order(
-                    service.id, usvc.id, ttl or 1800
+                pool_key = key_pool_for_order(service, order_config)
+                reserved = await ServiceKeysMngr(self.s, self.box).reserve_for_order(
+                    service.id, usvc.id, ttl or 1800, pool_key=pool_key
                 )
+                if reserved and getattr(self.bus, "vk", None) is not None:
+                    from services.key_stock import schedule_stock_invalidation
+
+                    schedule_stock_invalidation(
+                        self.s, self.bus.vk, service.id, pool_key
+                    )
 
         if deliver:
             await self.deliver(

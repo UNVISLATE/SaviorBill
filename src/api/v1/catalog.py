@@ -18,9 +18,10 @@ from dependencies.ratelimit import LimitKind, authenticated_ident, enforce_rate_
 from dependencies.settings import SystemSettingsMngr, get_settings_reader
 from dependencies.valkey import get_valkey_client
 import valkey.asyncio as valkey
-from enums import Delivery
+from enums import Delivery, PriceType
 from models.service import ServiceModel
 from models.user import UserModel
+from models.service_keys import tier_codes_for_service
 from schemas.catalog import CatalogResponse
 from schemas.page import Page
 from schemas.promo import PromoQuote
@@ -37,20 +38,92 @@ from services.catalog_cache import (
     set_cached_catalog_page,
     set_cached_service_entities,
 )
+from services.key_stock import (
+    load_stock_availability,
+    stock_status,
+)
 from utils.pagination import PageParams, page_params, paginate
 from utils.public_pagination import normalize_public_limit
 
 router = APIRouter(prefix="/api/v1/catalog", tags=["catalog"])
 
 
-async def _with_stock(
-    svc: Service, service_id: int, keys_mngr: ServiceKeysMngr
-) -> Service:
-    """Проставить ``out_of_stock`` для delivery=key (вычисляемый статус, §4.2)."""
+_DYNAMIC_STOCK_FIELDS = ("out_of_stock", "stock_status", "stock_status_by_tier")
+
+
+def _static_service_dump(svc: Service) -> dict[str, Any]:
+    """Dump static card fields only: stock is always overlaid on read."""
+    data = svc.model_dump(mode="json")
+    for field in _DYNAMIC_STOCK_FIELDS:
+        data.pop(field, None)
+    return data
+
+
+def _service_pool_refs(svc: Service) -> list[tuple[int, str]]:
+    """Пулы, остатки которых нужны для карточки key-услуги."""
     if svc.delivery != Delivery.KEY:
-        return svc
-    available = await keys_mngr.count_available(service_id)
-    return svc.with_stock(available == 0)
+        return []
+    if svc.price_type == PriceType.TIERED:
+        codes = tier_codes_for_service(svc)
+        if codes:
+            return [(int(svc.id), code) for code in codes]
+    return [(int(svc.id), "")]
+
+
+def _overlay_service_stock(
+    svc: Service,
+    availability: dict[tuple[int, str], int],
+    threshold: int,
+) -> Service:
+    if svc.delivery != Delivery.KEY:
+        return svc.with_stock_status(None)
+    if svc.price_type == PriceType.TIERED:
+        codes = tier_codes_for_service(svc)
+        if codes:
+            by_tier = {
+                code: stock_status(availability.get((int(svc.id), code), 0), threshold)
+                for code in codes
+            }
+            values = list(by_tier.values())
+            if all(v == "out_of_stock" for v in values):
+                aggregate = "out_of_stock"
+            elif any(v != "in_stock" for v in values):
+                aggregate = "low_stock"
+            else:
+                aggregate = "in_stock"
+            return svc.with_stock_status(aggregate, by_tier)
+    status_val = stock_status(
+        availability.get((int(svc.id), ""), 0), threshold
+    )
+    return svc.with_stock_status(status_val)
+
+
+async def _apply_stock_overlay(
+    items: list[Service],
+    *,
+    session,  # noqa: ANN001 - AsyncSession
+    vk: valkey.Valkey,
+    settings: SystemSettingsMngr,
+    use_cache: bool,
+) -> list[Service]:
+    refs: list[tuple[int, str]] = []
+    for svc in items:
+        refs.extend(_service_pool_refs(svc))
+    threshold = await settings.get_int("service.keys_low_threshold", 5) or 5
+    availability = (
+        await load_stock_availability(
+            session,
+            vk,
+            refs,
+            settings,
+            use_cache=use_cache,
+        )
+        if refs
+        else {}
+    )
+    return [
+        _overlay_service_stock(svc, availability, int(threshold)) for svc in items
+    ]
 
 
 async def _catalog_subtree_ids(mngr: ServiceMngr, root_id: int) -> list[int]:
@@ -94,14 +167,34 @@ async def _serve_public_service(
     if cache_enabled and not promo:
         raw_cached = await get_cached_service_raw(vk, service_id)
         if raw_cached is not None:
-            return Response(content=raw_cached, media_type="application/json")
+            try:
+                cached = Service.model_validate_json(raw_cached)
+            except Exception:  # noqa: BLE001 - битый кэш пересчитаем из БД
+                cached = None
+            if cached is not None:
+                overlaid = await _apply_stock_overlay(
+                    [cached],
+                    session=keys_mngr.s,
+                    vk=vk,
+                    settings=settings,
+                    use_cache=True,
+                )
+                return overlaid[0]
 
-    result = await _with_stock(Service.from_model(svc_model), service_id, keys_mngr)
-
+    static_service = Service.from_model(svc_model)
     if cache_enabled:
         await set_cached_service_entities(
-            vk, {service_id: result.model_dump()}, ttl_sec=ttl
+            vk, {service_id: _static_service_dump(static_service)}, ttl_sec=ttl
         )
+    result = (
+        await _apply_stock_overlay(
+            [static_service],
+            session=keys_mngr.s,
+            vk=vk,
+            settings=settings,
+            use_cache=cache_enabled,
+        )
+    )[0]
 
     if promo:
         if acc is None:
@@ -229,11 +322,13 @@ async def list_services(
             stmt.offset(pp.offset).limit(effective_limit)
         )
         models = (await mngr.s.scalars(slice_stmt)).all()
-        items = []
-        for m in models:
-            svc = Service.from_model(m)
-            svc = await _with_stock(svc, svc.id, keys_mngr)
-            items.append(svc)
+        items = await _apply_stock_overlay(
+            [Service.from_model(m) for m in models],
+            session=mngr.s,
+            vk=vk,
+            settings=settings,
+            use_cache=False,
+        )
         has_more = (pp.offset + effective_limit) < total
         return Page(
             items=items,
@@ -290,8 +385,7 @@ async def list_services(
             model = missing_models.get(mid)
             if model is not None:
                 svc = Service.from_model(model)
-                svc = await _with_stock(svc, svc.id, keys_mngr)
-                dump = svc.model_dump()
+                dump = _static_service_dump(svc)
                 cached_entities[mid] = dump
                 missing_to_cache[mid] = dump
 
@@ -303,6 +397,13 @@ async def list_services(
         for sid in slice_ids
         if sid in cached_entities
     ]
+    items = await _apply_stock_overlay(
+        items,
+        session=mngr.s,
+        vk=vk,
+        settings=settings,
+        use_cache=True,
+    )
 
     page = Page(
         items=items,
@@ -311,8 +412,8 @@ async def list_services(
         offset=pp.offset,
         has_more=has_more,
     )
-    # Страницы с key-товарами не кэшируем готовым JSON: out_of_stock зависит
-    # от остатков и резервов ключей.
+    # Страницы с key-товарами не кэшируем готовым JSON: статус наличия
+    # зависит от остатков и резервов ключей и накладывается на чтении.
     if not any(svc.delivery == Delivery.KEY for svc in items):
         await set_cached_catalog_page(
             vk,
@@ -381,14 +482,6 @@ async def get_service(
     vk: valkey.Valkey = Depends(get_valkey_client),
 ) -> Service:
     """Получить активную услугу по идентификатору."""
-    cache_enabled_raw = await settings.get("catalog.cache.enabled", "1")
-    cache_enabled = cache_enabled_raw.strip().lower() in ("1", "true", "yes", "on")
-
-    if cache_enabled and not promo:
-        raw_cached = await get_cached_service_raw(vk, service_id)
-        if raw_cached is not None:
-            return Response(content=raw_cached, media_type="application/json")
-
     svc = await mngr.get_active(service_id)
     return await _serve_public_service(
         request,

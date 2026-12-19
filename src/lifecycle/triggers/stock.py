@@ -1,4 +1,4 @@
-"""Проверка остатка цифровых ключей услуги и вызов триггеров."""
+"""Триггеры остатков цифровых ключей по пулам (услуга/тариф)."""
 
 from __future__ import annotations
 
@@ -13,19 +13,26 @@ log = logging.getLogger("saviorbill.triggers.stock")
 
 async def check_and_fire_key_stock_triggers(
     session: AsyncSession,
-    service,  # noqa: ANN001 — ServiceModel
-    dispatcher,  # noqa: ANN001 — TriggerDispatcher | None
+    service,  # noqa: ANN001 - ServiceModel
+    dispatcher,  # noqa: ANN001 - TriggerDispatcher | None
+    *,
+    pool_key: str | None = None,
 ) -> None:
-    """Проверить доступный остаток цифровых ключей услуги и при необходимости вызвать триггер.
+    """Проверить остаток ключей по пулу и отправить события триггеров.
 
-    Вызывает:
-      - ``TriggerEvent.SERVICE_KEYS_EMPTY`` — если доступных ключей 0 шт.
-      - ``TriggerEvent.SERVICE_KEYS_LOW`` — если доступных ключей меньше установленного порога.
+    Для fixed-услуги пул один (``""``), для tiered проверяются все тарифы
+    (или только переданный ``pool_key``). Контекст содержит ``pool_key`` и
+    ``tier_code`` (``None`` для fixed).
     """
     if dispatcher is None or service is None:
         return
 
-    from models.service_keys import ServiceKeysModel
+    from models.service_keys import (
+        DEFAULT_POOL_KEY,
+        ServiceKeysMngr,
+        ServiceKeysModel,
+        tier_codes_for_service,
+    )
 
     try:
         threshold = 5
@@ -41,29 +48,41 @@ async def check_and_fire_key_stock_triggers(
                 except ValueError:
                     threshold = 5
 
-        remaining = await session.scalar(
-            select(func.count(ServiceKeysModel.id)).where(
-                ServiceKeysModel.service_id == service.id,
-                ServiceKeysModel.is_used.is_(False),
+        if tier_codes_for_service(service):
+            pools = [pool_key] if pool_key is not None else tier_codes_for_service(service)
+        else:
+            pools = [DEFAULT_POOL_KEY]
+
+        for pool in pools:
+            remaining = await session.scalar(
+                select(func.count(ServiceKeysModel.id)).where(
+                    ServiceKeysModel.service_id == service.id,
+                    ServiceKeysModel.pool_key == (pool or DEFAULT_POOL_KEY),
+                    ServiceKeysModel.is_used.is_(False),
+                    ServiceKeysMngr._available_condition(),
+                )
             )
-        )
-        remaining = int(remaining or 0)
+            remaining = int(remaining or 0)
 
-        ctx = {
-            "service_id": service.id,
-            "service_name": service.name,
-            "service_slug": service.slug,
-            "keys_left": remaining,
-            "threshold": threshold,
-        }
+            ctx = {
+                "service_id": service.id,
+                "service_name": service.name,
+                "service_slug": service.slug,
+                "keys_left": remaining,
+                "threshold": threshold,
+                "pool_key": pool or DEFAULT_POOL_KEY,
+                "tier_code": (pool or DEFAULT_POOL_KEY) or None,
+            }
 
-        if remaining == 0:
-            await dispatcher.fire(TriggerEvent.SERVICE_KEYS_EMPTY, ctx)
-        elif remaining < threshold:
-            await dispatcher.fire(TriggerEvent.SERVICE_KEYS_LOW, ctx)
+            if remaining == 0:
+                await dispatcher.fire(TriggerEvent.SERVICE_KEYS_EMPTY, ctx)
+            elif remaining < threshold:
+                await dispatcher.fire(TriggerEvent.SERVICE_KEYS_LOW, ctx)
+                await dispatcher.fire(TriggerEvent.KEY_STOCK_LOW, ctx)
     except Exception:  # noqa: BLE001
         log.exception(
-            "ошибка при проверке остатка ключей для услуги id=%s", getattr(service, "id", None)
+            "Ошибка при проверке триггеров остатков ключей для услуги id=%s",
+            getattr(service, "id", None),
         )
 
 

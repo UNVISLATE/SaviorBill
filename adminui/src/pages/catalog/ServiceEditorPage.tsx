@@ -155,9 +155,23 @@ interface Attachment {
   url: string
 }
 
+interface StockPool {
+  pool_key: string
+  tier_code: string | null
+  tier_title: string | null
+  available: number
+  used: number
+  total: number
+  out_of_stock: boolean
+  stock_status: "ok" | "low" | "out_of_stock"
+}
+
 interface Stock {
   available: number
   out_of_stock: boolean
+  price_type?: string
+  threshold?: number
+  pools?: StockPool[]
 }
 
 function translit(str: string): string {
@@ -459,6 +473,22 @@ export function ServiceEditorPage() {
   const [mediaPickerOpen, setMediaPickerOpen] = useState(false)
   const [quickImportOpen, setQuickImportOpen] = useState(false)
   const [quickImportText, setQuickImportText] = useState("")
+  const [quickImportPool, setQuickImportPool] = useState("")
+  const stockPools = stock?.pools ?? []
+  const stockPoolsKey = stockPools.map((p) => p.pool_key).join(",")
+  const keyDeliveryAllowed = priceType === "fixed" || priceType === "tiered"
+
+  useEffect(() => {
+    if (!quickImportOpen) return
+    if (stockPools.length > 0) {
+      setQuickImportPool((prev) =>
+        stockPools.some((p) => p.pool_key === prev) ? prev : stockPools[0].pool_key
+      )
+    } else {
+      setQuickImportPool("")
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quickImportOpen, stockPoolsKey])
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const [deleteConfirmSlug, setDeleteConfirmSlug] = useState("")
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false)
@@ -700,10 +730,10 @@ export function ServiceEditorPage() {
     return price
   }, [priceType, tierPlans, customMin, price])
 
-  // Переключение типа цены: для не-fixed режимов выдача key невозможна -> переключаем на lua
+  // Переключение типа цены: key доступен для fixed и tiered; для custom/configurable — lua
   const handlePriceTypeChange = (newType: PriceType) => {
     setPriceType(newType)
-    if (newType !== "fixed" && delivery === "key") {
+    if (newType !== "fixed" && newType !== "tiered" && delivery === "key") {
       setDelivery("lua")
     }
   }
@@ -879,6 +909,9 @@ export function ServiceEditorPage() {
     // Delivery
     if (delivery === "lua" && !luaScriptId) {
       errors.delivery = "Выберите скрипт автоматизации для доставки"
+    }
+    if (delivery === "key" && priceType !== "fixed" && priceType !== "tiered") {
+      errors.delivery = "Выдача ключами доступна только для фиксированной цены и тарифов"
     }
 
     return errors
@@ -1088,7 +1121,12 @@ export function ServiceEditorPage() {
   const quickImportMutation = useMutation({
     mutationFn: async () => {
       const values = quickImportText.split("\n").map((v) => v.trim()).filter(Boolean)
-      return (await api.post(`/v1/admin/services/${serviceId}/keys/import`, { values })).data
+      return (
+        await api.post(`/v1/admin/services/${serviceId}/keys/import`, {
+          values,
+          ...(quickImportPool ? { pool_key: quickImportPool } : {}),
+        })
+      ).data
     },
     onSuccess: (data: { added: number; skipped: number }) => {
       toastSuccess(`Импортировано: ${data.added}${data.skipped ? `, пропущено дублей: ${data.skipped}` : ""}`)
@@ -2197,12 +2235,12 @@ export function ServiceEditorPage() {
                 {/* 1. Цифровые ключи */}
                 <div
                   onClick={() => {
-                    if (priceType === "fixed") {
+                    if (keyDeliveryAllowed) {
                       setDelivery("key")
                     }
                   }}
                   className={`p-3.5 rounded-xl border transition-all flex flex-col justify-between ${
-                    priceType !== "fixed"
+                    !keyDeliveryAllowed
                       ? "opacity-40 cursor-not-allowed bg-muted/10 border-dashed"
                       : delivery === "key"
                       ? "border-primary bg-primary/5 shadow-xs ring-1 ring-primary/40 cursor-pointer"
@@ -2213,7 +2251,7 @@ export function ServiceEditorPage() {
                     <div className="flex items-center gap-2.5">
                       <div
                         className={`size-8 rounded-lg flex items-center justify-center ${
-                          delivery === "key" && priceType === "fixed"
+                          delivery === "key" && keyDeliveryAllowed
                             ? "bg-primary text-primary-foreground"
                             : "bg-muted text-muted-foreground"
                         }`}
@@ -2222,19 +2260,21 @@ export function ServiceEditorPage() {
                       </div>
                       <div>
                         <div className="text-sm font-semibold">Цифровые ключи</div>
-                        <div className="text-[11px] text-muted-foreground">Пул лицензий</div>
+                        <div className="text-[11px] text-muted-foreground">Пулы лицензий / тарифы</div>
                       </div>
                     </div>
-                    {priceType !== "fixed" && (
+                    {!keyDeliveryAllowed && (
                       <Badge variant="outline" className="text-[10px] text-muted-foreground border-dashed">
-                        Только для фиксированной
+                        Фикс. цена или тарифы
                       </Badge>
                     )}
                   </div>
                   <p className="text-xs text-muted-foreground mt-2">
-                    {priceType === "fixed"
+                    {priceType === "tiered"
+                      ? "Автоматическая выдача ключа из пула выбранного тарифа после оплаты."
+                      : priceType === "fixed"
                       ? "Автоматическая выдача ключа покупателю из пула сразу после оплаты."
-                      : "Выдача ключей из пула доступна только для фиксированной цены."}
+                      : "Выдача ключей из пула доступна для фиксированной цены и тарифных услуг."}
                   </p>
                 </div>
 
@@ -2311,6 +2351,32 @@ export function ServiceEditorPage() {
                       </div>
                     )}
                   </div>
+
+                  {!isNew && priceType === "tiered" && stockPools.length > 0 && (
+                    <div className="grid gap-1.5 sm:grid-cols-2">
+                      {stockPools.map((p) => (
+                        <div
+                          key={p.pool_key}
+                          className="flex items-center justify-between rounded-md border border-border/60 bg-background/40 px-2.5 py-1.5 text-xs"
+                        >
+                          <span className="truncate text-muted-foreground">
+                            {p.tier_title || p.tier_code || p.pool_key}
+                          </span>
+                          <span
+                            className={`font-mono font-semibold ${
+                              p.stock_status === "out_of_stock"
+                                ? "text-red-500"
+                                : p.stock_status === "low"
+                                ? "text-amber-500"
+                                : "text-emerald-500"
+                            }`}
+                          >
+                            {p.available} шт.
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                   {!isNew && stock?.out_of_stock && (
                     <div className="flex items-center gap-2 text-xs text-red-500 bg-red-500/10 p-2.5 rounded-lg border border-red-500/20">
@@ -2881,6 +2947,23 @@ export function ServiceEditorPage() {
           </DialogHeader>
 
           <div className="space-y-3 py-2">
+            {priceType === "tiered" && stockPools.length > 0 && (
+              <div className="space-y-1">
+                <Label className="text-xs">Тариф (пул ключей)</Label>
+                <Select value={quickImportPool} onValueChange={(v) => setQuickImportPool(v ?? "")}>
+                  <SelectTrigger className="h-8 text-xs">
+                    <SelectValue placeholder="Выберите тариф" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {stockPools.map((p) => (
+                      <SelectItem key={p.pool_key} value={p.pool_key}>
+                        {p.tier_title || p.tier_code || p.pool_key} — свободно {p.available} шт.
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
             <Textarea
               rows={6}
               value={quickImportText}
@@ -2912,7 +2995,11 @@ export function ServiceEditorPage() {
               Отмена
             </Button>
             <Button
-              disabled={!quickImportText.trim() || quickImportMutation.isPending}
+              disabled={
+                !quickImportText.trim() ||
+                quickImportMutation.isPending ||
+                (priceType === "tiered" && !quickImportPool)
+              }
               onClick={() => quickImportMutation.mutate()}
             >
               {quickImportMutation.isPending ? "Импорт…" : "Импортировать"}

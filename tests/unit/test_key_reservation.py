@@ -115,7 +115,7 @@ async def test_create_pending_key_order_reserves_when_ttl_mode(monkeypatch):
     )
 
     assert usvc.order_params == {"steam_login": "player"}
-    reserve.assert_awaited_once_with(3, usvc.id, 600)
+    reserve.assert_awaited_once_with(3, usvc.id, 600, pool_key="")
 
 
 @pytest.mark.asyncio

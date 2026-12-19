@@ -397,12 +397,23 @@ class ServiceMngr:
             delivery = data.get("delivery", svc.delivery)
             lua_script_id = data.get("lua_script_id", svc.lua_script_id)
             await self._validate_lua_script(delivery, lua_script_id)
+        target_price_type = data.get("price_type", svc.price_type)
+        target_delivery = data.get("delivery", svc.delivery)
+        if target_delivery == "key" and target_price_type not in (
+            PriceType.FIXED,
+            PriceType.TIERED,
+        ):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "delivery 'key' is only supported for price_type 'fixed' or 'tiered'",
+            )
         if "pricing_config" in data and data["pricing_config"] is not None:
             if isinstance(data["pricing_config"], dict):
                 data["pricing_config"].pop("manifest", None)
-            target_pt = data.get("price_type", svc.price_type)
             from schemas.service import validate_pricing_config
-            data["pricing_config"] = validate_pricing_config(target_pt, data["pricing_config"])
+            data["pricing_config"] = validate_pricing_config(
+                target_price_type, data["pricing_config"]
+            )
         if "settings" in data or "delivery" in data or "lua_script_id" in data:
             script_changed = (
                 ("delivery" in data and data["delivery"] != svc.delivery)

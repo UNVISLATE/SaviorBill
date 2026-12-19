@@ -13,6 +13,30 @@
 | `tiered` | Тарифные планы и ступени (например, дни подписки, слоты) | `tier_code: str` | Существование `tier_code` в `pricing_config.tiers`, цена и длительность берутся из выбранного тарифа. |
 | `configurable` | Конфигуратор ресурсов (слайдеры, переключатели, мультипликаторы) | `components: dict[str, Any]` | Значения компонентов в диапазонах `min`..`max`, расчёт формулы: базовая цена + сумма компонентных цен. |
 
+## Цифровые ключи и пулы по тарифам
+
+- `delivery=key` разрешён только для `price_type` `fixed` и `tiered`.
+  `custom`/`configurable` ключами не обслуживаются (нужен внешний ресурс/Lua).
+- `digi_keys.pool_key` — стабильный ключ пула: `""` для `fixed`, `code` тарифа
+  для `tiered`. Админские API (`/api/v1/admin/services/{id}/keys*`,
+  `/api/v1/admin/service-keys*`) принимают `pool_key` или `tier_code` (алиас),
+  для `tiered` требуют существующий тариф при импорте и возвращают `pool_key`
+  и разбивку остатков `pools`.
+- Резерв (`reserve_for_order`) и выдача (`KeyService.issue`) идут строго из
+  пула выбранного тарифа (`order_config.tier.code`). Фактическое наличие
+  решает PostgreSQL под блокировкой; кэш — только отображение.
+- Публичный каталог отдаёт `stock_status`
+  (`in_stock | low_stock | out_of_stock`, порог `service.keys_low_threshold`) и
+  для `tiered` — `stock_status_by_tier` по кодам тарифов. Точное число ключей
+  клиенту не отдаётся; `out_of_stock` = `stock_status == "out_of_stock"`.
+- Снимки остатков в Valkey: `cache:stock:{service_id}:{pool_key}` (число
+  доступных ключей, без активного `reserved_until`). TTL —
+  `min(cache.stock.ttl_sec, секунд до ближайшего активного reserved_until)`.
+  Снимок инвалидируется после commit при резерве/освобождении/выдаче и
+  админских импорте/удалении. Статические карточки каталога
+  (`cache:catalog:service:v2`) хранятся без динамических stock-полей, overlay
+  накладывается на чтении; страницы с key-товарами готовым JSON не кэшируются.
+
 ## Авторитетный серверный расчёт (Zero Trust to Client)
 
 Расчёт стоимости заказа **никогда не доверяется клиенту**:

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useParams } from "react-router-dom"
 import { ArrowLeft, Eye, EyeOff, FileUp, ImagePlus, KeyRound, Plus, Trash2 } from "lucide-react"
@@ -43,6 +43,7 @@ interface ServiceAdmin {
   catalog_id: number | null
   price: string
   currency: string
+  price_type?: string
   delivery: string
   is_active: boolean
   out_of_stock: boolean | null
@@ -65,6 +66,7 @@ interface Attachment {
 
 interface ServiceKey {
   id: number
+  pool_key?: string
   is_used: boolean
   used_at: string | null
   order_id: number | null
@@ -72,9 +74,23 @@ interface ServiceKey {
   value: string
 }
 
+interface StockPool {
+  pool_key: string
+  tier_code: string | null
+  tier_title: string | null
+  available: number
+  used: number
+  total: number
+  out_of_stock: boolean
+  stock_status: "ok" | "low" | "out_of_stock"
+}
+
 interface Stock {
   available: number
   out_of_stock: boolean
+  price_type?: string
+  threshold?: number
+  pools?: StockPool[]
 }
 
 function GeneralTab({ service }: { service: ServiceAdmin }) {
@@ -300,6 +316,7 @@ function KeysTab({ serviceId }: { serviceId: number }) {
   const { can } = useAuth()
   const canReveal = can("ownersec.servicekeys.read")
   const [importText, setImportText] = useState("")
+  const [selectedPool, setSelectedPool] = useState("")
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -321,6 +338,20 @@ function KeysTab({ serviceId }: { serviceId: number }) {
     queryKey: ["admin-service-stock", serviceId],
     queryFn: async () => (await api.get<Stock>(`/v1/admin/services/${serviceId}/keys/stock`)).data,
   })
+  const stockPools = stock?.pools ?? []
+  const isTiered = stock?.price_type === "tiered"
+  const poolsKey = stockPools.map((p) => p.pool_key).join(",")
+
+  useEffect(() => {
+    if (stockPools.length > 0) {
+      setSelectedPool((prev) =>
+        stockPools.some((p) => p.pool_key === prev) ? prev : stockPools[0].pool_key
+      )
+    } else {
+      setSelectedPool("")
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [poolsKey])
 
   const { data: keys, isLoading } = useQuery({
     queryKey: ["admin-service-keys", serviceId],
@@ -335,7 +366,10 @@ function KeysTab({ serviceId }: { serviceId: number }) {
   const importKeys = useMutation({
     mutationFn: async () => {
       const values = importText.split("\n").map((v) => v.trim()).filter(Boolean)
-      return api.post(`/v1/admin/services/${serviceId}/keys/import`, { values })
+      return api.post(`/v1/admin/services/${serviceId}/keys/import`, {
+        values,
+        ...(selectedPool ? { pool_key: selectedPool } : {}),
+      })
     },
     onSuccess: (res) => {
       const body = res.data as { added: number; skipped: number }
@@ -394,11 +428,74 @@ function KeysTab({ serviceId }: { serviceId: number }) {
         </Card>
       </div>
 
+      {isTiered && stockPools.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Остатки по тарифам</CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {stockPools.map((p) => (
+              <div
+                key={p.pool_key}
+                className="flex items-center justify-between rounded-md border border-border/70 px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-medium">{p.tier_title || p.tier_code || p.pool_key}</p>
+                  <p className="font-mono text-[10px] text-muted-foreground">{p.tier_code || p.pool_key}</p>
+                </div>
+                <div className="text-right">
+                  <p
+                    className={`font-mono text-sm font-semibold ${
+                      p.stock_status === "out_of_stock"
+                        ? "text-red-500"
+                        : p.stock_status === "low"
+                        ? "text-amber-500"
+                        : "text-emerald-500"
+                    }`}
+                  >
+                    {p.available} шт.
+                  </p>
+                  <Badge
+                    variant="outline"
+                    className={`text-[9px] ${
+                      p.stock_status === "out_of_stock"
+                        ? "border-red-500/40 text-red-500"
+                        : p.stock_status === "low"
+                        ? "border-amber-500/40 text-amber-500"
+                        : "border-emerald-500/40 text-emerald-500"
+                    }`}
+                  >
+                    {p.stock_status === "out_of_stock" ? "Нет в наличии" : p.stock_status === "low" ? "Мало" : "В наличии"}
+                  </Badge>
+                </div>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
       <Card>
         <CardHeader>
           <CardTitle>Импорт ключей</CardTitle>
         </CardHeader>
         <CardContent className="space-y-2">
+          {isTiered && (
+            <div className="space-y-1">
+              <Label className="text-xs">Тариф (пул ключей)</Label>
+              <Select value={selectedPool} onValueChange={(v) => setSelectedPool(v ?? "")}>
+                <SelectTrigger className="h-8 text-xs">
+                  <SelectValue placeholder="Выберите тариф" />
+                </SelectTrigger>
+                <SelectContent>
+                  {stockPools.map((p) => (
+                    <SelectItem key={p.pool_key} value={p.pool_key}>
+                      {p.tier_title || p.tier_code || p.pool_key}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           <Textarea
             value={importText}
             onChange={(e) => setImportText(e.target.value)}
@@ -416,7 +513,7 @@ function KeysTab({ serviceId }: { serviceId: number }) {
             />
             <Button
               size="sm"
-              disabled={!importText.trim() || importKeys.isPending}
+              disabled={!importText.trim() || importKeys.isPending || (isTiered && !selectedPool)}
               onClick={() => importKeys.mutate()}
             >
               <Plus className="size-4" /> Импортировать
@@ -444,6 +541,7 @@ function KeysTab({ serviceId }: { serviceId: number }) {
               <TableHeader>
                 <TableRow>
                   <TableHead>Значение</TableHead>
+                  <TableHead>Пул / Тариф</TableHead>
                   <TableHead>Статус</TableHead>
                   <TableHead>Заказ</TableHead>
                   <TableHead>Создан</TableHead>
@@ -453,7 +551,7 @@ function KeysTab({ serviceId }: { serviceId: number }) {
               <TableBody>
                 {(keys?.length ?? 0) === 0 && (
                   <TableRow>
-                    <TableCell colSpan={5} className="py-6 text-center text-sm text-muted-foreground">
+                    <TableCell colSpan={6} className="py-6 text-center text-sm text-muted-foreground">
                       Пул ключей пуст
                     </TableCell>
                   </TableRow>
@@ -462,6 +560,15 @@ function KeysTab({ serviceId }: { serviceId: number }) {
                   <TableRow key={k.id}>
                     <TableCell className="font-mono text-xs">
                       {revealed[k.id] ?? "•".repeat(12)}
+                    </TableCell>
+                    <TableCell>
+                      {k.pool_key ? (
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          {stockPools.find((p) => p.pool_key === k.pool_key)?.tier_title || k.pool_key}
+                        </Badge>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">Базовый</span>
+                      )}
                     </TableCell>
                     <TableCell>
                       {k.is_used ? <Badge variant="outline">использован</Badge> : <Badge>свободен</Badge>}

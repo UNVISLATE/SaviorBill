@@ -14,9 +14,9 @@ log = logging.getLogger("saviorbill.cache")
 
 KEY_PREFIX_TREE = "cache:catalog:tree"
 KEY_PREFIX_IDS = "cache:catalog:ids"
-KEY_PREFIX_SERVICE = "cache:catalog:service"
+KEY_PREFIX_SERVICE = "cache:catalog:service:v2"
 KEY_PREFIX_SERVICES = "cache:catalog:services"
-KEY_PREFIX_PAGE = "cache:catalog:page"
+KEY_PREFIX_PAGE = "cache:catalog:page:v2"
 KEY_STATS_HITS = "cache:stats:hits"
 KEY_STATS_MISSES = "cache:stats:misses"
 KEY_STATS_INVALIDATIONS = "cache:stats:invalidations"

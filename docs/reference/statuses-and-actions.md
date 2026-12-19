@@ -120,12 +120,18 @@ paid -> review (ошибка выдачи/promo)
 ## 7. Ключи
 
 - `ServiceKeysModel.is_used`, `used_at`, `order_id`,
-  `reserved_order_id`, `reserved_until`.
+  `reserved_order_id`, `reserved_until`, `pool_key` (`""` для fixed, код
+  тарифа для tiered).
 - `reserved_until` — мягкий резерв pending-заказа; истёкший резерв снова
-  доступен.
+  доступен. Резерв и выдача выбирают ключ только из пула тарифа заказа.
 - Использованный/выданный ключ нельзя удалить (`409`).
 - `user_services.digikey_id` удалён; источник — `digi_keys.order_id` и
   `private_data["digikey_id"]`.
+- Остатки по пулам для отображения: снимки `cache:stock:{service_id}:{pool}`
+  (TTL ≤ `cache.stock.ttl_sec` и ≤ ближайшего активного `reserved_until`),
+  пост-коммит инвалидация при резерве/освобождении/выдаче/админских
+  изменениях. Статусы публичного каталога: `stock_status`
+  (`in_stock|low_stock|out_of_stock`) и `stock_status_by_tier` для tiered.
 
 ## 8. Админ-очередь (`admin_tasks`)
 

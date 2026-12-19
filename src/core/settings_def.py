@@ -66,7 +66,7 @@ DEFAULT_THEMES: dict[str, dict[str, str]] = {
 # --- Каталог настроек --------------------------------------------------------
 # Увеличивать при добавлении новых SettingDef, чтобы существующие БД
 # досинхронизировали недостающие ключи на старте.
-SETTINGS_SEED_VERSION = "1"
+SETTINGS_SEED_VERSION = "2"
 
 SETTINGS: tuple[SettingDef, ...] = (
     # SMTP
@@ -829,6 +829,14 @@ SETTINGS: tuple[SettingDef, ...] = (
         type="int",
         group="cache",
         desc="TTL кэша публичного каталога в Valkey (секунды, по умолчанию 3600)",
+    ),
+    SettingDef(
+        "cache.stock.ttl_sec",
+        None,
+        type="int",
+        group="cache",
+        default="30",
+        desc="Максимальный TTL снимка остатков ключей в Valkey (секунды, по умолчанию 30; дополнительно ограничивается ближайшим reserved_until)",
     ),
     # Защита от перебора и автоматический бан (Auto-Ban)
     SettingDef(

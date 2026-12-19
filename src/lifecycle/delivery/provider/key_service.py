@@ -24,13 +24,15 @@ class KeyService(BaseIssuer):
         )
 
     async def issue(self, usvc, service, acc) -> None:  # noqa: ANN001 — ORM-объекты
-        from models.service_keys import ServiceKeysModel
+        from models.service_keys import ServiceKeysModel, key_pool_for_order
 
+        pool_key = key_pool_for_order(service, getattr(usvc, "order_config", None))
         now = utc_now()
         key = await self.s.scalar(
             select(ServiceKeysModel)
             .where(
                 ServiceKeysModel.service_id == service.id,
+                ServiceKeysModel.pool_key == pool_key,
                 ServiceKeysModel.is_used.is_(False),
                 or_(
                     ServiceKeysModel.reserved_order_id == usvc.id,
@@ -61,24 +63,17 @@ class KeyService(BaseIssuer):
         usvc.public_data = {"key": value}
         usvc.private_data = {**(usvc.private_data or {}), "digikey_id": key.id}
 
+        if getattr(self.bus, "vk", None) is not None:
+            from services.key_stock import schedule_stock_invalidation
+
+            schedule_stock_invalidation(self.s, self.bus.vk, service.id, pool_key)
+
         if self.dispatcher is not None:
             from lifecycle.triggers.stock import check_and_fire_key_stock_triggers
 
-            await check_and_fire_key_stock_triggers(self.s, service, self.dispatcher)
-
-        # Если ключи для услуги закончились, мгновенно сбрасываем кэш каталога (out_of_stock: True)
-        if self.bus is not None and getattr(self.bus, "vk", None) is not None:
-            has_unused = await self.s.scalar(
-                select(ServiceKeysModel.id)
-                .where(
-                    ServiceKeysModel.service_id == service.id,
-                    ServiceKeysModel.is_used.is_(False),
-                )
-                .limit(1)
+            await check_and_fire_key_stock_triggers(
+                self.s, service, self.dispatcher, pool_key=pool_key
             )
-            if has_unused is None:
-                from services.catalog_cache import invalidate_service_entity
-                await invalidate_service_entity(self.bus.vk, service.id)
 
 
 __all__ = ["KeyService"]

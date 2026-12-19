@@ -1939,10 +1939,13 @@ class BillingExecutor:
             and getattr(service, "delivery", None) == Delivery.KEY
         ):
             from models.service_keys import ServiceKeysMngr
+            from services.key_stock import schedule_stock_invalidation
 
-            await ServiceKeysMngr(session, make_secbox(self.cfg)).release_for_order(
+            affected = await ServiceKeysMngr(session, make_secbox(self.cfg)).release_for_order(
                 usvc.id
             )
+            for service_id, pool_key in affected:
+                schedule_stock_invalidation(session, self.vk, service_id, pool_key)
 
         if policy in {"review", "refund"}:
             usvc.private_data = {

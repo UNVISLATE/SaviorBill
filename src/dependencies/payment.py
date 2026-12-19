@@ -563,8 +563,12 @@ class PayMngr:
             error_code="payment_unpaid",
         )
         from models.service_keys import ServiceKeysMngr
+        from services.key_stock import schedule_stock_invalidation
 
-        await ServiceKeysMngr(self.s, self.box).release_for_order(usvc.id)
+        affected = await ServiceKeysMngr(self.s, self.box).release_for_order(usvc.id)
+        vk = getattr(self.bus, "vk", None)
+        for service_id, pool_key in affected:
+            schedule_stock_invalidation(self.s, vk, service_id, pool_key)
 
     async def claim_refund(
         self, payment_id: int, *, allow_review: bool = False
