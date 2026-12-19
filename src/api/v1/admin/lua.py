@@ -4,16 +4,22 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.asyncio import Valkey
 
 from dependencies.catalog import SystemScriptsMngr, get_script_mngr
-from dependencies.rbac import require_perm
+from dependencies.db import get_db_session
+from dependencies.rbac import require_any_perm, require_perm
 from dependencies.valkey import get_valkey_client
 from lua.bus import LuaBus, LuaError
 from lua.deps import get_lua_bus_configured
+from models.lua_diagnostics import LuaDiagnosticModel
+from models.task_archive import TaskArchiveMngr
 from models.user import UserModel
 from lua.schemas import (
+    LuaDiagnosticOut,
     LuaScript,
     LuaScriptDetail,
     LuaScriptVersion,
@@ -27,6 +33,7 @@ from lua.schemas import (
     LuaScriptTestRunResult,
 )
 from services.audit import audit
+from services.lua_diagnostics import LuaDiagnosticsSvc
 
 router = APIRouter()
 
@@ -50,6 +57,57 @@ async def reconcile_scripts(
     mngr: SystemScriptsMngr = Depends(get_script_mngr),
 ) -> dict:
     return await mngr.reconcile_artifacts()
+
+
+@router.get(
+    "/diagnostics",
+    response_model=list[LuaDiagnosticOut],
+    dependencies=[Depends(require_perm("lua.read"))],
+    summary="List Lua diagnostics snapshots",
+    description="Saved memory/error diagnostics (format A), newest first.",
+)
+async def list_lua_diagnostics(
+    script_id: int | None = Query(default=None),
+    version: int | None = Query(default=None, description="Script version"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[LuaDiagnosticOut]:
+    stmt = select(LuaDiagnosticModel).order_by(LuaDiagnosticModel.id.desc())
+    if script_id is not None:
+        stmt = stmt.where(LuaDiagnosticModel.script_id == script_id)
+    if version is not None:
+        stmt = stmt.where(LuaDiagnosticModel.script_version == version)
+    stmt = stmt.limit(limit).offset(offset)
+    rows = (await session.scalars(stmt)).all()
+    return [LuaDiagnosticOut.model_validate(row) for row in rows]
+
+
+@router.get(
+    "/diagnostics/{diag_id}/download",
+    dependencies=[Depends(require_perm("lua.read"))],
+    summary="Download Lua diagnostics snapshot (JSON)",
+)
+async def download_lua_diagnostic(
+    diag_id: int,
+    request: Request,
+    session: AsyncSession = Depends(get_db_session),
+) -> Response:
+    row = await session.get(LuaDiagnosticModel, diag_id)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "diagnostic not found")
+    svc = LuaDiagnosticsSvc(request.app.state.settings, None)
+    payload = svc.read_payload(row)
+    if payload is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "diagnostic file not found")
+    body = json.dumps(payload, ensure_ascii=False, indent=2)
+    return Response(
+        content=body,
+        media_type="application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="lua-diagnostic-{row.id}.json"'
+        },
+    )
 
 
 @router.get(
@@ -283,35 +341,50 @@ async def test_run_script(
     try:
         res = await bus.call(
             "run_script_sandbox",
-            {"code": code, "ctx": body.ctx or {}},
+            {
+                "code": code,
+                "ctx": body.ctx or {},
+                "script": row.filename,
+                "script_id": row.id,
+                "script_version": row.current_version,
+            },
             metric_label=f"test_run:{row.slug}",
         )
     except LuaError as exc:
-        return LuaScriptTestRunResult(error=str(exc))
+        return LuaScriptTestRunResult(
+            error=str(exc),
+            logs=exc.logs,
+            diagnostics=exc.diagnostics,
+        )
     return LuaScriptTestRunResult(
         public=res.get("public") or {},
         private=res.get("private") or {},
         logs=res.get("logs") or [],
+        diagnostics=res.get("diagnostics"),
     )
 
 
 @router.get(
     "/executions/{cid}/logs",
-    dependencies=[Depends(require_perm("lua.read"))],
+    dependencies=[Depends(require_any_perm("lua.read", "operations.read"))],
     summary="Read the execution log of a script run by its correlation id",
-    description="Reads lua:log:{cid} in Valkey (short-lived, see luaworker main.lua LOG_TTL).",
+    description="Reads lua:log:{cid} in Valkey, falling back to task_archive logs.",
 )
 async def get_execution_logs(
     cid: str,
     vk: Valkey = Depends(get_valkey_client),
+    session: AsyncSession = Depends(get_db_session),
 ) -> dict:
     raw = await vk.get(f"lua:log:{cid}")
-    if raw is None:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND,
-            "no logs found for this cid (expired or never produced any log lines)",
-        )
-    return {"cid": cid, "logs": json.loads(raw)}
+    if raw is not None:
+        return {"cid": cid, "logs": json.loads(raw), "source": "valkey"}
+    archived = await TaskArchiveMngr(session).by_id(cid)
+    if archived is not None and archived.logs is not None:
+        return {"cid": cid, "logs": archived.logs or [], "source": "archive"}
+    raise HTTPException(
+        status.HTTP_404_NOT_FOUND,
+        "no logs found for this cid (expired or never produced any log lines)",
+    )
 
 
 @router.delete(

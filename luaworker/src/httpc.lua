@@ -206,6 +206,21 @@ local function do_request(p, allow_private)
   elseif timeout > MAX_TIMEOUT then
     timeout = MAX_TIMEOUT
   end
+  local remaining = sbox.remaining_time()
+  if remaining ~= nil then
+    if remaining <= 0 then
+      return {
+        ok = false,
+        status = 0,
+        headers = {},
+        body = "",
+        error = "luaworker timeout: deadline exceeded",
+      }
+    end
+    if remaining < timeout then
+      timeout = math.max(0.05, remaining)
+    end
+  end
   local prev_http_timeout = socket_http.TIMEOUT
   local prev_https_timeout = https.TIMEOUT
   socket_http.TIMEOUT = timeout
@@ -232,6 +247,16 @@ local function do_request(p, allow_private)
 
   socket_http.TIMEOUT = prev_http_timeout
   https.TIMEOUT = prev_https_timeout
+
+  if sbox.time_expired() then
+    return {
+      ok = false,
+      status = 0,
+      headers = {},
+      body = "",
+      error = "luaworker timeout: deadline exceeded",
+    }
+  end
 
   if not pok then
     return {

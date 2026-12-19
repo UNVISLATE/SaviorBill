@@ -175,16 +175,18 @@ class AppConfig(BaseSettings):
     PLUGIN_MIGRATION_LOCK_TTL_SEC: int = Field(default=900, ge=60, le=86400)
     PLUGIN_MIGRATION_WAIT_SEC: int = Field(default=120, ge=30, le=3600)
 
-    # LuaWorker (шина Redis Streams)
+    # LuaWorker (шина Redis Streams; ответы — персональный lua:resp:{cid})
     LUA_TASK_STREAM: str = Field(default="lua:tasks")
-    LUA_RESP_STREAM: str = Field(default="lua:results")
     LUA_GROUP: str = Field(default="luaworkers")
     LUA_CALL_TIMEOUT: int = Field(default=30)
-    # Приблизительный потолок длины стримов lua/media (XADD ... MAXLEN ~ N) —
-    # без него Valkey Streams растут неограниченно (xack не удаляет записи
-    # физически).
+    # Приблизительный потолок длины стрима lua:tasks (XADD ... MAXLEN ~ N);
+    # consumer-group/PEL защищает непрочитанные задачи.
     LUA_TASK_STREAM_MAXLEN: int = Field(default=10_000)
-    LUA_RESP_STREAM_MAXLEN: int = Field(default=10_000)
+    # Мягкий порог памяти Lua-скрипта (МБ): при превышении задача прерывается
+    # и billing сохраняет диагностический дамп формата A.
+    LUA_MEMORY_WARN_MB: int = Field(default=64, ge=1)
+    # Срок хранения диагностических дампов Lua (дни): файлы + записи БД.
+    LUA_DIAGNOSTICS_RETENTION_DAYS: int = Field(default=7, ge=1)
     # Метрики воркеров (lua:metrics:{consumer}, см. luaworker/src/main.lua) —
     # префикс ключей и период опроса billing-стороной для переэкспорта в
     # Prometheus (см. telemetry/lua_metrics.py).
@@ -206,7 +208,7 @@ class AppConfig(BaseSettings):
     # по умолчанию либо облачный менеджер).
     LUA_SERVICE_TOKEN: str | None = Field(default=None)
     LUA_SERVICE_TOKEN_FILE: str | None = Field(default=None)
-    # HMAC-ключ подписи сообщений lua:tasks/lua:results/media:tasks/media:results
+    # HMAC-ключ подписи сообщений lua:tasks/media:tasks/media:results
     # — общий с luaworker и mediaworker. Пустой = подпись
     # отключена (dev-режим); в проде (DEBUG=false) пустое значение — fail-fast
     # (bootstrap/safety.py), т.к. без подписи стрим не является trust-boundary.

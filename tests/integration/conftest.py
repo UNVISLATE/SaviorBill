@@ -115,7 +115,6 @@ async def worker_ready(cfg: AppConfig) -> AsyncIterator[None]:
     bus = LuaBus(
         vk,
         cfg.LUA_TASK_STREAM,
-        cfg.LUA_RESP_STREAM,
         default_timeout=5,
         signing_key=cfg.BUS_SIGNING_KEY,
     )

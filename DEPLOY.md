@@ -542,7 +542,6 @@ services:
       VALKEY_PORT: 6379
       VALKEY_DB: 0
       LUA_TASK_STREAM: lua:tasks
-      LUA_RESP_STREAM: lua:results
       LUA_GROUP: luaworkers
       # Тот же самый ключ шины, что и на Billing!
       BUS_SIGNING_KEY: 94c502b48455648e580e017688439df689e4975079a4059d0a649366d7adbc41

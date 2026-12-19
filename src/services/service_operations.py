@@ -118,6 +118,33 @@ def _apply_lua_result(
     LuaService.apply_action(usvc, plan.action, res, plan.resolved_version)
 
 
+def _lua_refs(results: list[dict] | None) -> dict:
+    """Краткие ссылки на Lua-исполнения для result_payload операции.
+
+    Полные логи не дублируются в БД операции: храним correlation id (и число
+    строк логов для ориентира), сами логи доступны по cid/в task_archive.
+    """
+    cids: list[str] = []
+    log_count = 0
+    for res in results or []:
+        if not isinstance(res, dict):
+            continue
+        cid = res.get("_lua_cid")
+        if cid:
+            cids.append(str(cid))
+        logs = res.get("logs")
+        if isinstance(logs, list):
+            log_count += len(logs)
+    if not cids:
+        return {}
+    out: dict = {"lua_cid": cids[-1]}
+    if len(cids) > 1:
+        out["lua_cids"] = cids
+    if log_count:
+        out["lua_log_count"] = log_count
+    return out
+
+
 async def _release_promo(
     session: AsyncSession, promo_id: int | None, usvc_id: int, *, audit_action: str
 ) -> None:
@@ -424,6 +451,7 @@ async def _handle_service_action(
             "status": usvc.status,
             "action": action,
             "expires_at": usvc.expires_at.isoformat() if usvc.expires_at else None,
+            **_lua_refs(results),
         }
         if free_key:
             result["product_key"] = free_key
@@ -666,6 +694,7 @@ async def _handle_service_renew(
             "duration": duration,
             "price": str(usvc.price),
             "expires_at": usvc.expires_at.isoformat() if usvc.expires_at else None,
+            **_lua_refs(results),
         }
         finish_operation(op_row, status=OperationStatus.SUCCEEDED, result_payload=result)
         if is_auto:
@@ -814,6 +843,7 @@ async def _handle_service_upgrade(
             "status": usvc.status,
             "price": str(usvc.price),
             "operation_id": op.id,
+            **_lua_refs([res] if res is not None else []),
         }
         finish_operation(op_row, status=OperationStatus.SUCCEEDED, result_payload=result)
         await session.commit()

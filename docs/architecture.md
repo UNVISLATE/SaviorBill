@@ -9,7 +9,7 @@
 | Компонент | Модель | Назначение |
 |---|---|---|
 | **billing** (`src/`) | один процесс в контейнере; масштабируется одинаковыми копиями | FastAPI HTTP/WS API, ядро (модели, `BillingExecutor`), встроенные фоновые циклы из `src/lifespan.py` |
-| **LuaWorker** (`luaworker/`) | одинаковые процессы; масштабируется копиями | исполнение Lua-скриптов из `lua:tasks`, ответы в `lua:results` / `lua:resp:{cid}` |
+| **LuaWorker** (`luaworker/`) | одинаковые процессы; масштабируется копиями | исполнение Lua-скриптов из `lua:tasks`, ответы в персональный `lua:resp:{cid}` |
 | **MediaWorker** (`mediaworker/`) | одинаковые процессы; масштабируется копиями | обработка медиа из `media:tasks`, результаты в `media:results` / `media:job_events` |
 | **scheduler** (`scheduler/`) | Active-Passive (PostgreSQL advisory lock) | таймер и диспетчер transactional outbox `scheduled_tasks`, восстановление просроченных lease, публикация cron-событий |
 | **PostgreSQL** | общее состояние | источник истины: заказы, платежи, `scheduled_tasks`, настройки, архивы |
@@ -80,6 +80,30 @@ billing (BillingTaskConsumer внутри lifespan.py, consumer group billingexe
   запросы в БД) и, опционально, Valkey-only `StreamRetention` (сейчас в
   billing под Valkey-локом). Это не часть текущего контракта.
 
+## LuaWorker
+- **lua:results удалён.** Результат кладётся только в персональный список
+  `lua:resp:{cid}` (RPUSH + EXPIRE), billing читает его через BLPOP. Задачи и
+  ответы подписаны HMAC (`BUS_SIGNING_KEY`), в задаче передаются `resp_key`,
+  `deadline_ms` и `memory_warn_mb`. Общий стрим результатов и его MAXLEN больше
+  не используются; `StreamRetention` его не обслуживает.
+- **Логи и диагностика.** `run_script` возвращает `logs` и при успехе, и при
+  ошибке/таймауте; `main.lua` пишет `lua:log:{cid}` с TTL `LUA_LOG_TTL`, а
+  billing сохраняет логи в `task_archive.logs` и (для операций) `lua_cid` в
+  `result_payload`. Диагностический дамп формата A (стек/traceback, пик памяти,
+  инструкции, время, логи, безопасный ctx, ошибка) сохраняется в
+  `PRIVATE_DATA_DIR/lua_diagnostics` + таблицу `lua_diagnostics` при превышении
+  `lua.memory_warn_mb` (дефолт 64 МБ) или ошибке скрипта; retention —
+  `lua.diagnostics_retention_days` (дефолт 7 дней, фоновая очистка в billing).
+- **Таймаут.** Дедлайн задачи проверяется до старта, в debug-хуке (wall-clock),
+  в HTTP-запросах (timeout ограничивается остатком дедлайна) и в cache-операциях;
+  по истечении задача прерывается, lock снимается, XACK выполняется, ошибка
+  возвращается в `resp_key`. Лимит инструкций и лимит памяти — мягкие,
+  настраиваемые (`LUA_MAX_INSTRUCTIONS`, `LUA_MEMORY_WARN_MB`).
+- **State и соединения.** Скомпилированный чанк кэшируется по sha256 кода, но
+  каждый запуск получает новый sandbox с подменённым `_ENV` (изоляция
+  глобальных/локальных состояний). Cache-соединение Valkey ограничено таймаутом
+  и закрывается после выполнения (включая путь ошибки).
+
 ## 3. Встроенные фоновые циклы billing
 
 Стартуют и останавливаются в `src/lifespan.py`; это один процесс billing:
@@ -95,6 +119,7 @@ billing (BillingTaskConsumer внутри lifespan.py, consumer group billingexe
 | `LuaMetricsCollector` | `src/telemetry/instance_metrics.py` | `SCAN lua:metrics:*` → Prometheus gauges |
 | `SelfMetricsPusher` | `src/telemetry/instance_metrics.py` | heartbeat CPU/RSS инстанса в Valkey |
 | `StatsBroadcaster` | `src/services/stats_broadcaster.py` | системная статистика для WS из Valkey |
+| `LuaDiagnosticsCleaner` | `src/services/lua_diagnostics.py` | retention файлов/записей `lua_diagnostics` по `lua.diagnostics_retention_days` |
 
 ## 4. Общее состояние и multi-instance правила
 

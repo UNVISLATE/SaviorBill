@@ -48,7 +48,7 @@ def check_dangerous_defaults(cfg: AppConfig) -> None:
 
     if not (cfg.BUS_SIGNING_KEY or "").strip():
         problems.append(
-            "BUS_SIGNING_KEY не задан — без него lua:tasks/lua:results/"
+            "BUS_SIGNING_KEY не задан — без него lua:tasks/media:tasks/"
             "media:tasks/media:results не подписываются, и любой процесс с "
             "доступом к Valkey может подделать задачу или результат воркера; "
             "сгенерируйте общий секрет для billing/luaworker/mediaworker"

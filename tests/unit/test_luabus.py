@@ -1,231 +1,130 @@
-"""Юнит-тесты utils/luabus — шина Python ↔ LuaWorker."""
+"""Юнит-тесты шины Python ↔ LuaWorker (персональные ответы lua:resp:{cid})."""
 
 from __future__ import annotations
 
 import json
-import uuid
+from typing import Any, Callable
 
 import pytest
 
 from lua.bus import LuaBus, LuaError, _MAX_DETAIL_LEN, _safe_detail
+from security.sec.bus_sign import sign_fields
 
 pytestmark = pytest.mark.unit
 
 
 class FakeValkey:
-    """Минимальный фейк Valkey Streams для тестирования LuaBus."""
+    """Минимальный фейк Valkey: XADD задач + RPUSH/BLPOP персональных ответов."""
 
-    def __init__(self, responses: list[dict] | None = None) -> None:
-        """
-        :arg responses: список ответов воркера, которые будут возвращены по очереди.
-            Каждый элемент — dict с ключами 'ok', 'data' и опциональным 'cid'.
-        """
-        self._responses = responses or []
-        self._stream_entries: dict[str, list[tuple[str, dict]]] = {}
+    def __init__(self) -> None:
         self._counter = 0
         self.added_tasks: list[dict] = []
-        self._raise_on_xinfo: Exception | None = None
-
-    def _next_id(self) -> str:
-        self._counter += 1
-        return f"0-{self._counter}"
-
-    async def xinfo_stream(self, stream: str) -> dict:
-        if self._raise_on_xinfo:
-            raise self._raise_on_xinfo
-        entries = self._stream_entries.get(stream, [])
-        last = entries[-1][0] if entries else "0-0"
-        return {"last-generated-id": last}
+        self._lists: dict[str, list[str]] = {}
+        self.deleted_keys: list[str] = []
 
     async def xadd(self, stream: str, fields: dict, **_kwargs) -> str:
-        entry_id = self._next_id()
-        self._stream_entries.setdefault(stream, []).append((entry_id, fields))
+        self._counter += 1
         if "kind" in fields:
             self.added_tasks.append(dict(fields))
-        return entry_id
+        return f"0-{self._counter}"
 
-    async def xread(self, streams: dict, block: int = 0, count: int = 10):
-        for stream, last_id in streams.items():
-            entries = self._stream_entries.get(stream, [])
-            new = [(eid, f) for eid, f in entries if eid > last_id]
-            if new:
-                return [(stream, new[:count])]
-        return []
+    async def rpush(self, key: str, value: str) -> int:
+        self._lists.setdefault(key, []).append(value)
+        return len(self._lists[key])
 
     async def blpop(self, keys: list[str], timeout: int = 0):
-        """Test shim: find a response for the cid embedded in lua:resp:{cid}."""
+        if not keys:
+            return None
         key = keys[0]
-        cid = key.rsplit(":", 1)[-1]
-        for stream, entries in self._stream_entries.items():
-            for idx, (_eid, fields) in enumerate(entries):
-                if fields.get("cid") == cid and "ok" in fields:
-                    entries.pop(idx)
-                    return [key, json.dumps(fields)]
+        queue = self._lists.get(key)
+        if queue:
+            return [key, queue.pop(0)]
         return None
 
     async def delete(self, key: str) -> int:
-        removed = 0
-        if key in self._stream_entries:
-            removed = len(self._stream_entries[key])
-            self._stream_entries[key] = []
+        self.deleted_keys.append(key)
+        removed = len(self._lists.pop(key, []))
         return removed
 
 
-async def _inject_response(fake: FakeValkey, resp_stream: str, cid: str, response: dict) -> None:
-    """Добавить ответ воркера в стрим ответов."""
-    data = json.dumps(response.get("data"))
-    ok = "1" if response.get("ok", True) else "0"
-    await fake.xadd(resp_stream, {"cid": cid, "ok": ok, "data": data})
+def _respond(
+    fake: FakeValkey,
+    factory: Callable[[dict], dict | None],
+    *,
+    signing_key: str = "",
+) -> None:
+    """Перехватить XADD задачи и положить ответ в resp_key."""
+    original_xadd = fake.xadd
+
+    async def xadd(stream: str, fields: dict, **kwargs) -> str:
+        entry_id = await original_xadd(stream, fields, **kwargs)
+        if "kind" in fields:
+            response = factory(fields)
+            if response is not None:
+                if signing_key:
+                    response = sign_fields(signing_key, response)
+                key = fields.get("resp_key") or f"lua:resp:{fields['cid']}"
+                await fake.rpush(key, json.dumps(response))
+        return entry_id
+
+    fake.xadd = xadd  # type: ignore[method-assign]
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# _last_id
-# ─────────────────────────────────────────────────────────────────────────────
+def _ok_response(cid: str, data: Any) -> dict:
+    return {"cid": cid, "ok": "1", "data": json.dumps(data)}
+
+
+def _err_response(cid: str, data: Any) -> dict:
+    return {"cid": cid, "ok": "0", "data": json.dumps(data)}
+
 
 @pytest.mark.asyncio
-async def test_last_id_empty_stream():
-    """Пустой стрим → ResponseError → возвращает '0-0'."""
-    from valkey.exceptions import ResponseError
-
+async def test_submit_returns_cid_and_writes_task_without_response_contract():
     fake = FakeValkey()
-    fake._raise_on_xinfo = ResponseError("no such key")
-    bus = LuaBus(fake, "lua:tasks", "lua:results")
-    assert await bus._last_id() == "0-0"
-
-
-@pytest.mark.asyncio
-async def test_last_id_with_entries():
-    fake = FakeValkey()
-    await fake.xadd("lua:results", {"x": "1"})
-    bus = LuaBus(fake, "lua:tasks", "lua:results")
-    last = await bus._last_id()
-    assert last == "0-1"
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# submit
-# ─────────────────────────────────────────────────────────────────────────────
-
-@pytest.mark.asyncio
-async def test_submit_returns_cid():
-    fake = FakeValkey()
-    bus = LuaBus(fake, "lua:tasks", "lua:results")
+    bus = LuaBus(fake, "lua:tasks")
     cid = await bus.submit("eval", {"code": "return 1"})
-    assert isinstance(cid, str)
-    assert len(cid) == 32  # uuid hex
-
-
-@pytest.mark.asyncio
-async def test_submit_writes_to_task_stream():
-    fake = FakeValkey()
-    bus = LuaBus(fake, "lua:tasks", "lua:results")
-    await bus.submit("eval", {"code": "return 42"})
+    assert isinstance(cid, str) and len(cid) == 32
     assert len(fake.added_tasks) == 1
     task = fake.added_tasks[0]
     assert task["kind"] == "eval"
-    assert json.loads(task["payload"])["code"] == "return 42"
+    assert json.loads(task["payload"])["code"] == "return 1"
+    assert "resp_key" not in task
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# call
-# ─────────────────────────────────────────────────────────────────────────────
+@pytest.mark.asyncio
+async def test_call_includes_resp_key_deadline_and_memory_limit():
+    fake = FakeValkey()
+    bus = LuaBus(fake, "lua:tasks", default_timeout=5, memory_warn_mb=48)
+    _respond(fake, lambda f: _ok_response(f["cid"], {"result": 1}))
+    await bus.call("eval", {})
+    task = fake.added_tasks[0]
+    assert task["resp_key"] == f"lua:resp:{task['cid']}"
+    assert int(task["deadline_ms"]) > 0
+    assert task["memory_warn_mb"] == "48"
+    assert "lua:results" not in json.dumps(task)
+
 
 @pytest.mark.asyncio
 async def test_call_returns_dict_on_success():
-    """Успешный ответ с dict data возвращается как есть."""
     fake = FakeValkey()
-    bus = LuaBus(fake, "lua:tasks", "lua:results", default_timeout=5)
-
-    # Перехватываем xadd задачи, чтобы знать cid.
-    captured_cid: list[str] = []
-    original_xadd = fake.xadd
-
-    async def capturing_xadd(stream: str, fields: dict, **_kwargs) -> str:
-        entry_id = await original_xadd(stream, fields)
-        if "kind" in fields:
-            captured_cid.append(fields["cid"])
-            # Сразу кладём ответ в стрим результатов.
-            resp_id = fake._next_id()
-            fake._stream_entries.setdefault("lua:results", []).append(
-                (resp_id, {"cid": fields["cid"], "ok": "1", "data": json.dumps({"result": 99})})
-            )
-        return entry_id
-
-    fake.xadd = capturing_xadd
-
-    result = await bus.call("eval", {"code": "return 99"})
-    assert result == {"result": 99}
-
-
-def test_provenance_contains_only_script_identity():
-    assert LuaBus._provenance(
-        {"script": "services/demo/v3.lua", "script_version": 3, "secret": "hidden"}
-    ) == {"script": "services/demo/v3.lua", "script_version": 3}
-    assert LuaBus._provenance({"kind": "service"}) is None
-
-
-def test_provenance_includes_runtime_identity_without_payload_data():
-    result = LuaBus._provenance(
-        {
-            "script": "services/demo/v3.lua",
-            "script_id": 12,
-            "script_version": 3,
-            "script_sha256": "a" * 64,
-            "ctx": {"action": "create", "payment_id": 99, "secret": "hidden"},
-        }
-    )
-    assert result == {
-        "script": "services/demo/v3.lua",
-        "script_id": 12,
-        "script_version": 3,
-        "script_sha256": "a" * 64,
-        "action": "create",
-        "payment_id": "99",
-    }
+    bus = LuaBus(fake, "lua:tasks", default_timeout=5)
+    _respond(fake, lambda f: _ok_response(f["cid"], {"result": 99}))
+    assert await bus.call("eval", {"code": "return 99"}) == {"result": 99}
 
 
 @pytest.mark.asyncio
 async def test_call_wraps_scalar_result():
-    """Скалярный ответ (не dict) оборачивается в {'result': value}."""
     fake = FakeValkey()
-    bus = LuaBus(fake, "lua:tasks", "lua:results", default_timeout=5)
-
-    original_xadd = fake.xadd
-
-    async def capturing_xadd(stream: str, fields: dict, **_kwargs) -> str:
-        entry_id = await original_xadd(stream, fields)
-        if "kind" in fields:
-            resp_id = fake._next_id()
-            fake._stream_entries.setdefault("lua:results", []).append(
-                (resp_id, {"cid": fields["cid"], "ok": "1", "data": json.dumps(42)})
-            )
-        return entry_id
-
-    fake.xadd = capturing_xadd
-
-    result = await bus.call("eval", {"code": "return 42"})
-    assert result == {"result": 42}
+    bus = LuaBus(fake, "lua:tasks", default_timeout=5)
+    _respond(fake, lambda f: _ok_response(f["cid"], 42))
+    assert await bus.call("eval", {}) == {"result": 42}
 
 
 @pytest.mark.asyncio
 async def test_call_raises_lua_error_on_failure():
-    """ok=0 → LuaError."""
     fake = FakeValkey()
-    bus = LuaBus(fake, "lua:tasks", "lua:results", default_timeout=5)
-
-    original_xadd = fake.xadd
-
-    async def capturing_xadd(stream: str, fields: dict, **_kwargs) -> str:
-        entry_id = await original_xadd(stream, fields)
-        if "kind" in fields:
-            resp_id = fake._next_id()
-            fake._stream_entries.setdefault("lua:results", []).append(
-                (resp_id, {"cid": fields["cid"], "ok": "0", "data": json.dumps("something failed")})
-            )
-        return entry_id
-
-    fake.xadd = capturing_xadd
-
+    bus = LuaBus(fake, "lua:tasks", default_timeout=5)
+    _respond(fake, lambda f: _err_response(f["cid"], "something failed"))
     with pytest.raises(LuaError, match="something failed"):
         await bus.call("eval", {})
 
@@ -233,22 +132,8 @@ async def test_call_raises_lua_error_on_failure():
 @pytest.mark.asyncio
 async def test_call_does_not_retry_deterministic_error():
     fake = FakeValkey()
-    bus = LuaBus(
-        fake, "lua:tasks", "lua:results", default_timeout=5, max_retries=2
-    )
-    original_xadd = fake.xadd
-
-    async def capturing_xadd(stream: str, fields: dict, **_kwargs) -> str:
-        entry_id = await original_xadd(stream, fields)
-        if "kind" in fields:
-            resp_id = fake._next_id()
-            fake._stream_entries.setdefault("lua:results", []).append(
-                (resp_id, {"cid": fields["cid"], "ok": "0", "data": json.dumps("bad input")})
-            )
-        return entry_id
-
-    fake.xadd = capturing_xadd
-
+    bus = LuaBus(fake, "lua:tasks", default_timeout=5, max_retries=2)
+    _respond(fake, lambda f: _err_response(f["cid"], {"error": "bad input"}))
     with pytest.raises(LuaError):
         await bus.call("eval", {})
     assert len(fake.added_tasks) == 1
@@ -257,63 +142,35 @@ async def test_call_does_not_retry_deterministic_error():
 @pytest.mark.asyncio
 async def test_call_retries_retryable_error():
     fake = FakeValkey()
-    bus = LuaBus(
-        fake, "lua:tasks", "lua:results", default_timeout=5, max_retries=2
+    bus = LuaBus(fake, "lua:tasks", default_timeout=5, max_retries=2, retry_backoff=0)
+    _respond(
+        fake,
+        lambda f: _err_response(f["cid"], {"error": "temporary", "retryable": True}),
     )
-    original_xadd = fake.xadd
-
-    async def capturing_xadd(stream: str, fields: dict, **_kwargs) -> str:
-        entry_id = await original_xadd(stream, fields)
-        if "kind" in fields:
-            resp_id = fake._next_id()
-            fake._stream_entries.setdefault("lua:results", []).append(
-                (
-                    resp_id,
-                    {
-                        "cid": fields["cid"],
-                        "ok": "0",
-                        "data": json.dumps(
-                            {"error": "temporary", "retryable": True}
-                        ),
-                    },
-                )
-            )
-        return entry_id
-
-    fake.xadd = capturing_xadd
-
     with pytest.raises(LuaError):
         await bus.call("eval", {})
     assert len(fake.added_tasks) == 3
 
 
 @pytest.mark.asyncio
-async def test_call_ignores_unrelated_entries():
-    """Ответы с чужим cid должны игнорироваться; правильный cid найдётся."""
+async def test_call_ignores_unrelated_cid_and_reads_next_entry():
     fake = FakeValkey()
-    bus = LuaBus(fake, "lua:tasks", "lua:results", default_timeout=5)
-
+    bus = LuaBus(fake, "lua:tasks", default_timeout=5)
+    original_rpush = fake.rpush
     original_xadd = fake.xadd
 
-    async def capturing_xadd(stream: str, fields: dict, **_kwargs) -> str:
-        entry_id = await original_xadd(stream, fields)
-        if "kind" in fields:
-            # Сначала добавляем чужой ответ.
-            r1 = fake._next_id()
-            fake._stream_entries.setdefault("lua:results", []).append(
-                (r1, {"cid": "othercid", "ok": "1", "data": json.dumps({"x": 1})})
-            )
-            # Затем правильный.
-            r2 = fake._next_id()
-            fake._stream_entries.setdefault("lua:results", []).append(
-                (r2, {"cid": fields["cid"], "ok": "1", "data": json.dumps({"result": 7})})
+    async def xadd(stream: str, fields: dict, **kwargs) -> str:
+        entry_id = await original_xadd(stream, fields, **kwargs)
+        key = fields.get("resp_key")
+        if "kind" in fields and key:
+            await original_rpush(key, json.dumps({"cid": "othercid", "ok": "1", "data": "{}"}))
+            await original_rpush(
+                key, json.dumps(_ok_response(fields["cid"], {"result": 7}))
             )
         return entry_id
 
-    fake.xadd = capturing_xadd
-
-    result = await bus.call("eval", {})
-    assert result == {"result": 7}
+    fake.xadd = xadd  # type: ignore[method-assign]
+    assert await bus.call("eval", {}) == {"result": 7}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -333,24 +190,10 @@ def test_safe_detail_truncates_long_text():
 
 @pytest.mark.asyncio
 async def test_call_error_detail_is_truncated_in_task_log():
-    """Длинный текст ошибки от воркера обрезается до записи в task_log."""
     fake = FakeValkey()
-    bus = LuaBus(fake, "lua:tasks", "lua:results", default_timeout=5)
-
-    original_xadd = fake.xadd
+    bus = LuaBus(fake, "lua:tasks", default_timeout=5)
     long_error = "leaked-secret-" * 50
-
-    async def capturing_xadd(stream: str, fields: dict, **_kwargs) -> str:
-        entry_id = await original_xadd(stream, fields)
-        if "kind" in fields:
-            resp_id = fake._next_id()
-            fake._stream_entries.setdefault("lua:results", []).append(
-                (resp_id, {"cid": fields["cid"], "ok": "0", "data": json.dumps(long_error)})
-            )
-        return entry_id
-
-    fake.xadd = capturing_xadd
-
+    _respond(fake, lambda f: _err_response(f["cid"], long_error))
     with pytest.raises(LuaError) as exc_info:
         await bus.call("eval", {})
     assert len(str(exc_info.value)) < len(long_error)
@@ -362,81 +205,46 @@ async def test_call_error_detail_is_truncated_in_task_log():
 
 @pytest.mark.asyncio
 async def test_signed_bus_signs_outgoing_task():
-    """При заданном signing_key исходящая задача содержит ts/sig."""
     fake = FakeValkey()
-    bus = LuaBus(fake, "lua:tasks", "lua:results", signing_key="shared-secret")
+    bus = LuaBus(fake, "lua:tasks", signing_key="shared-secret")
     await bus.submit("eval", {"code": "return 1"})
-    assert len(fake.added_tasks) == 1
     task = fake.added_tasks[0]
     assert "ts" in task and "sig" in task
 
 
 @pytest.mark.asyncio
 async def test_signed_bus_rejects_unsigned_response():
-    """Ответ без подписи отклоняется — вызов уходит в таймаут."""
     fake = FakeValkey()
     bus = LuaBus(
-        fake, "lua:tasks", "lua:results", default_timeout=1, signing_key="shared-secret"
+        fake, "lua:tasks", default_timeout=1, signing_key="shared-secret"
     )
-
-    original_xadd = fake.xadd
-
-    async def capturing_xadd(stream: str, fields: dict, **_kwargs) -> str:
-        entry_id = await original_xadd(stream, fields)
-        if "kind" in fields:
-            # Ответ воркера без ts/sig — как если бы кто-то подделал сообщение
-            # или BUS_SIGNING_KEY воркера не совпадает.
-            resp_id = fake._next_id()
-            fake._stream_entries.setdefault("lua:results", []).append(
-                (resp_id, {"cid": fields["cid"], "ok": "1", "data": json.dumps({"x": 1})})
-            )
-        return entry_id
-
-    fake.xadd = capturing_xadd
-
+    _respond(fake, lambda f: _ok_response(f["cid"], {"x": 1}))
     with pytest.raises(LuaError, match="таймаут"):
         await bus.call("eval", {})
 
 
 @pytest.mark.asyncio
 async def test_signed_bus_accepts_correctly_signed_response():
-    """Ответ с верной подписью (и тем же ключом) принимается как обычно."""
-    from security.sec.bus_sign import sign_fields
-
     fake = FakeValkey()
     bus = LuaBus(
-        fake, "lua:tasks", "lua:results", default_timeout=5, signing_key="shared-secret"
+        fake, "lua:tasks", default_timeout=5, signing_key="shared-secret"
     )
-
-    original_xadd = fake.xadd
-
-    async def capturing_xadd(stream: str, fields: dict, **_kwargs) -> str:
-        entry_id = await original_xadd(stream, fields)
-        if "kind" in fields:
-            resp = sign_fields(
-                "shared-secret",
-                {"cid": fields["cid"], "ok": "1", "data": json.dumps({"result": 5})},
-            )
-            resp_id = fake._next_id()
-            fake._stream_entries.setdefault("lua:results", []).append((resp_id, resp))
-        return entry_id
-
-    fake.xadd = capturing_xadd
-
-    result = await bus.call("eval", {})
-    assert result == {"result": 5}
+    _respond(
+        fake,
+        lambda f: _ok_response(f["cid"], {"result": 5}),
+        signing_key="shared-secret",
+    )
+    assert await bus.call("eval", {}) == {"result": 5}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# call: ретраи ()
+# call: ретраи
 # ─────────────────────────────────────────────────────────────────────────────
 
 @pytest.mark.asyncio
 async def test_call_default_no_retry_raises_immediately():
-    """max_retries=0 (по умолчанию) — старое поведение: одна попытка, без ретраев."""
     fake = FakeValkey()
-    bus = LuaBus(fake, "lua:tasks", "lua:results", default_timeout=5)
-
+    bus = LuaBus(fake, "lua:tasks", default_timeout=5)
     calls = 0
 
     async def failing_once(kind, payload, timeout, metric_label):
@@ -444,8 +252,7 @@ async def test_call_default_no_retry_raises_immediately():
         calls += 1
         raise LuaError("timeout")
 
-    bus._call_once = failing_once
-
+    bus._call_once = failing_once  # type: ignore[method-assign]
     with pytest.raises(LuaError):
         await bus.call("eval", {})
     assert calls == 1
@@ -453,12 +260,10 @@ async def test_call_default_no_retry_raises_immediately():
 
 @pytest.mark.asyncio
 async def test_call_retries_then_succeeds():
-    """Ошибка на первых попытках, успех на последней — retry вернёт результат."""
     fake = FakeValkey()
     bus = LuaBus(
-        fake, "lua:tasks", "lua:results", default_timeout=5, max_retries=2, retry_backoff=0
+        fake, "lua:tasks", default_timeout=5, max_retries=2, retry_backoff=0
     )
-
     calls = 0
 
     async def flaky(kind, payload, timeout, metric_label):
@@ -468,21 +273,17 @@ async def test_call_retries_then_succeeds():
             raise LuaError("временная ошибка воркера", retryable=True)
         return {"result": "ok"}
 
-    bus._call_once = flaky
-
-    result = await bus.call("eval", {})
-    assert result == {"result": "ok"}
+    bus._call_once = flaky  # type: ignore[method-assign]
+    assert await bus.call("eval", {}) == {"result": "ok"}
     assert calls == 3
 
 
 @pytest.mark.asyncio
 async def test_call_retries_exhausted_raises_last_error():
-    """Все попытки исчерпаны — пробрасывается последняя ошибка."""
     fake = FakeValkey()
     bus = LuaBus(
-        fake, "lua:tasks", "lua:results", default_timeout=5, max_retries=2, retry_backoff=0
+        fake, "lua:tasks", default_timeout=5, max_retries=2, retry_backoff=0
     )
-
     calls = 0
 
     async def always_fails(kind, payload, timeout, metric_label):
@@ -490,22 +291,18 @@ async def test_call_retries_exhausted_raises_last_error():
         calls += 1
         raise LuaError(f"ошибка #{calls}", retryable=True)
 
-    bus._call_once = always_fails
-
+    bus._call_once = always_fails  # type: ignore[method-assign]
     with pytest.raises(LuaError, match="ошибка #3"):
         await bus.call("eval", {})
-    # 1 исходная попытка + 2 ретрая = 3 вызова _call_once.
     assert calls == 3
 
 
 @pytest.mark.asyncio
 async def test_call_retry_sleeps_backoff_between_attempts(monkeypatch):
-    """Между попытками действительно ждём retry_backoff секунд."""
     fake = FakeValkey()
     bus = LuaBus(
-        fake, "lua:tasks", "lua:results", default_timeout=5, max_retries=1, retry_backoff=3
+        fake, "lua:tasks", default_timeout=5, max_retries=1, retry_backoff=3
     )
-
     calls = 0
 
     async def flaky(kind, payload, timeout, metric_label):
@@ -515,15 +312,98 @@ async def test_call_retry_sleeps_backoff_between_attempts(monkeypatch):
             raise LuaError("timeout", retryable=True)
         return {"result": "ok"}
 
-    bus._call_once = flaky
-
+    bus._call_once = flaky  # type: ignore[method-assign]
     sleeps: list[float] = []
 
     async def fake_sleep(seconds: float) -> None:
         sleeps.append(seconds)
 
     monkeypatch.setattr("lua.bus.asyncio.sleep", fake_sleep)
-
-    result = await bus.call("eval", {})
-    assert result == {"result": "ok"}
+    assert await bus.call("eval", {}) == {"result": "ok"}
     assert sleeps == [3]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Логи, cid и диагностика
+# ─────────────────────────────────────────────────────────────────────────────
+
+class FakeTaskLog:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    async def record(self, **kwargs) -> None:
+        self.calls.append(kwargs)
+
+
+@pytest.mark.asyncio
+async def test_run_script_success_propagates_cid_and_logs_to_tasklog_and_archive():
+    fake = FakeValkey()
+    log = FakeTaskLog()
+    saved: list[dict] = []
+
+    async def sink(diag: dict) -> None:
+        saved.append(diag)
+
+    bus = LuaBus(fake, "lua:tasks", task_log=log, diagnostics_sink=sink)
+    logs = [{"ts": 1, "level": "info", "msg": "hello"}]
+    diag = {"format": "A", "reason": "error", "cid": "placeholder"}
+    _respond(
+        fake,
+        lambda f: _ok_response(
+            f["cid"],
+            {"public": {"x": 1}, "private": {}, "logs": logs, "diagnostics": diag},
+        ),
+    )
+    res = await bus.call("run_script", {"script": "x.lua"})
+    assert res["public"] == {"x": 1}
+    assert res["_lua_cid"] == fake.added_tasks[0]["cid"]
+    assert saved and saved[0]["format"] == "A"
+    ok_calls = [c for c in log.calls if c["state"] == "ok"]
+    assert ok_calls and ok_calls[0]["logs"] == logs
+    assert ok_calls[0]["meta"]["lua_cid"] == res["_lua_cid"]
+
+
+@pytest.mark.asyncio
+async def test_memory_threshold_error_persists_diagnostics_and_warns():
+    fake = FakeValkey()
+    log = FakeTaskLog()
+    saved: list[dict] = []
+
+    async def sink(diag: dict) -> None:
+        saved.append(diag)
+
+    bus = LuaBus(fake, "lua:tasks", task_log=log, diagnostics_sink=sink)
+    logs = [{"ts": 2, "level": "warn", "msg": "near limit"}]
+    diag = {
+        "format": "A",
+        "reason": "memory_threshold",
+        "peak_memory_kb": 99999,
+        "logs": logs,
+        "error": "превышен порог памяти Lua",
+    }
+    _respond(
+        fake,
+        lambda f: _err_response(
+            f["cid"],
+            {
+                "error": "превышен порог памяти Lua",
+                "reason": "memory_threshold",
+                "logs": logs,
+                "diagnostics": diag,
+            },
+        ),
+    )
+    with pytest.raises(LuaError) as exc_info:
+        await bus.call("run_script", {"script": "x.lua"})
+    exc = exc_info.value
+    assert exc.reason == "memory_threshold"
+    assert exc.logs == logs
+    assert exc.diagnostics == diag
+    assert exc.lua_cid == fake.added_tasks[0]["cid"]
+    assert "много памяти" in str(exc)
+    assert saved and saved[0]["peak_memory_kb"] == 99999
+    err_calls = [c for c in log.calls if c["state"] == "error"]
+    assert err_calls
+    assert err_calls[0]["logs"] == logs
+    assert err_calls[0]["meta"]["memory_warn"] is True
+    assert "много памяти" in err_calls[0]["meta"]["warning"]

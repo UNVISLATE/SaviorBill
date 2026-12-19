@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useParams } from "react-router-dom"
-import { ArrowLeft, Code2, MoreVertical, Plus, Sparkles, Trash2 } from "lucide-react"
+import { AlertTriangle, ArrowLeft, Code2, Download, MoreVertical, Plus, Sparkles, Trash2 } from "lucide-react"
 
 import { api } from "@/api/api.ts"
 import { getErrorDetail } from "@/lib/api-error.ts"
@@ -34,6 +34,13 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/shadsnui/alert-dialog"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/shadsnui/dialog"
 
 interface LuaScript {
   id: number
@@ -55,6 +62,19 @@ interface LuaScriptDetail extends LuaScript {
   version: number
 }
 
+interface LuaDiagnostic {
+  id: number
+  created_at: string
+  script_id: number | null
+  script_version: number | null
+  script_sha256: string | null
+  cid: string | null
+  reason: string
+  size_bytes: number
+  peak_memory_kb: number | null
+  meta: Record<string, unknown> | null
+}
+
 /**
  * Список скриптов слева, редактор с версиями справа — на десктопе оба видны
  * всегда. Открытый скрипт имеет собственный URL (`/lua/{id}`) — можно дать
@@ -74,6 +94,7 @@ export function LuaScriptsPage() {
   const [search, setSearch] = useState("")
   const [creating, setCreating] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<LuaScript | null>(null)
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
 
   const canRead = can("lua.read")
   const canEdit = can("lua.edit")
@@ -97,6 +118,35 @@ export function LuaScriptsPage() {
       (await api.get<LuaScriptDetail>(`/v1/admin/lua/${selectedId}`)).data,
     enabled: canRead && selectedId !== null,
   })
+
+  const { data: diagnostics = [], isLoading: diagnosticsLoading } = useQuery({
+    queryKey: ["admin-lua-diagnostics", selectedId],
+    queryFn: async () =>
+      (
+        await api.get<LuaDiagnostic[]>("/v1/admin/lua/diagnostics", {
+          params: { script_id: selectedId, limit: 50 },
+        })
+      ).data,
+    enabled: canRead && selectedId !== null && diagnosticsOpen,
+  })
+
+  const downloadDiagnostic = async (diag: LuaDiagnostic) => {
+    try {
+      const res = await api.get<Blob>(`/v1/admin/lua/diagnostics/${diag.id}/download`, {
+        responseType: "blob",
+      })
+      const url = URL.createObjectURL(res.data)
+      const a = document.createElement("a")
+      a.href = url
+      a.download = `lua-diagnostic-${diag.id}.json`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch (e) {
+      toastError("Не удалось скачать диагностику", getErrorDetail(e))
+    }
+  }
 
   // Хлебная крошка получает имя открытого скрипта — /lua сам по себе значит
   // "Скрипты", а конкретный id иначе никак не подписан в цепочке маршрута.
@@ -309,18 +359,32 @@ export function LuaScriptsPage() {
         </div>
       )}
       {selectedId !== null && detail && (
-        <LuaEditor
-          key={detail.id}
-          scriptId={detail.id}
-          scriptKind={detail.kind}
-          scriptName={detail.name ?? detail.slug}
-          initialCode={detail.code}
-          initialSettings={detail.settings}
-          currentVersion={detail.current_version}
-          lockVersion={detail.lock_version}
-          canEdit={canEdit}
-          canTest={canTest}
-        />
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="mb-2 flex items-center justify-end">
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 text-xs gap-1.5"
+              onClick={() => setDiagnosticsOpen(true)}
+            >
+              <AlertTriangle className="size-3.5" /> Диагностика
+            </Button>
+          </div>
+          <div className="flex min-h-0 flex-1 flex-col">
+            <LuaEditor
+              key={detail.id}
+              scriptId={detail.id}
+              scriptKind={detail.kind}
+              scriptName={detail.name ?? detail.slug}
+              initialCode={detail.code}
+              initialSettings={detail.settings}
+              currentVersion={detail.current_version}
+              lockVersion={detail.lock_version}
+              canEdit={canEdit}
+              canTest={canTest}
+            />
+          </div>
+        </div>
       )}
     </div>
   )
@@ -333,6 +397,75 @@ export function LuaScriptsPage() {
       </div>
 
       <CreateLuaScriptDialog open={creating} onOpenChange={setCreating} />
+
+      <Dialog open={diagnosticsOpen} onOpenChange={setDiagnosticsOpen}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Диагностика Lua — {detail?.name ?? detail?.slug}</DialogTitle>
+            <DialogDescription>
+              Снимки памяти и ошибок (формат A). Файлы хранятся в приватном каталоге и
+              очищаются по настройке lua.diagnostics_retention_days.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            {diagnosticsLoading && (
+              <div className="space-y-2">
+                <Skeleton className="h-14 w-full" />
+                <Skeleton className="h-14 w-full" />
+              </div>
+            )}
+            {!diagnosticsLoading && diagnostics.length === 0 && (
+              <p className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">
+                Диагностических дампов пока нет.
+              </p>
+            )}
+            {!diagnosticsLoading &&
+              diagnostics.map((d) => (
+                <div
+                  key={d.id}
+                  className="flex flex-col gap-2 rounded-md border p-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge
+                        variant={d.reason === "memory_threshold" ? "destructive" : "secondary"}
+                        className="text-[10px]"
+                      >
+                        {d.reason === "memory_threshold" ? "Порог памяти" : "Ошибка"}
+                      </Badge>
+                      <span className="text-muted-foreground">
+                        {new Date(d.created_at).toLocaleString()}
+                      </span>
+                      {d.script_version != null && (
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          v{d.script_version}
+                        </Badge>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10px] text-muted-foreground">
+                      {d.peak_memory_kb != null && (
+                        <span>пик Lua: {Math.round(d.peak_memory_kb / 1024)} МБ</span>
+                      )}
+                      {typeof d.meta?.memory_delta_kb === "number" && (
+                        <span>дельта: {Math.round(d.meta.memory_delta_kb / 1024)} МБ</span>
+                      )}
+                      <span>размер: {Math.max(1, Math.round(d.size_bytes / 1024))} КБ</span>
+                      {d.cid && <span className="break-all">cid: {d.cid}</span>}
+                    </div>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-8 shrink-0 gap-1.5 text-xs"
+                    onClick={() => void downloadDiagnostic(d)}
+                  >
+                    <Download className="size-3.5" /> Скачать
+                  </Button>
+                </div>
+              ))}
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <AlertDialog
         open={deleteTarget !== null}

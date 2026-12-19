@@ -78,6 +78,9 @@ class TaskLogArchiver:
         except (TypeError, ValueError):
             duration_ms = None
         now = utc_now()
+        logs = payload.get("logs")
+        if not isinstance(logs, list):
+            logs = []
         return {
             "event_id": event_id,
             "task_id": token[:128],
@@ -88,7 +91,7 @@ class TaskLogArchiver:
             "finished_at": now,
             "duration_ms": duration_ms,
             "error_message": payload.get("detail") if state in ("error", "failed") else None,
-            "logs": [],
+            "logs": logs,
             "meta": meta,
         }
 

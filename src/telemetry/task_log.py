@@ -53,6 +53,7 @@ class TaskLog:
         state: str,
         detail: str | None = None,
         meta: dict | None = None,
+        logs: list | None = None,
     ) -> None:
         """Записать факт в список/WS и при необходимости в stream архива."""
         entry = {
@@ -63,6 +64,7 @@ class TaskLog:
             "state": state,
             "detail": detail,
             "meta": meta,
+            "logs": list(logs) if isinstance(logs, list) else [],
             "trace_id": current_trace_id(),
         }
         raw = json.dumps(entry, ensure_ascii=False)

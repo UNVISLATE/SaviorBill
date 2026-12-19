@@ -41,6 +41,7 @@ from .idempotency import IdempotencyKeyModel
 from .system_plugins import SystemPluginModel
 from .admin_tasks import AdminTaskModel, AdminTasksMngr
 from .operations import OperationModel
+from .lua_diagnostics import LuaDiagnosticModel
 
 __all__ = [
     "Base",

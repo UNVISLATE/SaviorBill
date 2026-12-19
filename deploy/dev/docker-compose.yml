@@ -119,7 +119,7 @@ services:
       VALKEY_PORT: 6379
       VALKEY_DB: 0
       LUA_TASK_STREAM: lua:tasks
-      LUA_RESP_STREAM: lua:results
+      LUA_MEMORY_WARN_MB: ${LUA_MEMORY_WARN_MB:-64}
       LUA_GROUP: luaworkers
       BILLING_URL: http://billing:8000
       LUA_HTTP_CAFILE: ${LUA_HTTP_CAFILE:-/etc/ssl/certs/ca-certificates.crt}

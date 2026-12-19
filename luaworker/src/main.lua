@@ -1,9 +1,9 @@
 -- LuaWorker: исполнитель Lua-задач из шины Redis Streams (Valkey).
 --
 -- Поток работы:
---   1. Биллинг публикует задачу в LUA_TASK_STREAM (XADD) с полями cid/kind/payload.
+--   1. Биллинг публикует задачу в LUA_TASK_STREAM (XADD) с полями cid/kind/payload/resp_key/deadline_ms.
 --   2. Воркер читает её через consumer-группу (XREADGROUP), исполняет handler.
---   3. Результат публикуется в LUA_RESP_STREAM (XADD) с полями cid/ok/data.
+--   3. Результат кладётся в персональный список lua:resp:{cid} (RPUSH + EXPIRE).
 --   4. Задача подтверждается (XACK).
 --
 -- Если задан BUS_SIGNING_KEY (общий с billing) — задачи/результаты подписываются
@@ -28,7 +28,6 @@ local HOST = env("VALKEY_HOST", "valkey")
 local PORT = tonumber(env("VALKEY_PORT", "6379"))
 local DB = tonumber(env("VALKEY_DB", "0"))
 local TASK = env("LUA_TASK_STREAM", "lua:tasks")
-local RESP = env("LUA_RESP_STREAM", "lua:results")
 local GROUP = env("LUA_GROUP", "luaworkers")
 -- Уникальное имя консьюмера на реплику: HOSTNAME (id контейнера) + случайный
 -- суффикс. Иначе несколько реплик с одинаковым именем делят PEL и путают
@@ -38,15 +37,14 @@ local DEFAULT_CONSUMER = (env("HOSTNAME", "worker") .. "-" .. tostring(math.rand
 local CONSUMER = env("LUA_CONSUMER", DEFAULT_CONSUMER)
 local LOG_TTL = tonumber(env("LUA_LOG_TTL", "3600"))
 local LOG_PREFIX = env("LUA_LOG_PREFIX", "lua:log:")
--- HMAC-ключ подписи lua:tasks/lua:results — общий с
+-- HMAC-ключ подписи lua:tasks — общий с
 -- billing. Пустой = подпись отключена (dev-режим, совпадает с Python-стороной).
 local SIGNING_KEY = env("BUS_SIGNING_KEY", "")
 -- Окно допустимого расхождения времени (anti-replay), см. security/sec/bus_sign.py.
 -- Задачи могут ждать в backlog дольше 5 минут, поэтому окно freshness для
 -- потоков совпадает с допустимым временем ожидания в очереди.
 local MAX_SKEW_SEC = tonumber(env("BUS_SIGN_MAX_SKEW_SEC", "86400"))
--- Приблизительный потолок длины lua:results.
-local RESP_MAXLEN = tonumber(env("LUA_RESP_STREAM_MAXLEN", "10000"))
+local DEFAULT_MEMORY_WARN_MB = tonumber(env("LUA_MEMORY_WARN_MB", "64")) or 64
 -- Персональный ключ ответа (lua:resp:{cid}); TTL должен пережить timeout
 -- billing-вызова, но не копиться после падения caller'а.
 local RESP_KEY_PREFIX = env("LUA_RESP_KEY_PREFIX", "lua:resp:")
@@ -76,7 +74,7 @@ local METRICS_PREFIX = env("LUA_METRICS_PREFIX", "lua:metrics:")
 local METRICS_TTL_SEC = tonumber(env("LUA_METRICS_TTL_SEC", "60"))
 
 -- redis-lua не знает stream-команды из коробки — регистрируем их.
-for _, cmd in ipairs({ "xadd", "xack", "xgroup", "xreadgroup", "xclaim", "xpending", "xrange", "hset", "expire", "rpush" }) do
+for _, cmd in ipairs({ "xack", "xgroup", "xreadgroup", "xclaim", "xpending", "xrange", "hset", "expire", "rpush" }) do
   redis.commands[cmd] = redis.command(cmd:upper())
 end
 
@@ -299,11 +297,10 @@ local function safe_resp_key(raw)
   return raw
 end
 
--- Публикует ответ в общий stream (для старых billing/наблюдаемости) и, если
--- передан персональный ключ, кладёт копию туда с TTL.
+-- Публикует подписанный ответ в персональный список lua:resp:{cid} с TTL.
+-- Общего стрима lua:results больше нет: без валидного resp_key отвечать некуда.
 local function emit_response(client, fields, resp_key)
   local resp = sign_fields(fields)
-  client:xadd(RESP, "MAXLEN", "~", tostring(RESP_MAXLEN), "*", table.unpack(map_to_args(resp)))
   local key = safe_resp_key(resp_key)
   if key ~= "" then
     pcall(function()
@@ -313,12 +310,21 @@ local function emit_response(client, fields, resp_key)
   end
 end
 
+local function error_payload(message, extra)
+  local out = {
+    error = tostring(message or "luaworker error"),
+    retryable = (type(extra) == "table" and extra.retryable == true) or false,
+  }
+  if type(extra) == "table" then
+    if extra.reason then out.reason = extra.reason end
+    if extra.logs then out.logs = extra.logs end
+    if extra.diagnostics then out.diagnostics = extra.diagnostics end
+  end
+  return out
+end
+
 local function handle(client, entry_id, map)
   local cid = map.cid or ""
-  -- Пробрасываем traceparent из задачи в ответ без интерпретации (симметрично
-  -- media:tasks/media:results, см. messaging/mediabus.py + telemetry/otel.py на
-  -- billing-стороне) — billing открывает span_from_carrier по нему, сам Lua
-  -- не обязан понимать формат W3C traceparent.
   local traceparent = map.traceparent
 
   local ok_sig, sig_valid = pcall(verify_signed, map)
@@ -328,7 +334,6 @@ local function handle(client, entry_id, map)
     -- сообщение бесконечно).
     metrics.errors_total = metrics.errors_total + 1
     io.stderr:write("[luaworker] rejected task cid=" .. cid .. ": invalid signature\n")
-    emit_response(client, { cid = cid, ok = "0", data = cjson.encode("invalid signature"), traceparent = traceparent }, "")
     client:xack(TASK, GROUP, entry_id)
     return
   end
@@ -343,39 +348,108 @@ local function handle(client, entry_id, map)
     return
   end
 
-  local t0 = socket.gettime()
-  local ok_dec, payload_tbl = pcall(cjson.decode, map.payload or "{}")
-  local ok, result
-  if not ok_dec then
-    ok, result = false, "invalid json payload: " .. tostring(payload_tbl)
-  else
-    ok, result = pcall(handlers.dispatch, map.kind, payload_tbl)
+  local deadline_sec = tonumber(map.deadline_ms)
+  if deadline_sec then
+    deadline_sec = deadline_sec / 1000
   end
+  local t0 = socket.gettime()
+  local ok = true
+  local result
+  if deadline_sec and t0 >= deadline_sec then
+    -- Дедлайн истёк ещё до старта: не исполняем скрипт, сразу отвечаем ошибкой.
+    result = {
+      __error = true,
+      error = "luaworker timeout: deadline exceeded before execution",
+      reason = "timeout",
+      retryable = false,
+      logs = {},
+    }
+  else
+    local ok_dec, payload_tbl = pcall(cjson.decode, map.payload or "{}")
+    if not ok_dec then
+      result = {
+        __error = true,
+        error = "invalid json payload: " .. tostring(payload_tbl),
+        retryable = false,
+        logs = {},
+      }
+    else
+      sbox.set_deadline(deadline_sec)
+      sbox.set_memory_limit_mb(tonumber(map.memory_warn_mb) or DEFAULT_MEMORY_WARN_MB)
+      sbox.clear_failure()
+      ok, result = pcall(handlers.dispatch, map.kind, payload_tbl, { cid = cid })
+      sbox.set_deadline(nil)
+      sbox.set_memory_limit_mb(nil)
+    end
+  end
+
+  local elapsed = socket.gettime() - t0
+  if deadline_sec and socket.gettime() > deadline_sec then
+    if not (type(result) == "table" and result.reason == "timeout") then
+      local logs = (type(result) == "table" and result.logs) or {}
+      ok = true
+      result = {
+        __error = true,
+        error = "luaworker timeout: deadline exceeded",
+        reason = "timeout",
+        retryable = false,
+        logs = logs,
+      }
+    end
+  end
+
   metrics.processed_total = metrics.processed_total + 1
-  metrics.exec_ms_sum = metrics.exec_ms_sum + (socket.gettime() - t0) * 1000
-  if not ok then
+  metrics.exec_ms_sum = metrics.exec_ms_sum + elapsed * 1000
+  local is_error = (not ok) or (type(result) == "table" and result.__error == true)
+  if is_error then
     metrics.errors_total = metrics.errors_total + 1
   end
 
-  local data, flag
-  if ok then
-    flag, data = "1", cjson.encode(result)
-    -- Лог выполнения скрипта сохраняем в Valkey на ограниченное время.
-    if cid ~= "" and type(result) == "table" and result.logs
-      and #result.logs > 0 and LOG_TTL and LOG_TTL > 0 then
-      pcall(function()
-        client:set(LOG_PREFIX .. cid, cjson.encode(result.logs), "EX", LOG_TTL)
-      end)
-    end
-  else
-    if type(result) == "table" then
-      flag, data = "0", cjson.encode(result)
-    else
-      flag, data = "0", cjson.encode(tostring(result))
-    end
+  local logs = {}
+  if type(result) == "table" and type(result.logs) == "table" then
+    logs = result.logs
+  end
+  -- Логи сохраняем и при успехе, и при ошибке/таймауте.
+  if cid ~= "" and LOG_TTL and LOG_TTL > 0 then
+    pcall(function()
+      client:set(LOG_PREFIX .. cid, cjson.encode(logs), "EX", LOG_TTL)
+    end)
   end
 
-  emit_response(client, { cid = cid, ok = flag, data = data, traceparent = traceparent }, resp_key)
+  if not is_error then
+    emit_response(
+      client,
+      { cid = cid, ok = "1", data = cjson.encode(result), traceparent = traceparent },
+      resp_key
+    )
+  else
+    local payload
+    if not ok then
+      if type(result) == "table" then
+        payload = error_payload(result.error or result, {
+          retryable = result.retryable,
+          reason = result.reason,
+          logs = logs,
+          diagnostics = result.diagnostics,
+        })
+      else
+        payload = error_payload(result, { logs = logs })
+      end
+    else
+      payload = error_payload(result.error, {
+        retryable = result.retryable,
+        reason = result.reason,
+        logs = logs,
+        diagnostics = result.diagnostics,
+      })
+    end
+    emit_response(
+      client,
+      { cid = cid, ok = "0", data = cjson.encode(payload), traceparent = traceparent },
+      resp_key
+    )
+  end
+
   client:xack(TASK, GROUP, entry_id)
   client:del(lock_key)
 end

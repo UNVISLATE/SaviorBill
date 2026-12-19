@@ -44,6 +44,20 @@ if TYPE_CHECKING:
 log = logging.getLogger("saviorbill.operations")
 
 
+def _lua_ref(res: dict | None) -> dict:
+    """Ссылка на Lua-исполнение для result_payload операции (без дублирования логов)."""
+    if not isinstance(res, dict):
+        return {}
+    cid = res.get("_lua_cid")
+    if not cid:
+        return {}
+    out: dict = {"lua_cid": str(cid)}
+    logs = res.get("logs")
+    if isinstance(logs, list) and logs:
+        out["lua_log_count"] = len(logs)
+    return out
+
+
 @dataclass(slots=True)
 class OperationContext:
     id: int
@@ -478,6 +492,7 @@ async def _handle_payment_create(
                 "payment_id": payment.id,
                 "status": payment.status,
                 "payment_url": payment.payment_url,
+                **_lua_ref(res),
             },
         )
         await session.commit()
@@ -630,6 +645,7 @@ async def _handle_payment_recheck(
                     "payment_id": payment.id,
                     "status": payment.status,
                     "check_result": check_result,
+                    **_lua_ref(res),
                 },
                 error_code="check_failed",
                 error_message=str(priv.get("error") or "provider check failed")[:512],
@@ -645,6 +661,7 @@ async def _handle_payment_recheck(
                 "payment_id": payment.id,
                 "status": payment.status,
                 "check_result": check_result,
+                **_lua_ref(res),
             },
         )
         await session.commit()
@@ -819,6 +836,7 @@ async def _handle_payment_refund(
                     "payment_id": payment.id,
                     "status": payment.status,
                     "refunded": True,
+                    **_lua_ref(res),
                 },
             )
             await session.commit()
@@ -843,7 +861,11 @@ async def _handle_payment_refund(
             finish_operation(
                 op_row,
                 status=OperationStatus.FAILED,
-                result_payload={"payment_id": payment.id, "status": payment.status},
+                result_payload={
+                    "payment_id": payment.id,
+                    "status": payment.status,
+                    **_lua_ref(res),
+                },
                 error_code="refund_rejected",
                 error_message=str(priv.get("error") or "provider rejected refund")[:512],
                 compensate=False,
@@ -861,6 +883,7 @@ async def _handle_payment_refund(
                 "payment_id": payment.id,
                 "status": payment.status,
                 "refunded": False,
+                **_lua_ref(res),
             },
         )
         await session.commit()

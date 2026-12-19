@@ -22,8 +22,14 @@ Common result
 - private is internal billing data. It is not a client-facing data store, so keep
   it minimal and do not treat it as a secret vault.
 - Service scripts may additionally return state and expires_at.
-- The runtime also returns execution logs. Do not log secrets or full payment
-  payloads.
+- The runtime also returns execution logs (on success and on error/timeout).
+  Do not log secrets or full payment payloads. Logs are archived and available
+  by correlation id (cid).
+- Every task has a server-side deadline; long loops, HTTP calls and cache
+  operations are bounded and aborted on timeout.
+- Memory use is soft-limited (default 64 MB); exceeding it or raising an error
+  produces a sanitized diagnostics snapshot (format A: traceback/stack, peak
+  memory, instructions, duration, logs, masked ctx).
 
 Available sandbox APIs
 - json.encode(value), json.decode(text)

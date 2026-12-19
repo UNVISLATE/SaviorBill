@@ -14,23 +14,26 @@
 
 ## Как работает шина
 ```
-Python (LuaBus.call)                    LuaWorker
-   |  XADD lua:tasks  cid/kind/payload/resp_key |
-   | -------------------------------------------> | XREADGROUP (BLOCK 0)
-   |                                              | handlers.dispatch(kind, payload)
-   |  RPUSH lua:resp:{cid} + XADD lua:results      |
-   | <------------------------------------------- | XACK lua:tasks
-   |  BLPOP lua:resp:{cid}                        |
+Python (LuaBus.call)                              LuaWorker
+   |  XADD lua:tasks cid/kind/payload/resp_key/deadline_ms/memory_warn_mb |
+   | -------------------------------------------------------------> | XREADGROUP (BLOCK)
+   |                                                                | handlers.dispatch(kind, payload, meta)
+   |  RPUSH lua:resp:{cid} + EXPIRE                                 |
+   | <------------------------------------------------------------- | XACK lua:tasks
+   |  BLPOP lua:resp:{cid}                                          |
 ```
 
-- Корреляция запрос/ответ — по полю `cid`; основной канал — персональный
-  ключ `lua:resp:{cid}` с TTL. Ответ также дублируется в `lua:results` для
-  совместимости со старым billing/наблюдаемостью.
+- Корреляция запрос/ответ — по полю `cid`; единственный канал ответа —
+  персональный список `lua:resp:{cid}` с TTL (`LUA_RESP_KEY_TTL_SEC`).
+  Общий стрим `lua:results` удалён полностью.
+- Перед выполнением и во время него проверяется `deadline_ms` (из подписанной
+  задачи): до старта, в debug-хуке (wall-clock), в HTTP (timeout ограничен
+  остатком дедлайна) и в cache-операциях. При истечении задача прерывается,
+  lock снимается, выполняется XACK, ошибка таймаута возвращается в `resp_key`.
 - Задачи читаются consumer-группой `LUA_GROUP` (горизонтально масштабируется:
-  поднимите несколько реплик с разными `LUA_CONSUMER`).
-- При rolling upgrade сначала обновляйте LuaWorker (он dual-write в
-  `lua:results`), затем billing: новый billing ждёт `resp_key` и не совместим
-  со старым worker без этого поля.
+  поднимите несколько реплик с разными `LUA_CONSUMER`). Для rolling upgrade
+  обновляйте LuaWorker и billing вместе: старый worker без `resp_key` не
+  совместим с новым billing, а новый worker не отвечает в общий стрим.
 
 ## Виды задач (`kind`)
 | kind      | payload                                   | назначение                          |
@@ -46,17 +49,30 @@ Python (LuaBus.call)                    LuaWorker
 Скриптам (service/payment/trigger) доступны, помимо `json`/`http`/`billing`:
 
 - `log(...)`, `log.info/warn/error(...)` — лог выполнения; записи возвращаются в
-  результате (`logs`) и сохраняются в Valkey ключом `LUA_LOG_PREFIX..cid` с TTL
-  `LUA_LOG_TTL` (по умолчанию 3600 с);
+  результате (`logs`) и при успехе, и при ошибке/таймауте, сохраняются в Valkey
+  ключом `LUA_LOG_PREFIX..cid` с TTL `LUA_LOG_TTL` (по умолчанию 3600 с) и
+  архивируются billing в `task_archive.logs`;
 - `crypto` — `sha1/sha256/sha512/md5`, `hmac_sha256/hmac_sha512`,
   `base64_encode/base64_decode`, `hex` (поверх OpenSSL/luaossl);
 - `cache` — `get/set(key,val,ttl?)/del/incr` поверх Valkey (префикс
-  `LUA_CACHE_PREFIX`).
+  `LUA_CACHE_PREFIX`); соединение ограничено `LUA_CACHE_TIMEOUT_SEC` (2 с по
+  умолчанию) и остатком дедлайна и закрывается после выполнения (включая ошибку);
+- скомпилированный чанк скрипта кэшируется по sha256 (`LUA_CHUNK_CACHE_SIZE`,
+  64 по умолчанию), но каждый запуск получает новый sandbox с подменённым
+  `_ENV` — глобальные/локальные состояния между задачами не разделяются;
+- при превышении `memory_warn_mb` (из задачи / `LUA_MEMORY_WARN_MB`, дефолт
+  64 МБ) или ошибке скрипта формируется диагностический дамп формата A
+  (traceback/кадры стека, пик памяти, инструкции, время, логи, безопасный ctx
+  с маскировкой секретов, ошибка); billing сохраняет его в
+  `PRIVATE_DATA_DIR/lua_diagnostics`, метаданные — в `lua_diagnostics`, retention
+  `lua.diagnostics_retention_days` (7 дней по умолчанию).
 
 ## Переменные окружения
-`VALKEY_HOST/PORT/DB`, `LUA_TASK_STREAM`, `LUA_RESP_STREAM`, `LUA_GROUP`,
-`LUA_CONSUMER`, `BILLING_URL`, `LUA_SERVICE_TOKEN` (сервисный токен для команд
-биллинга), `LUA_LOG_TTL`, `LUA_LOG_PREFIX`, `LUA_CACHE_PREFIX`.
+`VALKEY_HOST/PORT/DB`, `LUA_TASK_STREAM`, `LUA_GROUP`, `LUA_CONSUMER`,
+`BILLING_URL`, `LUA_SERVICE_TOKEN` (сервисный токен для команд биллинга),
+`LUA_LOG_TTL`, `LUA_LOG_PREFIX`, `LUA_CACHE_PREFIX`, `LUA_CACHE_TIMEOUT_SEC`,
+`LUA_CHUNK_CACHE_SIZE`, `LUA_MEMORY_WARN_MB`, `LUA_RESP_KEY_PREFIX`,
+`LUA_RESP_KEY_TTL_SEC`, `LUA_MAX_INSTRUCTIONS`, `LUA_MAX_STRING_BYTES`.
 
 ### HTTPS и проверка TLS
 

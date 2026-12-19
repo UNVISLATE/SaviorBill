@@ -304,13 +304,29 @@ SETTINGS: tuple[SettingDef, ...] = (
         default="24",
         desc="Минимальный интервал (в часах) между повторными выгрузками данных GDPR",
     ),
-    # Lua: таймаут вызова и ретраи (мягкая, настраиваемая изоляция вызовов воркера)
+    # Lua: таймаут вызова, ретраи и диагностика памяти
     SettingDef(
         "lua.call_timeout_sec",
         "LUA_CALL_TIMEOUT",
         type="int",
         group="lua",
         desc="Таймаут одного вызова к LuaWorker, секунды",
+    ),
+    SettingDef(
+        "lua.memory_warn_mb",
+        "LUA_MEMORY_WARN_MB",
+        type="int",
+        group="lua",
+        default="64",
+        desc="Мягкий порог памяти Lua-скрипта, МБ (по умолчанию 64)",
+    ),
+    SettingDef(
+        "lua.diagnostics_retention_days",
+        "LUA_DIAGNOSTICS_RETENTION_DAYS",
+        type="int",
+        group="lua",
+        default="7",
+        desc="Срок хранения диагностических дампов Lua, дней (по умолчанию 7)",
     ),
     SettingDef(
         "lua.max_retries",

@@ -2,6 +2,7 @@
 -- Эти наборы функций пробрасываются в скрипты (run_script).
 
 local cjson = require("cjson")
+local socket = require("socket")
 
 local M = {}
 
@@ -180,28 +181,126 @@ function M.make_crypto()
   }
 end
 
+-- Текущий дедлайн исполнения задачи (epoch-секунды) и порог памяти (КБ).
+-- Устанавливаются main.lua на задачу и сбрасываются после неё.
+local current_deadline = nil
+local current_memory_limit_kb = nil
+local last_failure = nil
+
+function M.set_deadline(ts)
+  current_deadline = ts
+end
+
+function M.remaining_time()
+  if current_deadline == nil then
+    return nil
+  end
+  return current_deadline - socket.gettime()
+end
+
+function M.time_expired()
+  return current_deadline ~= nil and socket.gettime() >= current_deadline
+end
+
+function M.set_memory_limit_mb(mb)
+  if mb == nil or tonumber(mb) == nil or tonumber(mb) <= 0 then
+    current_memory_limit_kb = nil
+  else
+    current_memory_limit_kb = tonumber(mb) * 1024
+  end
+end
+
+function M.get_memory_limit_kb()
+  return current_memory_limit_kb
+end
+
+function M.last_failure()
+  return last_failure
+end
+
+function M.clear_failure()
+  last_failure = nil
+end
+
 -- Кэш поверх Valkey (redis-lua). Ключи изолируются префиксом.
+-- Возвращает (cache_api, close_fn): соединение открывается лениво, ограничено
+-- таймаутом и дедлайном задачи, а close_fn обязательно закрывает сокет после
+-- выполнения (включая путь ошибки) — на задачу не остаётся открытых FD.
 function M.make_cache()
   local redis = require("redis")
   local host = env("VALKEY_HOST", "valkey")
   local port = tonumber(env("VALKEY_PORT", "6379"))
   local db = tonumber(env("VALKEY_DB", "0"))
   local prefix = env("LUA_CACHE_PREFIX", "luacache:")
-  local conn
+  local base_timeout = tonumber(env("LUA_CACHE_TIMEOUT_SEC", "2")) or 2
+  local conn = nil
+
+  local function close_conn()
+    if conn then
+      local sock = conn.network and conn.network.socket
+      if sock and sock.close then
+        pcall(function() sock:close() end)
+      end
+      conn = nil
+    end
+  end
+
+  local function check_deadline()
+    local remaining = M.remaining_time()
+    if remaining ~= nil and remaining <= 0 then
+      error("luaworker timeout: deadline exceeded", 0)
+    end
+  end
+
+  local function op_timeout()
+    local remaining = M.remaining_time()
+    if remaining == nil then
+      return base_timeout
+    end
+    if remaining <= 0 then
+      error("luaworker timeout: deadline exceeded", 0)
+    end
+    return math.max(0.05, math.min(base_timeout, remaining))
+  end
 
   local function client()
+    check_deadline()
     if not conn then
-      conn = redis.connect(host, port)
+      local timeout = op_timeout()
+      local sock = socket.tcp()
+      sock:settimeout(timeout)
+      local ok, err = sock:connect(host, port)
+      if not ok then
+        pcall(function() sock:close() end)
+        error("cache: failed to connect to Valkey: " .. tostring(err), 0)
+      end
+      local okc, c = pcall(redis.connect, { socket = sock })
+      if not okc or not c then
+        pcall(function() sock:close() end)
+        error("cache: " .. tostring(c), 0)
+      end
+      conn = c
       if db and db > 0 then
+        pcall(function() conn.network.socket:settimeout(timeout) end)
         conn:select(db)
       end
     end
     return conn
   end
 
-  return {
+  local function run(cmd, ...)
+    check_deadline()
+    local c = client()
+    local timeout = op_timeout()
+    pcall(function() c.network.socket:settimeout(timeout) end)
+    local res = c[cmd](c, ...)
+    check_deadline()
+    return res
+  end
+
+  local api = {
     get = function(key)
-      local v = client():get(prefix .. tostring(key))
+      local v = run("get", prefix .. tostring(key))
       if v == nil or v == false then
         return nil
       end
@@ -210,17 +309,18 @@ function M.make_cache()
     set = function(key, value, ttl)
       local k = prefix .. tostring(key)
       if ttl and tonumber(ttl) and tonumber(ttl) > 0 then
-        return client():set(k, tostring(value), "EX", math.floor(tonumber(ttl)))
+        return run("set", k, tostring(value), "EX", math.floor(tonumber(ttl)))
       end
-      return client():set(k, tostring(value))
+      return run("set", k, tostring(value))
     end,
     del = function(key)
-      return client():del(prefix .. tostring(key))
+      return run("del", prefix .. tostring(key))
     end,
     incr = function(key)
-      return client():incr(prefix .. tostring(key))
+      return run("incr", prefix .. tostring(key))
     end,
   }
+  return api, close_conn
 end
 
 M.to_hex = to_hex
@@ -239,21 +339,27 @@ M.decode_json = cjson.decode
 local DEFAULT_MAX_INSTRUCTIONS = 50000000
 local DEFAULT_MAX_STRING_BYTES = 1048576
 local LIMIT_SENTINEL = {}
+local TIMEOUT_SENTINEL = {}
+local MEMORY_SENTINEL = {}
 
---- Безопасный pcall для песочницы: не перехватывает ошибку превышения лимита инструкций.
+local function is_sentinel(err)
+  return err == LIMIT_SENTINEL or err == TIMEOUT_SENTINEL or err == MEMORY_SENTINEL
+end
+
+--- Безопасный pcall для песочницы: не перехватывает ошибки лимитов/таймаута/памяти.
 function M.safe_pcall(fn, ...)
   local res = table.pack(pcall(fn, ...))
-  if not res[1] and res[2] == LIMIT_SENTINEL then
-    error(LIMIT_SENTINEL, 0)
+  if not res[1] and is_sentinel(res[2]) then
+    error(res[2], 0)
   end
   return table.unpack(res, 1, res.n)
 end
 
---- Безопасный xpcall для песочницы: не позволяет скрыть превышение лимита инструкций.
+--- Безопасный xpcall для песочницы: не позволяет скрыть лимиты/таймаут/память.
 function M.safe_xpcall(fn, msgh, ...)
   local function wrapped_msgh(err)
-    if err == LIMIT_SENTINEL then
-      return LIMIT_SENTINEL
+    if is_sentinel(err) then
+      return err
     end
     if type(msgh) == "function" then
       return msgh(err)
@@ -261,8 +367,8 @@ function M.safe_xpcall(fn, msgh, ...)
     return err
   end
   local res = table.pack(xpcall(fn, wrapped_msgh, ...))
-  if not res[1] and res[2] == LIMIT_SENTINEL then
-    error(LIMIT_SENTINEL, 0)
+  if not res[1] and is_sentinel(res[2]) then
+    error(res[2], 0)
   end
   return table.unpack(res, 1, res.n)
 end
@@ -284,37 +390,125 @@ function M.limited_string()
   return safe
 end
 
---- Выполнить `fn(...)` с лимитом на число выполненных инструкций.
+local function capture_stack_frames()
+  local frames = {}
+  for level = 2, 16 do
+    local info = debug.getinfo(level, "nSl")
+    if not info then
+      break
+    end
+    frames[#frames + 1] = {
+      name = info.name,
+      what = info.what,
+      source = info.short_src or info.source,
+      line = info.currentline,
+    }
+  end
+  return frames
+end
+
+--- Выполнить `fn(...)` с лимитом инструкций, wall-clock дедлайном и порогом памяти.
 -- Хук ставится на текущую корутину; `debug` в песочницу не пробрасывается,
 -- поэтому снять лимит изнутри скрипта нельзя.
 function M.with_limits(fn, ...)
   local budget = tonumber(env("LUA_MAX_INSTRUCTIONS", tostring(DEFAULT_MAX_INSTRUCTIONS)))
-  -- Считаем пачками: хук на каждую инструкцию сам по себе дорог.
-  local step = math.min(1000000, math.max(1000, math.floor(budget / 10)))
+  -- Считаем пачками: хук на каждую инструкцию сам по себе дорог, но 20k
+  -- инструкций достаточно часто для своевременного wall-clock/памяти контроля.
+  local step = math.min(20000, math.max(1000, math.floor(budget / 10)))
   local used = 0
+  local started = socket.gettime()
+  local baseline_kb = collectgarbage("count")
+  local peak_kb = baseline_kb
+  local failure = nil
+  last_failure = nil
+
+  local function note_failure(reason, err)
+    if failure ~= nil then
+      return
+    end
+    local label = reason
+    if reason == "timeout" then
+      label = "luaworker timeout: превышен таймаут выполнения"
+    elseif reason == "memory_threshold" then
+      label = "превышен порог памяти Lua (" .. tostring(current_memory_limit_kb and math.floor(current_memory_limit_kb) or 0) .. " KB)"
+    elseif reason == "instructions" then
+      label = "превышен лимит в " .. tostring(budget) .. " инструкций"
+    else
+      label = tostring(err)
+    end
+    local trace = debug.traceback(tostring(err ~= nil and err or label), 2)
+    failure = {
+      reason = reason,
+      message = label,
+      baseline_kb = baseline_kb,
+      peak_kb = math.max(peak_kb, collectgarbage("count")),
+      instructions = used,
+      duration_ms = math.max(0, math.floor((socket.gettime() - started) * 1000)),
+      traceback = trace,
+      stack = capture_stack_frames(),
+    }
+  end
+
   debug.sethook(function()
+    local now_kb = collectgarbage("count")
+    if now_kb > peak_kb then
+      peak_kb = now_kb
+    end
+    if current_deadline ~= nil and socket.gettime() >= current_deadline then
+      debug.sethook()
+      error(TIMEOUT_SENTINEL, 0)
+    end
+    if current_memory_limit_kb ~= nil and (now_kb - baseline_kb) >= current_memory_limit_kb then
+      debug.sethook()
+      error(MEMORY_SENTINEL, 0)
+    end
     used = used + step
     if used >= budget then
-      -- Намеренно НЕ сбрасываем хук внутри обработчика лимита: даже если
-      -- скрипт попытается поймать ошибку (например, через кастомную обёртку),
-      -- лимит продолжит прерывать выполнение, а снимет хук только внешний with_limits.
+      debug.sethook()
       error(LIMIT_SENTINEL, 0)
     end
   end, "", step)
-  local res = table.pack(pcall(fn, ...))
+
+  local res = table.pack(xpcall(fn, function(err)
+    -- Снимаем хук до сбора снимка, чтобы диагностика сама не сработала как лимит.
+    debug.sethook()
+    local current_kb = collectgarbage("count")
+    if current_kb > peak_kb then
+      peak_kb = current_kb
+    end
+    if err == TIMEOUT_SENTINEL then
+      note_failure("timeout", nil)
+    elseif err == MEMORY_SENTINEL then
+      note_failure("memory_threshold", nil)
+    elseif err == LIMIT_SENTINEL then
+      note_failure("instructions", nil)
+    else
+      note_failure("error", err)
+    end
+    return err
+  end, ...))
   debug.sethook()
+  last_failure = failure
   if not res[1] then
-    if res[2] == LIMIT_SENTINEL then
-      error("превышен лимит в " .. budget .. " инструкций", 0)
+    if res[2] == TIMEOUT_SENTINEL then
+      error("luaworker timeout: превышен таймаут выполнения", 0)
+    elseif res[2] == MEMORY_SENTINEL then
+      error(
+        "превышен порог памяти Lua ("
+          .. tostring(current_memory_limit_kb and math.floor(current_memory_limit_kb) or 0)
+          .. " KB)",
+        0
+      )
+    elseif res[2] == LIMIT_SENTINEL then
+      error("превышен лимит в " .. tostring(budget) .. " инструкций", 0)
     end
     error(res[2], 0)
   end
   return table.unpack(res, 2, res.n)
 end
 
--- HMAC-SHA256(hex) — используется в main.lua для подписи шины lua:tasks/
--- lua:results, а также доступен как sbox.make_crypto()
--- внутри пользовательских скриптов.
+-- HMAC-SHA256(hex) — используется в main.lua для подписи шины lua:tasks,
+-- а также доступен как sbox.make_crypto() внутри пользовательских скриптов.
 function M.hmac_sha256_hex(key, s)
   local ok_h, hmac = pcall(require, "openssl.hmac")
   if not ok_h then

@@ -1,9 +1,10 @@
 import { useState } from "react"
 import { Link } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
-import { ArrowLeft, RefreshCw } from "lucide-react"
+import { ArrowLeft, Copy, Download, FileText, RefreshCw } from "lucide-react"
 
 import { api } from "@/api/api.ts"
+import { toastSuccess } from "@/lib/toast"
 import { useAsyncOperation, isOperationActive, OPERATION_STATUS_VARIANT, type AsyncOperationJob, type Page } from "@/hooks/use-async-operation"
 import { DataTable, type DataTableColumn } from "@/components/data-table/DataTable"
 import { DataPropertySheet } from "@/components/common/DataPropertySheet"
@@ -39,6 +40,73 @@ const KIND_LABEL: Record<string, string> = {
 
 function fmtDate(value?: string | null): string {
   return value ? new Date(value).toLocaleString() : "—"
+}
+
+function OperationLuaLogs({ cid }: { cid: string }) {
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ["admin-lua-execution-logs", cid],
+    queryFn: async () =>
+      (
+        await api.get<{ cid: string; logs: unknown[]; source?: string }>(
+          `/v1/admin/lua/executions/${encodeURIComponent(cid)}/logs`
+        )
+      ).data,
+    retry: false,
+  })
+  const logs = data?.logs ?? []
+  const logsText = JSON.stringify(logs, null, 2)
+
+  const copy = () => {
+    void navigator.clipboard.writeText(logsText)
+    toastSuccess("Логи скопированы в буфер обмена")
+  }
+  const download = () => {
+    const blob = new Blob([logsText], { type: "application/json;charset=utf-8" })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = `operation-lua-${cid}-logs.json`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  }
+
+  return (
+    <div>
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <p className="flex items-center gap-1.5 text-xs font-medium">
+          <FileText className="size-3.5" /> Логи Lua
+          <span className="font-mono text-[10px] text-muted-foreground">cid: {cid}</span>
+        </p>
+        {!isLoading && !isError && logs.length > 0 && (
+          <div className="flex items-center gap-1">
+            <Button size="xs" variant="ghost" onClick={copy}>
+              <Copy className="size-3 mr-1" /> Копировать
+            </Button>
+            <Button size="xs" variant="ghost" onClick={download}>
+              <Download className="size-3 mr-1" /> Скачать
+            </Button>
+          </div>
+        )}
+      </div>
+      <div className="max-h-56 overflow-y-auto rounded-lg bg-neutral-950 p-3 font-mono text-xs text-neutral-200 whitespace-pre-wrap break-all">
+        {isLoading ? (
+          <span className="text-neutral-500">Загрузка логов…</span>
+        ) : isError ? (
+          <span className="text-neutral-500">Логи недоступны (истёк TTL и нет архива)</span>
+        ) : logs.length === 0 ? (
+          <span className="text-neutral-500">Логов нет</span>
+        ) : (
+          logs.map((line, idx) => (
+            <div key={idx} className="leading-relaxed">
+              {typeof line === "object" ? JSON.stringify(line) : String(line)}
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  )
 }
 
 export function AsyncOperationsPage() {
@@ -287,6 +355,10 @@ export function AsyncOperationsPage() {
                   <span className="font-semibold">{job.error_code ?? "error"}:</span>{" "}
                   {job.error_message ?? ""}
                 </div>
+              )}
+
+              {typeof job.result?.lua_cid === "string" && job.result.lua_cid && (
+                <OperationLuaLogs cid={job.result.lua_cid} />
               )}
 
               <DataPropertySheet

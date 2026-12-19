@@ -9,6 +9,7 @@ from .auth import LuaAuthProvider
 from .request import LuaRequest
 from .trigger import LuaTrigger
 from .script import (
+    LuaDiagnosticOut,
     LuaScript,
     LuaScriptDetail,
     LuaScriptVersion,
@@ -32,6 +33,7 @@ __all__ = [
     "LuaAuthProvider",
     "LuaRequest",
     "LuaTrigger",
+    "LuaDiagnosticOut",
     "LuaScript",
     "LuaScriptDetail",
     "LuaScriptVersion",

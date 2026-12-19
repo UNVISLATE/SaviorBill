@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+from typing import Any
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -211,9 +214,28 @@ class LuaScriptTestRunResult(BaseModel):
     private: dict = Field(default_factory=dict)
     logs: list = Field(default_factory=list)
     error: str | None = None
+    diagnostics: dict[str, Any] | None = None
+
+
+class LuaDiagnosticOut(BaseModel):
+    """Метаданные диагностического дампа Lua (формат A)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    created_at: datetime
+    script_id: int | None = None
+    script_version: int | None = None
+    script_sha256: str | None = None
+    cid: str | None = None
+    reason: str
+    size_bytes: int = 0
+    peak_memory_kb: int | None = None
+    meta: dict[str, Any] | None = None
 
 
 __all__ = [
+    "LuaDiagnosticOut",
     "LuaScript",
     "LuaScriptDetail",
     "LuaScriptVersion",

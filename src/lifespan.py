@@ -82,12 +82,24 @@ async def lifespan(app: FastAPI):
     await init_system(config, app.state.db_sessionmaker, app.state.valkey)
     await bootstrap(config, app.state.db_sessionmaker, app.state.valkey)
 
+    # Диагностика Lua: файлы в PRIVATE_DATA_DIR + метаданные в БД + retention.
+    from services.lua_diagnostics import LuaDiagnosticsCleaner, LuaDiagnosticsSvc
+
+    app.state.lua_diagnostics = LuaDiagnosticsSvc(
+        config, app.state.db_sessionmaker
+    )
+    app.state.lua_diagnostics_cleaner = LuaDiagnosticsCleaner(
+        app.state.lua_diagnostics
+    )
+    await app.state.lua_diagnostics_cleaner.start()
+
     # Консьюмер готовых задач планировщика (scheduler -> billing:tasks:ready).
     app.state.billing_consumer = BillingTaskConsumer(
         app.state.db_sessionmaker,
         app.state.valkey,
         config,
         app.state.task_log,
+        diagnostics_sink=app.state.lua_diagnostics.save,
     )
     await app.state.billing_consumer.start()
 
@@ -180,5 +192,6 @@ async def lifespan(app: FastAPI):
         await app.state.stream_retention.stop()
         await app.state.task_log_archiver.stop()
         await app.state.billing_consumer.stop()
+        await app.state.lua_diagnostics_cleaner.stop()
         await app.state.valkey.aclose()
         await app.state.db_engine.dispose()

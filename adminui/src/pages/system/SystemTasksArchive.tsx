@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { AlertCircle, ChevronLeft, ChevronRight, Copy, FileText, Search } from "lucide-react"
+import { AlertCircle, ChevronLeft, ChevronRight, Copy, Download, FileText, Search } from "lucide-react"
 
 import { api } from "@/api/api.ts"
 import { Badge } from "@/components/shadsnui/badge"
@@ -132,6 +132,20 @@ function TaskDetailDialog({
     toastSuccess("Логи скопированы в буфер обмена")
   }
 
+  const downloadLogs = () => {
+    if (!task?.logs) return
+    const text = typeof task.logs === "string" ? task.logs : JSON.stringify(task.logs, null, 2)
+    const blob = new Blob([text], { type: "application/json;charset=utf-8" })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = `task-${task.task_id}-logs.json`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85vh] sm:max-w-3xl overflow-y-auto overflow-x-hidden">
@@ -202,9 +216,14 @@ function TaskDetailDialog({
                   <FileText className="size-4" /> Журнал логов
                 </p>
                 {task.logs && task.logs.length > 0 && (
-                  <Button variant="ghost" size="xs" onClick={copyLogs}>
-                    <Copy className="size-3 mr-1" /> Копировать
-                  </Button>
+                  <div className="flex items-center gap-1">
+                    <Button variant="ghost" size="xs" onClick={copyLogs}>
+                      <Copy className="size-3 mr-1" /> Копировать
+                    </Button>
+                    <Button variant="ghost" size="xs" onClick={downloadLogs}>
+                      <Download className="size-3 mr-1" /> Скачать
+                    </Button>
+                  </div>
                 )}
               </div>
               <div className="max-h-64 overflow-y-auto rounded-lg bg-neutral-950 p-3 font-mono text-xs text-neutral-200 whitespace-pre-wrap break-all">

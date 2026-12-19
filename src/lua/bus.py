@@ -9,7 +9,6 @@ import time
 import uuid
 
 import valkey.asyncio as valkey
-from valkey.exceptions import ResponseError
 
 from utils.datetime_utils import timestamp_now
 from telemetry.task_log import TaskLog
@@ -36,9 +35,22 @@ def _safe_detail(text: str) -> str:
 class LuaError(RuntimeError):
     """LuaWorker вернул ошибку или не ответил вовремя."""
 
-    def __init__(self, message: str, *, retryable: bool = False) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        retryable: bool = False,
+        lua_cid: str | None = None,
+        logs: list | None = None,
+        diagnostics: dict | None = None,
+        reason: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.retryable = retryable
+        self.lua_cid = lua_cid
+        self.logs = list(logs) if isinstance(logs, list) else []
+        self.diagnostics = diagnostics if isinstance(diagnostics, dict) else None
+        self.reason = reason
 
 
 class LuaBus:
@@ -48,17 +60,17 @@ class LuaBus:
         self,
         vk: valkey.Valkey,
         task_stream: str,
-        resp_stream: str,
         default_timeout: int = 30,
         max_retries: int = 0,
         retry_backoff: float = 0,
         task_stream_maxlen: int = 10_000,
         task_log: TaskLog | None = None,
         signing_key: str = "",
+        memory_warn_mb: int | None = None,
+        diagnostics_sink=None,  # noqa: ANN001 - async callable(dict) | None
     ) -> None:
         self.vk = vk
         self.task_stream = task_stream
-        self.resp_stream = resp_stream
         self.default_timeout = default_timeout
         # Мягкий таймаут + повторные попытки при таймауте/временной ошибке
         # воркера — изоляция CPU/памяти внутри
@@ -70,17 +82,25 @@ class LuaBus:
         # Журнал фактов о тасках (может отсутствовать — например, в тестах);
         # без него LuaBus работает как раньше, просто без записи в tasklog:lua.
         self.task_log = task_log
-        # HMAC-ключ подписи lua:tasks/lua:results. Пустой —
+        # HMAC-ключ подписи lua:tasks. Пустой —
         # подпись отключена (dev/тесты без настроенного BUS_SIGNING_KEY).
         self.signing_key = signing_key
+        # Порог памяти Lua-скрипта (МБ), прокидывается в подписанной задаче.
+        self.memory_warn_mb = memory_warn_mb
+        # Колбэк сохранения диагностического дампа формата A.
+        self.diagnostics_sink = diagnostics_sink
 
-    async def _last_id(self) -> str:
-        """Текущий конец ответного стрима (база для чтения только новых записей)."""
+    async def _save_diagnostics(self, diagnostics: dict | None) -> bool:
+        if not isinstance(diagnostics, dict) or self.diagnostics_sink is None:
+            return False
         try:
-            info = await self.vk.xinfo_stream(self.resp_stream)
-            return info["last-generated-id"]
-        except ResponseError:
-            return "0-0"  # стрим ещё не создан
+            res = self.diagnostics_sink(diagnostics)
+            if hasattr(res, "__await__"):
+                await res
+            return True
+        except Exception:  # noqa: BLE001 - диагностика не должна ломать задачу
+            log.exception("LuaBus: failed to persist Lua diagnostics")
+            return False
 
     async def _call_once(
         self, kind: str, payload: dict | None, timeout: int, metric_label: str
@@ -96,16 +116,18 @@ class LuaBus:
         deadline = timestamp_now() + timeout
         provenance = self._provenance(payload)
 
+        task_map = {
+            "cid": cid,
+            "kind": kind,
+            "payload": json.dumps(payload or {}),
+            "resp_key": resp_key,
+            "deadline_ms": str(int(deadline * 1000)),
+        }
+        if self.memory_warn_mb:
+            task_map["memory_warn_mb"] = str(int(self.memory_warn_mb))
         task_fields = sign_fields(
             self.signing_key,
-            inject_carrier(
-                {
-                    "cid": cid,
-                    "kind": kind,
-                    "payload": json.dumps(payload or {}),
-                    "resp_key": resp_key,
-                }
-            ),
+            inject_carrier(task_map),
         )
         await self.vk.xadd(
             self.task_stream,
@@ -148,7 +170,8 @@ class LuaBus:
                 await self._delete_key(resp_key)
                 continue
             if fields.get("cid") != cid:
-                await self._delete_key(resp_key)
+                # Чужой ответ в нашем персональном списке: игнорируем и читаем
+                # следующий, не удаляя ключ (за ним может лежать наш ответ).
                 continue
             if not verify_fields(self.signing_key, fields):
                 bus_signature_rejected_total.labels(bus="lua").inc()
@@ -167,31 +190,101 @@ class LuaBus:
             await self._delete_key(resp_key)
 
             if fields.get("ok") == "1":
+                result = data if isinstance(data, dict) else {"result": data}
+                logs = (
+                    list(result.get("logs"))
+                    if isinstance(result, dict) and isinstance(result.get("logs"), list)
+                    else []
+                )
+                diagnostics = (
+                    result.get("diagnostics")
+                    if isinstance(result, dict)
+                    and isinstance(result.get("diagnostics"), dict)
+                    else None
+                )
+                if diagnostics is not None:
+                    await self._save_diagnostics(diagnostics)
+                if kind == "run_script" and isinstance(result, dict):
+                    result["_lua_cid"] = cid
                 if self.task_log:
+                    meta = {
+                        **(provenance or {}),
+                        "duration_ms": round((time.monotonic() - started) * 1000),
+                        "outcome": "success",
+                        "lua_cid": cid,
+                    }
+                    if logs:
+                        meta["log_count"] = len(logs)
                     await self.task_log.record(
                         kind="lua",
                         op=kind,
                         token_or_cid=cid,
                         state="ok",
-                        meta={**(provenance or {}), "duration_ms": round((time.monotonic() - started) * 1000), "outcome": "success"},
+                        meta=meta,
+                        logs=logs,
                     )
-                return data if isinstance(data, dict) else {"result": data}
+                return result
             retryable = False
+            logs: list = []
+            diagnostics = None
+            reason: str | None = None
             if isinstance(data, dict):
                 retryable = bool(data.get("retryable"))
                 detail = _safe_detail(str(data.get("error") or data))
+                if isinstance(data.get("logs"), list):
+                    logs = list(data["logs"])
+                if isinstance(data.get("diagnostics"), dict):
+                    diagnostics = data["diagnostics"]
+                if data.get("reason") is not None:
+                    reason = str(data.get("reason"))
             else:
                 detail = _safe_detail(str(data))
+            memory_warn = reason == "memory_threshold"
+            if memory_warn:
+                detail = _safe_detail(
+                    f"{detail} (warning: скрипт использует много памяти, "
+                    "рекомендуется оптимизация)"
+                )
+            diag_saved = False
+            if diagnostics is not None:
+                diag_saved = await self._save_diagnostics(diagnostics)
             if self.task_log:
+                meta = {
+                    **(provenance or {}),
+                    "duration_ms": round((time.monotonic() - started) * 1000),
+                    "outcome": "error",
+                    "error_class": "lua_error",
+                    "retryable": retryable,
+                    "lua_cid": cid,
+                }
+                if logs:
+                    meta["log_count"] = len(logs)
+                if reason is not None:
+                    meta["reason"] = reason
+                if diagnostics is not None:
+                    meta["diagnostics_saved"] = diag_saved
+                if memory_warn:
+                    meta["memory_warn"] = True
+                    meta["warning"] = (
+                        "скрипт использует много памяти, рекомендуется оптимизация"
+                    )
                 await self.task_log.record(
                     kind="lua",
                     op=kind,
                     token_or_cid=cid,
                     state="error",
                     detail=detail,
-                    meta={**(provenance or {}), "duration_ms": round((time.monotonic() - started) * 1000), "outcome": "error", "error_class": "lua_error", "retryable": retryable},
+                    meta=meta,
+                    logs=logs,
                 )
-            raise LuaError(detail, retryable=retryable)
+            raise LuaError(
+                detail,
+                retryable=retryable,
+                lua_cid=cid,
+                logs=logs,
+                diagnostics=diagnostics,
+                reason=reason,
+            )
 
     async def _delete_key(self, key: str) -> None:
         try:

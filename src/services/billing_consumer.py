@@ -38,11 +38,14 @@ class BillingTaskConsumer:
         vk: valkey.Valkey,
         cfg: AppConfig,
         task_log: TaskLog | None = None,
+        diagnostics_sink=None,  # noqa: ANN001
     ) -> None:
         self.sm = sessionmaker
         self.vk = vk
         self.cfg = cfg
-        self.executor = BillingExecutor(vk, cfg, task_log=task_log)
+        self.executor = BillingExecutor(
+            vk, cfg, task_log=task_log, diagnostics_sink=diagnostics_sink
+        )
         self._sem = asyncio.Semaphore(max(1, cfg.BILLING_CONCURRENCY))
         self._task: asyncio.Task | None = None
         self._stopped = False

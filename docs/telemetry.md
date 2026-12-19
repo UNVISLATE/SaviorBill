@@ -107,11 +107,14 @@ Streams. Чтобы одна трасса в Jaeger покрывала все с
   `last-delivered-id` всех consumer group и минимальный `pending`-id каждой
   группы. Недоставленные и PEL-сообщения не удаляются. Одновременно чистит
   только один инстанс (Valkey lock), остальные — no-op.
-- Продюсеры больше не используют приблизительный `MAXLEN` на task-стримах,
-  чтобы не потерять ещё не прочитанные задачи; `lua:results` остаётся
-  ограниченным dual-write-буфером (`LUA_RESP_STREAM_MAXLEN`), а персональные
-  ответы `lua:resp:{cid}` имеют TTL `LUA_RESP_KEY_TTL_SEC` и удаляются
-  потребителем после чтения.
+- Продюсеры не используют приблизительный `MAXLEN` на task-стримах,
+  чтобы не потерять ещё не прочитанные задачи. Общего стрима `lua:results`
+  больше нет: ответы LuaWorker кладутся в персональный список
+  `lua:resp:{cid}` с TTL `LUA_RESP_KEY_TTL_SEC` и удаляются потребителем после
+  чтения; логи исполнения — `lua:log:{cid}` с TTL `LUA_LOG_TTL`, а архивные
+  копии логов хранятся в `task_archive.logs` (формат дампа диагностики Lua —
+  файлы в `PRIVATE_DATA_DIR/lua_diagnostics` + метаданные `lua_diagnostics`,
+  retention `lua.diagnostics_retention_days`).
 - `task_archive.event_id` остаётся nullable для legacy-строк, созданных до
   миграции `0010_v031_performance` (в seed их 271). Все новые записи
   (`TaskArchiveMngr.record`/`record_many`, включая архиватор `tasklog:archive`)

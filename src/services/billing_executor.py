@@ -78,10 +78,12 @@ class BillingExecutor:
         vk: valkey.Valkey,
         cfg: AppConfig,
         task_log: TaskLog | None = None,
+        diagnostics_sink=None,  # noqa: ANN001
     ) -> None:
         self.vk = vk
         self.cfg = cfg
         self.task_log = task_log
+        self.diagnostics_sink = diagnostics_sink
 
     # --- зависимости для транзакции ----------------------------------------
     async def _bus(self, session: AsyncSession) -> LuaBus:
@@ -93,16 +95,20 @@ class BillingExecutor:
         )
         max_retries = await settings.get_int("lua.max_retries", 2)
         backoff = await settings.get_int("lua.retry_backoff_sec", 5)
+        memory_warn_mb = await settings.get_int(
+            "lua.memory_warn_mb", self.cfg.LUA_MEMORY_WARN_MB
+        )
         return LuaBus(
             self.vk,
             self.cfg.LUA_TASK_STREAM,
-            self.cfg.LUA_RESP_STREAM,
             default_timeout=timeout or self.cfg.LUA_CALL_TIMEOUT,
             max_retries=max_retries or 0,
             retry_backoff=backoff or 0,
             task_stream_maxlen=self.cfg.LUA_TASK_STREAM_MAXLEN,
             task_log=self.task_log,
             signing_key=self.cfg.BUS_SIGNING_KEY,
+            memory_warn_mb=memory_warn_mb or self.cfg.LUA_MEMORY_WARN_MB,
+            diagnostics_sink=self.diagnostics_sink,
         )
 
     async def _dispatcher(self, session: AsyncSession, *, bus: LuaBus | None = None):
@@ -507,6 +513,14 @@ class BillingExecutor:
                         session, operation_id
                     )
                 else:
+                    lua_ref = {}
+                    if res is not None:
+                        cid = res.get("_lua_cid")
+                        if cid:
+                            lua_ref["lua_cid"] = str(cid)
+                        logs = res.get("logs")
+                        if isinstance(logs, list) and logs:
+                            lua_ref["lua_log_count"] = len(logs)
                     finished_op = await self._finish_delivery_operation(
                         session,
                         operation_id,
@@ -515,6 +529,7 @@ class BillingExecutor:
                             "order_id": usvc.id,
                             "status": usvc.status,
                             "service_id": service.id,
+                            **lua_ref,
                         },
                     )
                 if trigger_event and trigger_ctx:
