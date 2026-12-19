@@ -199,6 +199,19 @@ case("run_script_sandbox: порог памяти прерывает скрип�
   assert(tostring(res.error):find("порог памяти"), "текст ошибки памяти")
 end)
 
+case("run_script: числовые script_id/version без sha не дают invalid cache_key", function()
+  local res = handlers.run_script({
+    script = "missing/no_such_script.lua",
+    script_id = 68,
+    script_version = 1,
+    ctx = {},
+  }, { cid = "cid-artifact" })
+  assert(res.__error == true, "ожидалась ошибка отсутствующего файла")
+  local err = tostring(res.error)
+  assert(not err:find("invalid cache_key", 1, true), "cache_key не должен быть невалидным: " .. err)
+  assert(not err:find("missing script_id", 1, true), "id/version должны распознаваться: " .. err)
+end)
+
 case("make_cache возвращает функцию закрытия соединения", function()
   local api, close = sbox.make_cache()
   assert(type(api) == "table" and type(api.get) == "function", "cache api")

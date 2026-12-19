@@ -285,14 +285,34 @@ local function file_sha256(path)
   return sbox.sha256_hex(code)
 end
 
+local function artifact_id_text(v)
+  -- cjson декодирует JSON-числа как Lua double; tostring(68) => "68.0",
+  -- что даёт невалидный cache_key и путь URL для числовых id/version.
+  if type(v) == "number" then
+    local n = math.floor(v)
+    if n == v then
+      return string.format("%d", n)
+    end
+  end
+  return tostring(v)
+end
+
 local function fetch_artifact(payload)
   local script_id = payload.script_id
   local version = payload.script_version
-  if not script_id or not version then
+  if
+    script_id == nil
+    or script_id == cjson.null
+    or version == nil
+    or version == cjson.null
+  then
     return nil, "missing script_id/script_version for pull"
   end
 
   local expected_sha = payload.script_sha256
+  if expected_sha == cjson.null then
+    expected_sha = nil
+  end
   if expected_sha ~= nil then
     expected_sha = tostring(expected_sha):lower()
     if not expected_sha:match("^[0-9a-f]+$") or #expected_sha ~= 64 then
@@ -300,7 +320,9 @@ local function fetch_artifact(payload)
     end
   end
 
-  local cache_key = tostring(expected_sha or (tostring(script_id) .. "_v" .. tostring(version)))
+  local id_text = artifact_id_text(script_id)
+  local version_text = artifact_id_text(version)
+  local cache_key = tostring(expected_sha or (id_text .. "_v" .. version_text))
   if not cache_key:match("^[A-Za-z0-9_%-]+$") then
     return nil, "invalid cache_key"
   end
@@ -321,7 +343,7 @@ local function fetch_artifact(payload)
 
   local billing_url = env("BILLING_URL", "http://billing:8000")
   local token = billing._read_service_token()
-  local url = string.format("%s/api/v1/internal/lua/artifacts/%s/%s", billing_url, tostring(script_id), tostring(version))
+  local url = string.format("%s/api/v1/internal/lua/artifacts/%s/%s", billing_url, id_text, version_text)
   local resp = httpc.internal_request({
     url = url,
     method = "GET",
