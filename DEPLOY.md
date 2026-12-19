@@ -71,6 +71,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/UNVISLATE/SaviorBill/master/
 1. **Production:** боевой запуск со своими доменами (напр. `admin.myshop.com` + `media.myshop.com` + опционально `shop.myshop.com`) и автоматическим выпуском SSL-сертификатов (Let's Encrypt).
 2. **Local / IP:** запуск для локального тестирования или на сервере без доменов (`localhost`, `127.0.0.1` или локальный/внешний IP-адрес).
 
+В мастере установки и обновления также запрашивается число реплик `luaworker` (`>= 1`): для чистой установки по умолчанию `2`, при повторном запуске/обновлении подставляется сохранённое значение `LUA_WORKERS` из `.env` и записывается обратно — оно действует при каждом `docker compose up -d`.
+
 ---
 
 ### 1.1. Системные требования
@@ -202,6 +204,17 @@ VALKEY_DB=0
 BUS_SIGNING_KEY=ВСТАВЬТЕ_СЮДА_СГЕНЕРИРОВАННЫЙ_NEW_BUS_KEY
 
 # ==============================================================================
+# LUAWORKER (очередь Redis Streams)
+# ==============================================================================
+LUA_TASK_STREAM=lua:tasks
+LUA_GROUP=luaworkers
+# Число реплик luaworker (docker compose deploy.replicas, >= 1)
+LUA_WORKERS=2
+LUA_CALL_TIMEOUT=30
+LUA_MEMORY_WARN_MB=64
+LUA_DIAGNOSTICS_RETENTION_DAYS=7
+
+# ==============================================================================
 # УПРАВЛЕНИЕ СЕКРЕТАМИ И КЛЮЧАМИ
 # ==============================================================================
 SECRETS_BACKEND=file
@@ -288,9 +301,11 @@ OWNER_EMAIL=admin@example.com
 ```bash
 cd /opt/saviorbill/deploy
 
-# Запуск контейнеров с масштабированием LuaWorker до нужного количества реплик
-docker compose -f docker-compose.yml --env-file .env up -d --scale luaworker=4
+# Запуск контейнеров; число реплик LuaWorker берётся из LUA_WORKERS в .env
+docker compose -f docker-compose.yml --env-file .env up -d
 ```
+
+Число реплик `luaworker` задаётся переменной `LUA_WORKERS` в `.env` (`docker compose` создаёт указанное количество контейнеров через `deploy.replicas`). Мастер `setup.sh` спрашивает это значение при установке и обновлении; при необходимости его можно изменить в `.env` и повторно выполнить `up -d` (либо разово переопределить `--scale luaworker=N`).
 
 Проверьте статус запущенных контейнеров:
 

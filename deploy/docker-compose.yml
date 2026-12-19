@@ -86,6 +86,8 @@ services:
   luaworker:
     image: ${IMAGE_PREFIX:-ghcr.io/unvislate/saviorbill}/luaworker:${TAG:-latest}
     restart: unless-stopped
+    deploy:
+      replicas: ${LUA_WORKERS:-2}
     depends_on:
       valkey:
         condition: service_healthy

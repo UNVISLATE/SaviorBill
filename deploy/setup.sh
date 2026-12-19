@@ -695,6 +695,21 @@ update_stack() {
   set_env_var "CLIENT_TAG" "$target_tag"
   info "Using release channel: $target_tag"
 
+  local cur_lua_workers lua_workers
+  cur_lua_workers="$(get_env_var "LUA_WORKERS")"
+  lua_workers="${cur_lua_workers:-2}"
+  if [ "$auto_yes" -eq 0 ]; then
+    while true; do
+      local raw_lua_workers
+      raw_lua_workers=$(prompt_default "Number of LuaWorker replicas (>= 1)" "$lua_workers")
+      if [[ "$raw_lua_workers" =~ ^[0-9]+$ ]] && [ "$raw_lua_workers" -ge 1 ]; then
+        lua_workers="$raw_lua_workers"
+        break
+      fi
+      err "LuaWorker replicas must be an integer >= 1."
+    done
+  fi
+
   backup_stack_configs
 
   local new_compose="docker-compose.yml.new.$$"
@@ -733,6 +748,7 @@ update_stack() {
   sync_caddy_fragment "client"
 
   sync_missing_env_vars ".env.example" ".env"
+  set_env_var "LUA_WORKERS" "$lua_workers"
 
   info "Applying updates (creating new services & removing obsolete containers)..."
   docker_compose_cmd up -d --remove-orphans
@@ -748,12 +764,13 @@ run_wizard() {
   check_docker
   prepare_base_files
 
-  local existing_db_pass existing_bus_key existing_owner_pass existing_owner_login existing_owner_email
+  local existing_db_pass existing_bus_key existing_owner_pass existing_owner_login existing_owner_email existing_lua_workers
   existing_db_pass="$(get_env_var "DB_PASS")"
   existing_bus_key="$(get_env_var "BUS_SIGNING_KEY")"
   existing_owner_pass="$(get_env_var "OWNER_PASS")"
   existing_owner_login="$(get_env_var "OWNER_LOGIN")"
   existing_owner_email="$(get_env_var "OWNER_EMAIL")"
+  existing_lua_workers="$(get_env_var "LUA_WORKERS")"
 
   step "1. Environment Deployment Mode"
   echo "   [1] Production — Live server with custom domain names and automated HTTPS (Let's Encrypt)"
@@ -986,6 +1003,15 @@ run_wizard() {
     owner_pass=$(prompt_secret_or_gen "Administrator (Owner) password" "$gen_owner_pass")
   fi
 
+  local lua_workers
+  while true; do
+    lua_workers=$(prompt_default "Number of LuaWorker replicas (>= 1)" "${existing_lua_workers:-2}")
+    if [[ "$lua_workers" =~ ^[0-9]+$ ]] && [ "$lua_workers" -ge 1 ]; then
+      break
+    fi
+    err "LuaWorker replicas must be an integer >= 1."
+  done
+
   # ── Write Configuration (.env) ──────────────────────────────────────────────
   step "5. Release Channel & Writing Configuration"
 
@@ -1046,6 +1072,7 @@ run_wizard() {
 
   set_env_var "DB_PASS" "$db_pass"
   set_env_var "BUS_SIGNING_KEY" "$bus_key"
+  set_env_var "LUA_WORKERS" "$lua_workers"
   set_env_var "OWNER_LOGIN" "$owner_login"
   set_env_var "OWNER_PASS" "$owner_pass"
   set_env_var "OWNER_EMAIL" "$owner_email"

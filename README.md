@@ -69,7 +69,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/UNVISLATE/SaviorBill/master/
 Скрипт `deploy/setup.sh`:
 1. Проверит и при необходимости установит Docker / Docker Compose.
 2. Скачает `docker-compose.yml`, `Caddyfile` и шаблон `.env`.
-3. Предложит выбрать клиентскую витрину (`0` — без витрины, `1` — установить [SBPersonalAccountClient](https://github.com/UNVISLATE/SBPersonalAccountClient)).
+3. Предложит выбрать клиентскую витрину (`0` — без витрины, `1` — установить [SBPersonalAccountClient](https://github.com/UNVISLATE/SBPersonalAccountClient)) и количество реплик `luaworker` (`LUA_WORKERS`, по умолчанию 2; при обновлении — сохранённое значение из `.env`).
 4. Откроет `.env` для настройки домена, паролей и учётной записи владельца, после чего поднимет стек (`docker compose pull && docker compose up -d`).
 
 После запуска будут доступны:
