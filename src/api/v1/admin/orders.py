@@ -19,7 +19,7 @@ from lifecycle.triggers import TriggerEvent
 from models.user import UserModel
 from models.user_services import UserServicesModel
 from schemas.operations import OperationAdmin
-from schemas.orders import OrderAdmin, OrderGrant
+from schemas.orders import OrderAdmin, OrderGrant, OrderGrantQuoteIn, OrderGrantQuoteOut
 from schemas.page import Page
 from services.audit import audit
 from services.operations import (
@@ -28,6 +28,7 @@ from services.operations import (
     publish_operation_updated,
 )
 from services.scheduler_outbox import schedule_delivery
+from services.pricing import resolve_service_order
 from services.trigger_events import enqueue_trigger_event
 from utils.datetime_utils import utc_now
 from utils.pagination import (
@@ -233,6 +234,34 @@ async def admin_order_retry(
     response.headers["Location"] = f"/api/v1/admin/operations/jobs/{op.id}"
     await publish_operation_updated(request.app.state.valkey, op)
     return OperationAdmin.from_model(op)
+
+
+@router.post(
+    "/quote",
+    response_model=OrderGrantQuoteOut,
+    dependencies=[Depends(require_perm("orders.create"))],
+    summary="Quote service order options for manual grant",
+    description="Validates grant options via resolve_service_order and returns authoritative price/duration.",
+)
+async def quote_grant(
+    body: OrderGrantQuoteIn,
+    svc_mngr: ServiceMngr = Depends(get_service_mngr),
+) -> OrderGrantQuoteOut:
+    service = await svc_mngr.get_active(body.service_id)
+    resolved = resolve_service_order(
+        service,
+        custom_amount=body.custom_amount,
+        tier_code=body.tier_code,
+        components=body.components,
+        form=body.form,
+    )
+    return OrderGrantQuoteOut(
+        service_id=service.id,
+        price=resolved.price,
+        currency=service.currency,
+        duration=resolved.duration,
+        order_config=resolved.order_config,
+    )
 
 
 @router.post(

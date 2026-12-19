@@ -138,7 +138,8 @@ DB-транзакцию на время внешнего вызова.
 | `POST /api/v1/promocodes/redeem` (`kind=service`) | `201 Created`, `Location`, `PromoResult` (`operation_id`, `status=pending`) | Создаёт pending-заказ, резервирует код, операцию `promo.redeem_service` и outbox `svc_deliver`; выдача идёт worker'ом. |
 | `POST /api/v1/admin/orders/{id}/action` | `202 Accepted`, `OperationAdmin` | Операция `service.action` с `actor_id=admin`. |
 | `POST /api/v1/admin/orders/{id}/retry` | `202 Accepted`, `OperationAdmin` | Операция `service.retry`: `provisioning` → `svc_provision_poll`; `failed` → `svc_deliver` с `force=true` (доставка не блокируется прежним `delivery_credit`, попытки сбрасываются). |
-| `POST /api/v1/admin/orders/grant` | `201 Created`, `Location` | Pending-заказ, операция `service.create` + outbox `svc_deliver`; при `charge=true` списание идёт в accept-транзакции. |
+| `POST /api/v1/admin/orders/quote` | `200 OK`, `OrderGrantQuoteOut` | Серверный preview ручной выдачи через `resolve_service_order`: валидирует `custom_amount`/`tier_code`/`components`/`form` и возвращает цену, длительность и `order_config` для формы админки. |
+| `POST /api/v1/admin/orders/grant` | `201 Created`, `Location` | Pending-заказ, операция `service.create` + outbox `svc_deliver`; принимает параметры прайсинга (`custom_amount`, `tier_code`, `components`, `form`) с той же валидацией, что quote; при `charge=true` списание идёт в accept-транзакции. |
 
 Общие правила контура:
 

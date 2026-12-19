@@ -152,6 +152,26 @@ class OrderGrant(BaseModel):
     )
 
 
+class OrderGrantQuoteIn(BaseModel):
+    """Preview/validate order options before admin grant."""
+
+    service_id: int = Field(description="Service ID")
+    custom_amount: Decimal | None = Field(default=None, gt=0)
+    tier_code: str | None = Field(default=None, max_length=64)
+    components: dict[str, Any] | None = None
+    form: dict[str, Any] | None = None
+
+
+class OrderGrantQuoteOut(BaseModel):
+    """Authoritative preview for admin grant."""
+
+    service_id: int
+    price: Decimal
+    currency: str
+    duration: int | None = None
+    order_config: dict[str, Any] = Field(default_factory=dict)
+
+
 class OrderActionRequest(BaseModel):
     """Execute action on service order."""
 
@@ -206,6 +226,8 @@ __all__ = [
     "Order",
     "OrderAdmin",
     "OrderGrant",
+    "OrderGrantQuoteIn",
+    "OrderGrantQuoteOut",
     "OrderActionRequest",
     "OrderActionChallengeRequest",
     "OrderRenewRequest",

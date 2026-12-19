@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react"
+import { useState, useEffect, useMemo } from "react"
 import { useSearchParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { FileText, PackageCheck, Pause, Play, Plus, RefreshCw, Snowflake, Sparkles, UserRound } from "lucide-react"
@@ -22,8 +22,17 @@ import { ServiceSelect } from "@/components/common/ServiceSelect"
 import { DataPropertySheet } from "@/components/common/DataPropertySheet"
 import { Badge } from "@/components/shadsnui/badge"
 import { Button } from "@/components/shadsnui/button"
+import { Input } from "@/components/shadsnui/input"
 import { Label } from "@/components/shadsnui/label"
 import { Switch } from "@/components/shadsnui/switch"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/shadsnui/select"
+import { Textarea } from "@/components/shadsnui/textarea"
 import { toastError, toastSuccess } from "@/lib/toast"
 
 interface OrderConfigItem {
@@ -357,6 +366,82 @@ function OrderDetailDialog({
   )
 }
 
+interface GrantFormField {
+  id?: string
+  key?: string
+  label?: string
+  type?: string
+  required?: boolean
+  placeholder?: string
+  description?: string
+  default?: unknown
+  min?: number | string
+  max?: number | string
+  step?: number | string
+  options?: Array<{ value: string | number; label?: string }>
+}
+
+interface GrantTier {
+  code: string
+  title?: string
+  label?: string
+  price: number | string
+  duration_seconds?: number | null
+  subtiers?: GrantTier[]
+}
+
+interface GrantComponent {
+  code: string
+  name?: string
+  label?: string
+  type?: string
+  unit?: string
+  unit_price?: number | string
+  min?: number | string | null
+  max?: number | string | null
+  step?: number | string | null
+  default?: unknown
+  options?: Array<{ value: string | number; label?: string; price_delta?: number | string }>
+}
+
+interface ServiceGrantDetail {
+  id: number
+  name: string
+  price: string
+  currency: string
+  price_type?: string
+  pricing_config?: Record<string, unknown> | null
+  manifest?: Record<string, unknown> | null
+}
+
+interface GrantQuote {
+  price: string
+  currency: string
+  duration: number | null
+}
+
+function flattenGrantTiers(raw: unknown): GrantTier[] {
+  if (!Array.isArray(raw)) return []
+  const out: GrantTier[] = []
+  for (const item of raw as GrantTier[]) {
+    if (!item || typeof item !== "object") continue
+    if (Array.isArray(item.subtiers) && item.subtiers.length > 0) {
+      out.push(...item.subtiers)
+    } else if (item.code) {
+      out.push(item)
+    }
+  }
+  return out
+}
+
+function fieldKeyOf(field: GrantFormField): string {
+  return String(field.id ?? field.key ?? "")
+}
+
+function isToggleField(type: string): boolean {
+  return type === "toggle" || type === "checkbox" || type === "boolean" || type === "switch"
+}
+
 function GrantServiceDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
   const [activeTab, setActiveTab] = useState<string>("main")
   const [userPickerOpen, setUserPickerOpen] = useState(false)
@@ -364,23 +449,211 @@ function GrantServiceDialog({ open, onOpenChange }: { open: boolean; onOpenChang
   const [accountLabel, setAccountLabel] = useState("")
   const [serviceId, setServiceId] = useState<string>("")
   const [charge, setCharge] = useState(false)
+  const [customAmount, setCustomAmount] = useState("")
+  const [tierCode, setTierCode] = useState("")
+  const [componentValues, setComponentValues] = useState<Record<string, string | boolean>>({})
+  const [formValues, setFormValues] = useState<Record<string, string | boolean>>({})
+  const [quote, setQuote] = useState<GrantQuote | null>(null)
+  const [quoteError, setQuoteError] = useState<string | null>(null)
+  const [quoteLoading, setQuoteLoading] = useState(false)
   const qc = useQueryClient()
+
+  const numericServiceId = Number(serviceId)
+  const { data: serviceDetail, isLoading: serviceLoading } = useQuery<ServiceGrantDetail>({
+    queryKey: ["admin-service", numericServiceId],
+    queryFn: async () =>
+      (await api.get<ServiceGrantDetail>(`/v1/admin/services/${numericServiceId}`)).data,
+    enabled: open && Number.isFinite(numericServiceId) && numericServiceId > 0,
+  })
+
+  const priceType = serviceDetail?.price_type ?? "fixed"
+  const pricingConfig = useMemo(
+    () => (serviceDetail?.pricing_config ?? {}) as Record<string, unknown>,
+    [serviceDetail]
+  )
+  const rawTiers = useMemo(() => flattenGrantTiers(pricingConfig.tiers), [pricingConfig])
+  const components = useMemo(
+    () =>
+      Array.isArray(pricingConfig.components)
+        ? (pricingConfig.components as GrantComponent[])
+        : [],
+    [pricingConfig]
+  )
+  const formFields = useMemo<GrantFormField[]>(() => {
+    const manifest = serviceDetail?.manifest
+    if (manifest && typeof manifest === "object") {
+      const mf = (manifest as Record<string, unknown>).client_order_form
+      return Array.isArray(mf) ? (mf as GrantFormField[]) : []
+    }
+    return Array.isArray(pricingConfig.form) ? (pricingConfig.form as GrantFormField[]) : []
+  }, [serviceDetail, pricingConfig])
+
+  // Initialize option controls when the selected service details load.
+  useEffect(() => {
+    if (!serviceDetail) return
+    setCustomAmount(
+      pricingConfig.min != null ? String(pricingConfig.min) : String(serviceDetail.price ?? "")
+    )
+    setTierCode(rawTiers[0]?.code ?? "")
+    const compInit: Record<string, string | boolean> = {}
+    for (const comp of components) {
+      if (comp.type === "select") {
+        const opt = comp.options?.find((o) => String(o.value) === String(comp.default))
+        compInit[comp.code] = String(
+          comp.default ?? opt?.value ?? comp.options?.[0]?.value ?? ""
+        )
+      } else if (comp.type === "switch" || comp.type === "toggle") {
+        const d = comp.default
+        compInit[comp.code] =
+          d === true || d === 1 || String(d).toLowerCase() === "true" || String(d) === "1"
+      } else {
+        compInit[comp.code] = comp.default != null ? String(comp.default) : String(comp.min ?? 0)
+      }
+    }
+    setComponentValues(compInit)
+
+    const formInit: Record<string, string | boolean> = {}
+    for (const field of formFields) {
+      const key = fieldKeyOf(field)
+      if (!key) continue
+      const type = String(field.type ?? "text")
+      if (isToggleField(type)) {
+        formInit[key] = Boolean(field.default)
+      } else if (type === "select") {
+        formInit[key] =
+          field.default != null
+            ? String(field.default)
+            : field.options?.[0] != null
+            ? String(field.options[0].value)
+            : ""
+      } else {
+        formInit[key] = field.default != null ? String(field.default) : ""
+      }
+    }
+    setFormValues(formInit)
+  }, [serviceDetail, pricingConfig, rawTiers, components, formFields])
+
+  const quotePayload = useMemo<Record<string, unknown> | null>(() => {
+    if (!serviceDetail) return null
+    const body: Record<string, unknown> = { service_id: serviceDetail.id }
+    if (priceType === "custom") {
+      const amount = Number(customAmount)
+      if (!customAmount.trim() || !Number.isFinite(amount) || amount <= 0) return null
+      body.custom_amount = customAmount.trim()
+    } else if (priceType === "tiered") {
+      if (!tierCode) return null
+      body.tier_code = tierCode
+    } else if (priceType === "configurable") {
+      const parsed: Record<string, unknown> = {}
+      for (const comp of components) {
+        const val = componentValues[comp.code]
+        if (comp.type === "select") {
+          parsed[comp.code] = String(val ?? "")
+        } else if (comp.type === "switch" || comp.type === "toggle") {
+          parsed[comp.code] = Boolean(val)
+        } else {
+          const num = Number(val)
+          if (val === "" || val === undefined || !Number.isFinite(num)) {
+            parsed[comp.code] = 0
+          } else {
+            parsed[comp.code] = num
+          }
+        }
+      }
+      body.components = parsed
+    }
+    if (formFields.length > 0) {
+      const form: Record<string, unknown> = {}
+      for (const field of formFields) {
+        const key = fieldKeyOf(field)
+        if (!key) continue
+        const val = formValues[key]
+        const type = String(field.type ?? "text")
+        if (isToggleField(type)) {
+          form[key] = Boolean(val)
+        } else if (type === "number" || type === "range") {
+          const num = Number(val)
+          form[key] = val === "" || val === undefined || !Number.isFinite(num) ? val ?? "" : num
+        } else {
+          form[key] = val ?? ""
+        }
+      }
+      body.form = form
+    }
+    return body
+  }, [
+    serviceDetail,
+    priceType,
+    customAmount,
+    tierCode,
+    components,
+    componentValues,
+    formFields,
+    formValues,
+  ])
+
+  const quoteKey = quotePayload ? JSON.stringify(quotePayload) : ""
+
+  useEffect(() => {
+    if (!open || !serviceDetail) {
+      setQuote(null)
+      setQuoteError(null)
+      setQuoteLoading(false)
+      return
+    }
+    if (!quotePayload) {
+      setQuote(null)
+      setQuoteError(priceType === "custom" ? "Введите корректную сумму" : "Заполните параметры заказа")
+      setQuoteLoading(false)
+      return
+    }
+    let cancelled = false
+    setQuoteLoading(true)
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.post<GrantQuote>("/v1/admin/orders/quote", quotePayload)
+        if (cancelled) return
+        setQuote(res.data)
+        setQuoteError(null)
+      } catch (e) {
+        if (cancelled) return
+        setQuote(null)
+        setQuoteError(getErrorDetail(e) || "Не удалось рассчитать стоимость")
+      } finally {
+        if (!cancelled) setQuoteLoading(false)
+      }
+    }, 220)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quoteKey, open, serviceDetail?.id, priceType])
 
   const reset = () => {
     setAccountId(null)
     setAccountLabel("")
     setServiceId("")
     setCharge(false)
+    setCustomAmount("")
+    setTierCode("")
+    setComponentValues({})
+    setFormValues({})
+    setQuote(null)
+    setQuoteError(null)
+    setQuoteLoading(false)
     setActiveTab("main")
   }
 
   const grant = useMutation({
-    mutationFn: async () =>
-      api.post("/v1/admin/orders/grant", {
+    mutationFn: async () => {
+      if (!quotePayload) throw new Error("Параметры заказа не заполнены")
+      return api.post("/v1/admin/orders/grant", {
+        ...quotePayload,
         account_id: accountId,
-        service_id: Number(serviceId),
         charge,
-      }),
+      })
+    },
     onSuccess: () => {
       toastSuccess("Заказ создан, выдача поставлена в очередь")
       onOpenChange(false)
@@ -392,6 +665,8 @@ function GrantServiceDialog({ open, onOpenChange }: { open: boolean; onOpenChang
   })
 
   const tabs = [{ id: "main", title: "Параметры", icon: Sparkles }]
+  const canSubmit = Boolean(accountId) && Boolean(serviceId) && Boolean(quote) && !quoteError
+  const isFormFieldFull = (type: string) => type === "textarea"
 
   return (
     <>
@@ -407,16 +682,27 @@ function GrantServiceDialog({ open, onOpenChange }: { open: boolean; onOpenChang
         activeTab={activeTab}
         onTabChange={setActiveTab}
         footer={
-          <div className="flex items-center justify-end gap-2 w-full">
-            <Button variant="outline" onClick={() => onOpenChange(false)}>
-              Отмена
-            </Button>
-            <Button
-              disabled={!accountId || !serviceId || grant.isPending}
-              onClick={() => grant.mutate()}
-            >
-              Выдать услугу
-            </Button>
+          <div className="flex items-center justify-between gap-2 w-full">
+            <div className="text-xs text-muted-foreground">
+              {quoteLoading
+                ? "Расчёт стоимости…"
+                : quote
+                ? `${charge ? "Будет списано" : "Стоимость"}: ${quote.price} ${quote.currency}`
+                : serviceDetail
+                ? "Проверьте параметры услуги"
+                : "Выберите услугу"}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" onClick={() => onOpenChange(false)}>
+                Отмена
+              </Button>
+              <Button
+                disabled={!canSubmit || grant.isPending || quoteLoading}
+                onClick={() => grant.mutate()}
+              >
+                {grant.isPending ? "Выдача…" : "Выдать услугу"}
+              </Button>
+            </div>
           </div>
         }
       >
@@ -443,6 +729,243 @@ function GrantServiceDialog({ open, onOpenChange }: { open: boolean; onOpenChang
               onChange={setServiceId}
             />
           </div>
+
+          {serviceId && serviceLoading && (
+            <p className="text-xs text-muted-foreground">Загрузка параметров услуги…</p>
+          )}
+
+          {serviceDetail && (
+            <div className="space-y-3 rounded-xl border border-border/80 bg-card/60 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-sm font-medium">{serviceDetail.name}</div>
+                <Badge variant="outline" className="font-mono text-[10px] uppercase">
+                  {priceType}
+                </Badge>
+              </div>
+
+              {priceType === "tiered" && rawTiers.length > 0 && (
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Тариф</Label>
+                  <Select value={tierCode} onValueChange={(v) => setTierCode(v ?? "")}>
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue placeholder="Выберите тариф" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {rawTiers.map((tier) => (
+                        <SelectItem key={tier.code} value={tier.code}>
+                          {tier.title || tier.label || tier.code} — {tier.price} {serviceDetail.currency}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+
+              {priceType === "custom" && (
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Сумма зачисления</Label>
+                  <Input
+                    type="number"
+                    className="h-8 text-xs font-mono"
+                    min={pricingConfig.min != null ? Number(pricingConfig.min) : undefined}
+                    max={pricingConfig.max != null ? Number(pricingConfig.max) : undefined}
+                    step={pricingConfig.step != null ? Number(pricingConfig.step) : "0.01"}
+                    value={customAmount}
+                    onChange={(e) => setCustomAmount(e.target.value)}
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    Допустимо от {String(pricingConfig.min ?? "—")} до{" "}
+                    {String(pricingConfig.max ?? "—")} {serviceDetail.currency}
+                  </p>
+                </div>
+              )}
+
+              {priceType === "configurable" && components.length > 0 && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {components.map((comp) => {
+                    const val = componentValues[comp.code]
+                    const label = comp.name || comp.label || comp.code
+                    const type = comp.type || "slider"
+                    return (
+                      <div key={comp.code} className="space-y-1.5">
+                        <Label className="text-xs">
+                          {label}
+                          {comp.unit ? ` (${comp.unit})` : ""}
+                        </Label>
+                        {type === "select" && comp.options ? (
+                          <Select
+                            value={String(val ?? "")}
+                            onValueChange={(v) =>
+                              setComponentValues((prev) => ({
+                                ...prev,
+                                [comp.code]: v ?? "",
+                              }))
+                            }
+                          >
+                            <SelectTrigger className="h-8 text-xs">
+                              <SelectValue placeholder="Выберите значение" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {comp.options.map((opt) => (
+                                <SelectItem key={String(opt.value)} value={String(opt.value)}>
+                                  {opt.label || String(opt.value)}
+                                  {opt.price_delta != null && Number(opt.price_delta) !== 0
+                                    ? ` (+${opt.price_delta} ${serviceDetail.currency})`
+                                    : ""}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        ) : type === "switch" || type === "toggle" ? (
+                          <div className="flex h-8 items-center gap-2 rounded-md border border-border/70 px-2.5">
+                            <Switch
+                              checked={Boolean(val)}
+                              onCheckedChange={(c) =>
+                                setComponentValues((prev) => ({ ...prev, [comp.code]: c }))
+                              }
+                            />
+                            <span className="text-xs text-muted-foreground">
+                              {val ? "Включено" : "Выключено"}
+                              {comp.unit_price != null && Number(comp.unit_price) > 0
+                                ? ` (+${comp.unit_price} ${serviceDetail.currency})`
+                                : ""}
+                            </span>
+                          </div>
+                        ) : (
+                          <Input
+                            type="number"
+                            className="h-8 text-xs font-mono"
+                            min={comp.min != null ? Number(comp.min) : undefined}
+                            max={comp.max != null ? Number(comp.max) : undefined}
+                            step={comp.step != null ? Number(comp.step) : type === "slider" ? 1 : "any"}
+                            value={String(val ?? "")}
+                            onChange={(e) =>
+                              setComponentValues((prev) => ({
+                                ...prev,
+                                [comp.code]: e.target.value,
+                              }))
+                            }
+                          />
+                        )}
+                        {comp.unit_price != null && Number(comp.unit_price) > 0 && (
+                          <p className="text-[10px] text-muted-foreground">
+                            {comp.unit_price} {serviceDetail.currency} за {comp.unit || "ед."}
+                          </p>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+
+              {formFields.length > 0 && (
+                <div className="grid gap-3 border-t border-border/60 pt-3 sm:grid-cols-2">
+                  {formFields.map((field, idx) => {
+                    const key = fieldKeyOf(field)
+                    if (!key) return null
+                    const type = String(field.type ?? "text")
+                    const label = field.label || key
+                    const val = formValues[key]
+                    const full = isFormFieldFull(type)
+                    return (
+                      <div key={`${key}-${idx}`} className={`space-y-1.5 ${full ? "sm:col-span-2" : ""}`}>
+                        <Label className="text-xs">
+                          {label}
+                          {field.required && <span className="text-destructive ml-1">*</span>}
+                        </Label>
+                        {isToggleField(type) ? (
+                          <div className="flex h-8 items-center gap-2 rounded-md border border-border/70 px-2.5">
+                            <Switch
+                              checked={Boolean(val)}
+                              onCheckedChange={(c) =>
+                                setFormValues((prev) => ({ ...prev, [key]: c }))
+                              }
+                            />
+                            <span className="text-xs text-muted-foreground">
+                              {val ? "Да" : "Нет"}
+                            </span>
+                          </div>
+                        ) : type === "select" ? (
+                          <Select
+                            value={String(val ?? "")}
+                            onValueChange={(v) =>
+                              setFormValues((prev) => ({ ...prev, [key]: v ?? "" }))
+                            }
+                          >
+                            <SelectTrigger className="h-8 text-xs">
+                              <SelectValue placeholder={field.placeholder || "Выберите значение"} />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {(field.options || []).map((opt) => (
+                                <SelectItem key={String(opt.value)} value={String(opt.value)}>
+                                  {opt.label || String(opt.value)}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        ) : type === "textarea" ? (
+                          <Textarea
+                            rows={2}
+                            className="text-xs font-mono"
+                            placeholder={field.placeholder}
+                            value={String(val ?? "")}
+                            onChange={(e) =>
+                              setFormValues((prev) => ({ ...prev, [key]: e.target.value }))
+                            }
+                          />
+                        ) : (
+                          <Input
+                            type={
+                              type === "number" || type === "range"
+                                ? "number"
+                                : type === "datetime"
+                                ? "date"
+                                : type === "password"
+                                ? "password"
+                                : type === "email"
+                                ? "email"
+                                : "text"
+                            }
+                            className="h-8 text-xs font-mono"
+                            placeholder={field.placeholder}
+                            min={field.min != null ? Number(field.min) : undefined}
+                            max={field.max != null ? Number(field.max) : undefined}
+                            step={field.step != null ? Number(field.step) : undefined}
+                            value={String(val ?? "")}
+                            onChange={(e) =>
+                              setFormValues((prev) => ({ ...prev, [key]: e.target.value }))
+                            }
+                          />
+                        )}
+                        {field.description && (
+                          <p className="text-[10px] text-muted-foreground">{field.description}</p>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+
+              {quoteLoading && !quote && !quoteError && (
+                <p className="text-xs text-muted-foreground">Расчёт стоимости…</p>
+              )}
+              {quoteError && (
+                <p className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-xs text-destructive">
+                  {quoteError}
+                </p>
+              )}
+              {quote && !quoteError && (
+                <div className="flex items-center justify-between rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-sm">
+                  <span className="text-xs text-muted-foreground">
+                    {charge ? "К списанию с баланса" : "Стоимость заказа"}
+                  </span>
+                  <span className="font-mono font-semibold">
+                    {quote.price} {quote.currency}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="flex items-center justify-between rounded-xl border border-border/80 bg-card/60 p-3.5">
             <div>
