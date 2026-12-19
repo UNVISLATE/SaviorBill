@@ -2936,7 +2936,7 @@ export function ServiceEditorPage() {
 
       {/* Диалог быстрого импорта ключей */}
       <Dialog open={quickImportOpen} onOpenChange={setQuickImportOpen}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-md overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <KeyRound className="size-5 text-primary" /> Быстрый импорт ключей
@@ -2969,7 +2969,7 @@ export function ServiceEditorPage() {
               value={quickImportText}
               onChange={(e) => setQuickImportText(e.target.value)}
               placeholder={"По одному ключу на строку\nKEY-AAAA-1111\nKEY-BBBB-2222"}
-              className="font-mono text-xs"
+              className="max-h-56 resize-none overflow-y-auto font-mono text-xs [field-sizing:fixed]"
             />
 
             <input

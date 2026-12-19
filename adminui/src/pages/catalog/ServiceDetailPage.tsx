@@ -501,7 +501,7 @@ function KeysTab({ serviceId }: { serviceId: number }) {
             onChange={(e) => setImportText(e.target.value)}
             placeholder={"По одному ключу на строку\nKEY-AAAA-1111\nKEY-BBBB-2222"}
             rows={5}
-            className="font-mono text-xs"
+            className="max-h-56 resize-none overflow-y-auto font-mono text-xs [field-sizing:fixed]"
           />
           <div className="flex items-center gap-2">
             <input

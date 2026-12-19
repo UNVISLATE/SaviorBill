@@ -192,7 +192,7 @@ function ImportKeysModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-lg overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <KeyRound className="size-5 text-primary" /> Импорт ключей
@@ -248,7 +248,7 @@ function ImportKeysModal({
               value={text}
               onChange={(e) => setText(e.target.value)}
               placeholder={"XXXXX-YYYYY-ZZZZZ\nAAAAA-BBBBB-CCCCC\n..."}
-              className="font-mono text-xs"
+              className="max-h-64 resize-none overflow-y-auto font-mono text-xs [field-sizing:fixed]"
             />
           </div>
 
