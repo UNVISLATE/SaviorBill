@@ -11,6 +11,7 @@ import { DataTable, type DataTableColumn } from "@/components/data-table/DataTab
 import { Button } from "@/components/shadsnui/button"
 import { Input } from "@/components/shadsnui/input"
 import { Label } from "@/components/shadsnui/label"
+import { Switch } from "@/components/shadsnui/switch"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/shadsnui/card"
 import {
   Dialog,
@@ -85,6 +86,25 @@ export function BannedDomainsSettings() {
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false)
   const [singleDeleteDomain, setSingleDeleteDomain] = useState<string | null>(null)
 
+  const { data: modeData } = useQuery({
+    queryKey: ["admin-email-domains-mode"],
+    queryFn: async () => (await api.get<{ mode: "blacklist" | "whitelist" }>("/v1/admin/settings/email-domains/mode")).data,
+  })
+  const mode = modeData?.mode ?? "blacklist"
+  const isWhitelist = mode === "whitelist"
+
+  const modeMutation = useMutation({
+    mutationFn: async (nextMode: "blacklist" | "whitelist") =>
+      (await api.put<{ mode: string }>("/v1/admin/settings/email-domains/mode", { mode: nextMode })).data,
+    onSuccess: (res) => {
+      toastSuccess(res.mode === "whitelist" ? "Включён режим вайтлиста" : "Включён режим блэклиста")
+      setSelected(new Set())
+      void qc.invalidateQueries({ queryKey: ["admin-email-domains-mode"] })
+      void qc.invalidateQueries({ queryKey: ["admin-banned-domains"] })
+    },
+    onError: (e: unknown) => toastError("Не удалось переключить режим", getErrorDetail(e)),
+  })
+
   const bulkDelete = useMutation({
     mutationFn: async (domains: string[]) =>
       (await api.post<{ requested: number; removed: number }>("/v1/admin/settings/email-domains/bulk/delete", { domains })).data,
@@ -98,7 +118,8 @@ export function BannedDomainsSettings() {
   })
 
   const { data, isLoading } = useQuery({
-    queryKey: ["admin-banned-domains", table.limit, table.offset, table.search, table.sort],
+    queryKey: ["admin-banned-domains", mode, table.limit, table.offset, table.search, table.sort],
+    enabled: Boolean(modeData),
     queryFn: async () => (
       await api.get<Page<BannedDomain>>("/v1/admin/settings/email-domains", {
         params: {
@@ -115,10 +136,10 @@ export function BannedDomainsSettings() {
   const remove = useMutation({
     mutationFn: async (domain: string) => api.delete(`/v1/admin/settings/email-domains/${encodeURIComponent(domain)}`),
     onSuccess: () => {
-      toastSuccess("Домен разблокирован")
+      toastSuccess(isWhitelist ? "Домен убран из разрешённых" : "Домен разблокирован")
       void qc.invalidateQueries({ queryKey: ["admin-banned-domains"] })
     },
-    onError: (e: unknown) => toastError("Не удалось разблокировать домен", getErrorDetail(e)),
+    onError: (e: unknown) => toastError("Не удалось удалить домен", getErrorDetail(e)),
   })
 
   const bulkPreview = useMutation({
@@ -198,16 +219,33 @@ export function BannedDomainsSettings() {
 
   return (
     <Card>
-      <CardHeader className="flex-row items-center justify-between">
+      <CardHeader className="flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <CardTitle>Заблокированные почтовые домены</CardTitle>
-          <CardDescription>Регистрация с почтой на этих доменах отклоняется.</CardDescription>
+          <CardTitle>{isWhitelist ? "Разрешённые почтовые домены" : "Заблокированные почтовые домены"}</CardTitle>
+          <CardDescription>
+            {isWhitelist
+              ? "Режим вайтлиста: регистрация, смена email и гостевой чекаут разрешены только для этих доменов."
+              : "Режим блэклиста: регистрация с почтой на этих доменах отклоняется."}
+          </CardDescription>
         </div>
-        {canEdit && (
-          <Button size="sm" onClick={() => setBulkOpen(true)}>
-            <Plus className="size-4" /> Добавить домены
-          </Button>
-        )}
+        <div className="flex shrink-0 flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <Label htmlFor="email-domain-whitelist-mode" className="text-sm cursor-pointer">
+              Режим вайтлиста
+            </Label>
+            <Switch
+              id="email-domain-whitelist-mode"
+              checked={isWhitelist}
+              onCheckedChange={(checked) => modeMutation.mutate(checked ? "whitelist" : "blacklist")}
+              disabled={!canEdit || modeMutation.isPending || !modeData}
+            />
+          </div>
+          {canEdit && (
+            <Button size="sm" onClick={() => setBulkOpen(true)}>
+              <Plus className="size-4" /> Добавить домены
+            </Button>
+          )}
+        </div>
       </CardHeader>
       <CardContent>
         {isLoading && <p className="text-sm text-muted-foreground">Загрузка…</p>}
@@ -266,8 +304,14 @@ export function BannedDomainsSettings() {
           hasMore={data?.has_more ?? false}
           onLimitChange={table.changeLimit}
           onOffsetChange={table.setOffset}
-          emptyMessage="Заблокированные домены не найдены"
-          emptyHint={table.search ? "Попробуйте изменить поисковый запрос." : "Здесь появятся добавленные домены."}
+          emptyMessage={isWhitelist ? "Разрешённые домены не найдены" : "Заблокированные домены не найдены"}
+          emptyHint={
+            table.search
+              ? "Попробуйте изменить поисковый запрос."
+              : isWhitelist
+                ? "Здесь появятся домены, с которых разрешена регистрация."
+                : "Здесь появятся домены, регистрация с которых запрещена."
+          }
         />
       </CardContent>
       <Dialog open={bulkOpen} onOpenChange={(open) => {

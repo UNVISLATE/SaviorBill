@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -11,12 +12,26 @@ from models.banned_email_domains import BannedEmailDomainModel
 
 class BannedEmailDomain(BaseModel):
     domain: str
+    kind: str = "blocked"
     reason: str | None
     created_at: datetime
 
     @classmethod
     def from_model(cls, row: BannedEmailDomainModel) -> "BannedEmailDomain":
-        return cls(domain=row.domain, reason=row.reason, created_at=row.created_at)
+        return cls(
+            domain=row.domain,
+            kind=row.kind,
+            reason=row.reason,
+            created_at=row.created_at,
+        )
+
+
+class EmailDomainsModeOut(BaseModel):
+    mode: str
+
+
+class EmailDomainsModeIn(BaseModel):
+    mode: Literal["blacklist", "whitelist"]
 
 
 class BannedEmailDomainCreate(BaseModel):
@@ -59,4 +74,6 @@ __all__ = [
     "BannedEmailDomainImportItem",
     "BannedEmailDomainImportPreview",
     "BannedEmailDomainBulkDeleteRequest",
+    "EmailDomainsModeIn",
+    "EmailDomainsModeOut",
 ]

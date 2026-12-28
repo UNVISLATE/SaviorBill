@@ -21,6 +21,7 @@ from models.banned_email_domains import BannedEmailDomainsMngr
 from models.system_media import SystemMediaMngr
 from models.user import UserModel
 from models.user_oauth import UserOauthMngr
+from services.email_domains import ensure_email_domain_allowed
 from schemas.auth import Account, AvatarSet, MePatch, PasswordChange, _media_url
 from schemas.user import UserReferralItem
 from sqlalchemy import select
@@ -135,6 +136,7 @@ async def patch_me(
     acc: UserModel = Depends(get_current_acc),
     mngr: UserMngr = Depends(get_acc_mngr),
     verify: VerifySvc = Depends(get_verify_svc),
+    settings: SystemSettingsMngr = Depends(get_settings_mngr),
 ) -> Account:
     data = body.model_dump(exclude_unset=True)
     oauth_mngr = UserOauthMngr(mngr.s)
@@ -145,11 +147,12 @@ async def patch_me(
         await mngr.s.commit()
         await _assert_email_change_allowed(request, body, acc)
         if new_email:
-            if await BannedEmailDomainsMngr(mngr.s).is_banned(new_email):
-                raise HTTPException(
-                    status.HTTP_400_BAD_REQUEST,
-                    "email domain is not allowed",
-                )
+            await ensure_email_domain_allowed(
+                BannedEmailDomainsMngr(mngr.s),
+                settings,
+                new_email,
+                detail="email domain is not allowed",
+            )
             clash = await mngr.by_email(new_email)
             if clash is not None and clash.id != acc.id:
                 raise HTTPException(status.HTTP_409_CONFLICT, "email already taken")

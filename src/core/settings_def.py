@@ -811,6 +811,14 @@ SETTINGS: tuple[SettingDef, ...] = (
     ),
     # Публичный каталог и пагинация
     SettingDef(
+        "email_domains.mode",
+        None,
+        type="str",
+        group="security",
+        desc="Режим email-доменов: blacklist (запрещённые) или whitelist (разрешённые)",
+    ),
+    # Настройки каталога и лимитов
+    SettingDef(
         "catalog.limit_max_guest",
         None,
         type="int",

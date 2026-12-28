@@ -32,7 +32,12 @@ from .triggers import TriggerModel, TriggerMngr
 from .task_archive import TaskArchiveModel, TaskArchiveMngr
 from .audit_log import AuditLogModel
 from .worker_jobs import WorkerJobModel, WorkerJobEventModel, WorkerJobsMngr
-from .banned_email_domains import BannedEmailDomainModel, BannedEmailDomainsMngr
+from .banned_email_domains import (
+    BannedEmailDomainModel,
+    BannedEmailDomainsMngr,
+    EmailDomainModel,
+    EmailDomainsMngr,
+)
 from .auth_sessions import AuthSessionModel
 from .fx_sources import FxSourcesModel, FxSourcesMngr
 from .app_tokens import AppTokenModel, AppTokensMngr
@@ -90,6 +95,8 @@ __all__ = [
     "WorkerJobsMngr",
     "BannedEmailDomainModel",
     "BannedEmailDomainsMngr",
+    "EmailDomainModel",
+    "EmailDomainsMngr",
     "AuthSessionModel",
     "FxSourcesModel",
     "FxSourcesMngr",

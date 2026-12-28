@@ -15,7 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dependencies.auth import get_banned_domains_mngr
 from dependencies.db import get_db_session
 from dependencies.rbac import require_perm
-from models.banned_email_domains import BannedEmailDomainModel, BannedEmailDomainsMngr
+from dependencies.settings import SystemSettingsMngr, get_settings_mngr
+from models.banned_email_domains import (
+    KIND_BLOCKED,
+    BannedEmailDomainModel,
+    BannedEmailDomainsMngr,
+)
 from models.user import UserModel
 from schemas.banned_email_domains import (
     BannedEmailDomain,
@@ -24,9 +29,17 @@ from schemas.banned_email_domains import (
     BannedEmailDomainImportItem,
     BannedEmailDomainImportPreview,
     BannedEmailDomainsBulkRequest,
+    EmailDomainsModeIn,
+    EmailDomainsModeOut,
 )
 from schemas.page import Page
 from services.audit import audit
+from services.email_domains import (
+    EMAIL_DOMAIN_MODE_KEY,
+    get_email_domain_mode,
+    kind_for_mode,
+    normalize_mode,
+)
 from utils.pagination import PageParams, apply_sort, page_params, paginate_search, q_param, sort_param
 
 router = APIRouter()
@@ -54,11 +67,15 @@ def _parse_domains(raw_text: str) -> list[tuple[int, str, str | None]]:
 
 
 async def _preview(
-    raw_text: str, session: AsyncSession
+    raw_text: str, session: AsyncSession, *, kind: str = KIND_BLOCKED
 ) -> BannedEmailDomainImportPreview:
     parsed = _parse_domains(raw_text)
     existing = set(
-        await session.scalars(select(BannedEmailDomainModel.domain))
+        await session.scalars(
+            select(BannedEmailDomainModel.domain).where(
+                BannedEmailDomainModel.kind == kind
+            )
+        )
     )
     seen: set[str] = set()
     items: list[BannedEmailDomainImportItem] = []
@@ -146,19 +163,61 @@ async def _load_bulk_text(body: BannedEmailDomainsBulkRequest) -> str:
 
 
 @router.get(
+    "/mode",
+    response_model=EmailDomainsModeOut,
+    dependencies=[Depends(require_perm("settings.email_domains.read"))],
+    summary="Get email domain mode",
+)
+async def get_email_domains_mode(
+    settings: SystemSettingsMngr = Depends(get_settings_mngr),
+) -> EmailDomainsModeOut:
+    return EmailDomainsModeOut(mode=await get_email_domain_mode(settings))
+
+
+@router.put(
+    "/mode",
+    response_model=EmailDomainsModeOut,
+    summary="Set email domain mode",
+)
+async def set_email_domains_mode(
+    body: EmailDomainsModeIn,
+    request: Request,
+    settings: SystemSettingsMngr = Depends(get_settings_mngr),
+    acc: UserModel = Depends(require_perm("settings.email_domains.edit")),
+) -> EmailDomainsModeOut:
+    mode = normalize_mode(body.mode)
+    await settings.set(EMAIL_DOMAIN_MODE_KEY, mode)
+    await audit(
+        settings.s,
+        action="email_domain.mode_update",
+        actor_id=acc.id,
+        actor_role=acc.role.name if acc.role else None,
+        target_type="email_domain",
+        target_id=None,
+        ip=request.client.host if request.client else None,
+        meta={"mode": mode},
+    )
+    await settings.s.commit()
+    return EmailDomainsModeOut(mode=mode)
+
+
+@router.get(
     "",
     response_model=Page[BannedEmailDomain],
     dependencies=[Depends(require_perm("settings.email_domains.read"))],
-    summary="List banned email domains",
+    summary="List email domains for current mode",
 )
 async def list_banned_domains(
     pp: PageParams = Depends(page_params),
     q: str | None = Depends(q_param),
     sort: str | None = Depends(sort_param),
     session: AsyncSession = Depends(get_db_session),
+    settings: SystemSettingsMngr = Depends(get_settings_mngr),
 ) -> Page[BannedEmailDomain]:
+    kind = kind_for_mode(await get_email_domain_mode(settings))
+    stmt = select(BannedEmailDomainModel).where(BannedEmailDomainModel.kind == kind)
     stmt = apply_sort(
-        select(BannedEmailDomainModel),
+        stmt,
         BannedEmailDomainModel,
         sort,
         _SORT_FIELDS,
@@ -195,8 +254,10 @@ async def list_banned_domains(
 async def add_banned_domain(
     body: BannedEmailDomainCreate,
     mngr: BannedEmailDomainsMngr = Depends(get_banned_domains_mngr),
+    settings: SystemSettingsMngr = Depends(get_settings_mngr),
 ) -> BannedEmailDomain:
-    row = await mngr.add(body.domain, body.reason)
+    kind = kind_for_mode(await get_email_domain_mode(settings))
+    row = await mngr.add(body.domain, body.reason, kind=kind)
     await mngr.s.commit()
     return BannedEmailDomain.from_model(row)
 
@@ -210,8 +271,10 @@ async def add_banned_domain(
 async def preview_banned_domains(
     body: BannedEmailDomainsBulkRequest,
     session: AsyncSession = Depends(get_db_session),
+    settings: SystemSettingsMngr = Depends(get_settings_mngr),
 ) -> BannedEmailDomainImportPreview:
-    return await _preview(await _load_bulk_text(body), session)
+    kind = kind_for_mode(await get_email_domain_mode(settings))
+    return await _preview(await _load_bulk_text(body), session, kind=kind)
 
 
 @router.post(
@@ -225,13 +288,15 @@ async def import_banned_domains(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
     mngr: BannedEmailDomainsMngr = Depends(get_banned_domains_mngr),
+    settings: SystemSettingsMngr = Depends(get_settings_mngr),
     acc: UserModel = Depends(require_perm("settings.email_domains.edit")),
 ) -> BannedEmailDomainImportPreview:
-    preview = await _preview(await _load_bulk_text(body), session)
+    kind = kind_for_mode(await get_email_domain_mode(settings))
+    preview = await _preview(await _load_bulk_text(body), session, kind=kind)
     for item in preview.items:
         if item.status != "new" or item.domain is None:
             continue
-        await mngr.add(item.domain, item.reason or body.reason)
+        await mngr.add(item.domain, item.reason or body.reason, kind=kind)
     await audit(
         session,
         action="email_domain.bulk_import",
@@ -241,6 +306,7 @@ async def import_banned_domains(
         target_id=None,
         ip=request.client.host if request.client else None,
         meta={
+            "kind": kind,
             "new": preview.new_count,
             "existing": preview.existing_count,
             "duplicate": preview.duplicate_count,
@@ -260,8 +326,10 @@ async def import_banned_domains(
 async def remove_banned_domain(
     domain: str,
     mngr: BannedEmailDomainsMngr = Depends(get_banned_domains_mngr),
+    settings: SystemSettingsMngr = Depends(get_settings_mngr),
 ) -> None:
-    ok = await mngr.remove(domain)
+    kind = kind_for_mode(await get_email_domain_mode(settings))
+    ok = await mngr.remove(domain, kind=kind)
     if not ok:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "domain not found")
     await mngr.s.commit()
@@ -276,13 +344,15 @@ async def remove_banned_domains(
     body: BannedEmailDomainBulkDeleteRequest,
     request: Request,
     mngr: BannedEmailDomainsMngr = Depends(get_banned_domains_mngr),
+    settings: SystemSettingsMngr = Depends(get_settings_mngr),
     acc: UserModel = Depends(require_perm("settings.email_domains.edit")),
 ) -> dict[str, int]:
+    kind = kind_for_mode(await get_email_domain_mode(settings))
     normalized = {_normalize_domain(value) for value in body.domains}
     domains = {value for value in normalized if value is not None}
     removed = 0
     for domain in domains:
-        if await mngr.remove(domain):
+        if await mngr.remove(domain, kind=kind):
             removed += 1
     await audit(
         mngr.s,
@@ -292,7 +362,7 @@ async def remove_banned_domains(
         target_type="email_domain",
         target_id=None,
         ip=request.client.host if request.client else None,
-        meta={"requested": len(body.domains), "removed": removed},
+        meta={"kind": kind, "requested": len(body.domains), "removed": removed},
     )
     await mngr.s.commit()
     return {"requested": len(body.domains), "removed": removed}

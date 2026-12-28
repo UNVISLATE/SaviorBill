@@ -27,6 +27,7 @@ from models.user_payments import UserPaymentsModel
 from schemas.guest import GuestPurchaseCreate, GuestPurchaseResult, PublicOrderView
 from schemas.payment_provider import PayProviderPublic
 from schemas.types import normalize_email
+from services.email_domains import ensure_email_domain_allowed
 from services.guest_checkout import mask_email
 from services.operations import (
     create_operation,
@@ -110,11 +111,12 @@ async def create_guest_purchase(
             status.HTTP_400_BAD_REQUEST, "invalid email address"
         )
     banned_domains = BannedEmailDomainsMngr(session)
-    if await banned_domains.is_banned(norm_email):
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            "orders from this email domain are not allowed",
-        )
+    await ensure_email_domain_allowed(
+        banned_domains,
+        settings,
+        norm_email,
+        detail="orders from this email domain are not allowed",
+    )
 
     # 3. Валидация return_url
     if body.return_url:

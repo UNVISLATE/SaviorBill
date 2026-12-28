@@ -143,7 +143,7 @@ const SETTINGS_TABS: SettingsTabDef[] = [
   },
   {
     path: "domains",
-    title: "Заблок. почта",
+    title: "Email-домены",
     to: "/settings/domains",
     icon: <Ban className="size-4" />,
     element: <BannedDomainsSettings />,

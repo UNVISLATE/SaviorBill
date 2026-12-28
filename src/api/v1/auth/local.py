@@ -21,6 +21,7 @@ from errors import AuthSessionLimitError
 from lifecycle.triggers import TriggerDispatcher, TriggerEvent
 from models.banned_email_domains import BannedEmailDomainsMngr
 from schemas.auth import Login, Refresh, Reg, TokenPair
+from services.email_domains import ensure_email_domain_allowed
 from security.sec import jwt as jwtu
 from security.sec.cookies import REFRESH_COOKIE, clear_auth_cookies, set_auth_cookies
 from security.sec.pwd import (
@@ -79,9 +80,12 @@ async def register(
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, "registration is disabled"
         )
-    if body.email and await banned_domains.is_banned(body.email):
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST, "registration from this email domain is not allowed"
+    if body.email:
+        await ensure_email_domain_allowed(
+            banned_domains,
+            settings,
+            body.email,
+            detail="registration from this email domain is not allowed",
         )
     # Единое сообщение (не раскрывает, что именно занято — логин или email).
     if await mngr.by_login(body.login) or (

@@ -173,27 +173,44 @@ email — слабая проверка на его стороне = захва�
 залогиненному пользователю) не менялся — там уже есть текущая сессия,
 привязка добровольная, дополнительное подтверждение избыточно.
 
-## Запрещённые для регистрации email-домены
+## Email-домены: чёрный и белый список
 
-Отдельная таблица `banned_email_domains` (`models/banned_email_domains.py`),
-а не settings-ключ со списком — точный поиск по домену (PK, lowercase) на
-каждую регистрацию, без парсинга JSON на каждый запрос.
+Таблица `email_domains` (`models/banned_email_domains.py`) хранит правила
+двух режимов: `kind = 'blocked'` (blacklist) и `kind = 'allowed'`
+(whitelist), PK `(domain, kind)`. Режим переключается настройкой
+`email_domains.mode` (`blacklist` по умолчанию / `whitelist`) и меняется в
+админке одним переключателем; на странице показывается только список
+текущего режима, второй список сохраняется в БД и не затирается.
 
-Проверяется в двух местах создания нового локального аккаунта:
+Проверка домена (через `services/email_domains.py`) применяется к точкам
+ввода нового email:
 
-- `POST /api/v1/auth/register` (`api/v1/auth/local.py`) — до создания
-  аккаунта, `400` при совпадении.
-- `OAuthSvc.link_account` (`dependencies/oauth.py`) — при автосоздании
-  нового аккаунта по OAuth-профилю (не при привязке к существующему), тот же
-  `400`, чтобы обход через слабо проверяющий email OAuth-провайдер не
-  позволял регистрацию с запрещённого домена.
+- `POST /api/v1/auth/register` (`api/v1/auth/local.py`);
+- `PATCH /api/v1/user/me` при смене email (`api/v1/user/me.py`);
+- `OAuthSvc.link_account` (`dependencies/oauth.py`) при автосоздании
+  аккаунта по OAuth;
+- `POST /api/v1/public/purchases/create` (гостевой чекаут).
 
-Управление списком — `GET/POST /api/v1/admin/settings/email-domains`,
-`DELETE /api/v1/admin/settings/email-domains/{domain}` (право
-`settings.email_domains.read`/`.edit`; входит в общее `settings: true` роли
-admin). Подгрузка публичных disposable-domain листов сознательно не
-реализована — только ручное управление админом; можно добавить отдельной
-задачей позже, если понадобится.
+В blacklist режиме запрещённые домены блокируются точным совпадением; в
+whitelist разрешены только домены из `allowed` (запись `example.com`
+разрешает `example.com` и поддомены по границе метки, но не
+`badexample.com`). При отказе API возвращает `400` с
+`detail.code = "email_domain_not_allowed"` и человекочитаемым
+`detail.message`. Вход существующих аккаунтов не ограничивается.
+
+Управление:
+
+- `GET /api/v1/admin/settings/email-domains/mode`,
+  `PUT /api/v1/admin/settings/email-domains/mode`;
+- `GET/POST /api/v1/admin/settings/email-domains`,
+  `DELETE /api/v1/admin/settings/email-domains/{domain}`,
+  bulk-preview/import/delete (права `settings.email_domains.read`/`.edit`;
+  входит в общее `settings: true` роли admin).
+
+Миграция `0016_email_domains` переносит существующие записи
+`banned_email_domains` в `kind = 'blocked'`. Подгрузка публичных
+disposable-domain листов по-прежнему только ручная/через bulk-импорт по
+ссылке raw.githubusercontent.com.
 
 ## Настройки: индексированный `prefix`
 

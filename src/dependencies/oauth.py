@@ -20,6 +20,7 @@ from enums import AuthAction
 from models.oauth_providers import OAuthProvidersModel
 from models.system_scripts import SystemScriptsModel
 from models.banned_email_domains import BannedEmailDomainsMngr
+from services.email_domains import ensure_email_domain_allowed
 from models.user import UserModel
 from models.user_oauth import UserOauthModel
 from lua.schemas import LuaRequest
@@ -319,10 +320,12 @@ class OAuthSvc:
                     status.HTTP_403_FORBIDDEN,
                     "registration is disabled",
                 )
-            if user.email and await BannedEmailDomainsMngr(self.s).is_banned(user.email):
-                raise HTTPException(
-                    status.HTTP_400_BAD_REQUEST,
-                    "registration from this email domain is not allowed",
+            if user.email:
+                await ensure_email_domain_allowed(
+                    BannedEmailDomainsMngr(self.s),
+                    self.settings,
+                    user.email,
+                    detail="registration from this email domain is not allowed",
                 )
             acc = UserModel(
                 login=f"{slug}:{user.sub}"[:64],
