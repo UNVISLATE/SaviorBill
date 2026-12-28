@@ -42,6 +42,11 @@ from .auth_sessions import AuthSessionModel
 from .fx_sources import FxSourcesModel, FxSourcesMngr
 from .app_tokens import AppTokenModel, AppTokensMngr
 from .scheduled_tasks import ScheduledTaskModel
+from .notifications import (
+    AccountNotificationModel,
+    NotificationModel,
+    NotificationMngr,
+)
 from .idempotency import IdempotencyKeyModel
 from .system_plugins import SystemPluginModel
 from .admin_tasks import AdminTaskModel, AdminTasksMngr
@@ -103,6 +108,9 @@ __all__ = [
     "AppTokenModel",
     "AppTokensMngr",
     "ScheduledTaskModel",
+    "NotificationModel",
+    "AccountNotificationModel",
+    "NotificationMngr",
     "IdempotencyKeyModel",
     "SystemPluginModel",
     "AdminTaskModel",

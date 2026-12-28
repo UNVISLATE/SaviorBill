@@ -39,7 +39,7 @@ from models.user_payments import UserPaymentsModel
 from models.user_services import UserServicesModel
 from models.worker_jobs import WorkerJobsMngr
 from services.account import lock_account
-from services.account_events import publish_order_updated
+from services.account_events import publish_account_event, publish_order_updated
 from services.audit import audit
 from services.fx import FxRates
 from services.operations import (
@@ -51,6 +51,7 @@ from services.operations import (
 )
 from services.trigger_events import enqueue_trigger_event
 from services.scheduler_outbox import (
+    ScheduledTasksMngr,
     reschedule_delivery,
     schedule_auto_renew,
     schedule_delivery,
@@ -253,6 +254,85 @@ class BillingExecutor:
             await session.commit()
 
     # --- первичная доставка (сети из коротких транзакций) -----------------
+    async def exec_notification_send(
+        self,
+        sm: async_sessionmaker[AsyncSession],
+        notification_id: int,
+        payload: dict | None = None,
+    ) -> None:
+        """Deliver one scheduled/admin notification definition run."""
+        from models.notifications import NotificationModel
+        from services.notifications import (
+            TASK_KIND,
+            deliver_notification_definition,
+            ensure_utc,
+            notification_event_payload,
+            task_dedup_key,
+        )
+
+        payload = dict(payload or {})
+        events: list[tuple[int, dict]] = []
+        async with sm() as session:
+            definition = await session.scalar(
+                select(NotificationModel)
+                .where(NotificationModel.id == int(notification_id))
+                .with_for_update()
+            )
+            if definition is None or definition.status not in ("sending", "scheduled"):
+                return
+            settings = SystemSettingsMngr(
+                session, self.vk, make_secbox(self.cfg), self.cfg.SETTINGS_CACHE_TTL
+            )
+            run_id = str(payload.get("run_id") or utc_now().isoformat())
+            created = await deliver_notification_definition(
+                session, definition, settings, run_id=run_id
+            )
+            events = [
+                (int(row.account_id), notification_event_payload(row))
+                for row in created
+            ]
+            now = utc_now()
+            if definition.sent_at is None:
+                definition.sent_at = now
+            definition.last_run_at = now
+            definition.updated_at = now
+            if definition.recurrence == "daily":
+                base = ensure_utc(definition.scheduled_at) or now
+                next_run = base + timedelta(days=1)
+                while next_run <= now:
+                    next_run += timedelta(days=1)
+                until = ensure_utc(definition.repeat_until)
+                if until is not None and next_run > until:
+                    definition.scheduled_at = next_run
+                    definition.status = "sent"
+                else:
+                    definition.scheduled_at = next_run
+                    definition.status = "scheduled"
+                    await ScheduledTasksMngr(session).upsert(
+                        dedup_key=task_dedup_key(definition.id),
+                        task_kind=TASK_KIND,
+                        ref_id=definition.id,
+                        run_at=next_run,
+                        payload={"run_id": next_run.isoformat()},
+                        max_attempts=5,
+                        rearm=True,
+                    )
+            else:
+                definition.status = "sent"
+            await session.commit()
+
+        for account_id, data in events:
+            try:
+                await publish_account_event(
+                    self.vk,
+                    account_id,
+                    "notification.created",
+                    data,
+                    event_id=f"notification:{data.get('id')}",
+                )
+            except Exception:  # noqa: BLE001 - realtime hint is best-effort
+                log.exception("notification SSE publish failed account=%s", account_id)
+
     async def exec_service_delivery(
         self,
         sm: async_sessionmaker[AsyncSession],

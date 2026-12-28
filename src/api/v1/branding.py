@@ -21,6 +21,7 @@ from models.user import UserModel
 from services.audit import audit
 from services.catalog_access import get_catalog_access_mode
 from services.fx import DEFAULT_CURRENCY
+from services.notifications import get_system_events
 
 router = APIRouter(prefix="/api/v1/branding", tags=["branding"])
 
@@ -203,6 +204,7 @@ async def get_branding(
     body["currency"] = (await mngr.get("billing.currency")) or DEFAULT_CURRENCY
     body["registration_enabled"] = await mngr.get_bool("auth.registration_enabled", default=True)
     body["catalog_access_mode"] = await get_catalog_access_mode(mngr)
+    body["notification_events"] = await get_system_events(mngr)
     etag = f'W/"{hashlib.md5(json.dumps(body, sort_keys=True).encode()).hexdigest()}"'
 
     if request.headers.get("if-none-match") == etag:

@@ -260,6 +260,7 @@ class BillingTaskConsumer:
             "pay_recheck",
             "operation",
             "trigger_event",
+            "notif_send",
         ):
             return await self._handle_split_task(task_id, msg_version)
 
@@ -400,6 +401,8 @@ class BillingTaskConsumer:
                 await self.executor.exec_operation(self.sm, int(operation_id))
             elif stored_kind == "trigger_event":
                 await self.executor.exec_trigger_event(self.sm, payload)
+            elif stored_kind == "notif_send":
+                await self.executor.exec_notification_send(self.sm, int(ref_id), payload)
             else:
                 return True
         except Exception as exc:  # noqa: BLE001 - unexpected -> retry/dead

@@ -37,6 +37,7 @@ _BASE_PERMS: dict[str, dict] = {
         "lua": True,
         "email": True,
         "triggers": True,
+        "notifications": True,
         "media": True,
         "promo": True,
         "operations": True,
@@ -84,6 +85,7 @@ _BASE_PERMS: dict[str, dict] = {
         "promo": True,
         "operations": True,
         "triggers": {"read": True},
+        "notifications": {"read": True},
         "media": {"upload": {"image": True}},
         # См. комментарий в "admin" выше — тот же самый self-service доступ.
         "user": {"*": True},
@@ -163,13 +165,17 @@ async def create_base_roles(
         if role.is_protected != (key in _PROTECTED_KEYS):
             role.is_protected = key in _PROTECTED_KEYS
             await session.flush()
-        if (
-            key in ("admin", "manager")
-            and isinstance(role.perms, dict)
-            and "operations" not in role.perms
-        ):
-            role.perms = {**role.perms, "operations": True}
-            await session.flush()
+        if key in ("admin", "manager") and isinstance(role.perms, dict):
+            perms = dict(role.perms)
+            if "operations" not in perms:
+                perms["operations"] = True
+            if key == "admin" and "notifications" not in perms:
+                perms["notifications"] = True
+            if key == "manager" and "notifications" not in perms:
+                perms["notifications"] = {"read": True}
+            if perms != role.perms:
+                role.perms = perms
+                await session.flush()
         out[key] = role
     return out
 

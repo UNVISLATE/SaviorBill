@@ -32,6 +32,7 @@ const OperationsPage = lazy(() => import("@/pages/operations/OperationsPage").th
 const AsyncOperationsPage = lazy(() => import("@/pages/operations/AsyncOperationsPage").then((m) => ({ default: m.AsyncOperationsPage })))
 const PromoPage = lazy(() => import("@/pages/promo/PromoPage").then((m) => ({ default: m.PromoPage })))
 const TriggersPage = lazy(() => import("@/pages/triggers/TriggersPage").then((m) => ({ default: m.TriggersPage })))
+const NotificationsPage = lazy(() => import("@/pages/notifications/NotificationsPage").then((m) => ({ default: m.NotificationsPage })))
 const EmailTemplatesPage = lazy(() => import("@/pages/email/EmailTemplatesPage").then((m) => ({ default: m.EmailTemplatesPage })))
 const OAuthProvidersPage = lazy(() => import("@/pages/oauth/OAuthProvidersPage").then((m) => ({ default: m.OAuthProvidersPage })))
 const PaymentProvidersPage = lazy(() => import("@/pages/providers/PaymentProvidersPage").then((m) => ({ default: m.PaymentProvidersPage })))
@@ -92,6 +93,7 @@ export function App() {
                 <Route path="/operations/jobs" element={<AsyncOperationsPage />} />
                 <Route path="/promo" element={<PromoPage />} />
                 <Route path="/triggers" element={<TriggersPage />} />
+                <Route path="/notifications" element={<NotificationsPage />} />
                 <Route path="/emailtemplate" element={<EmailTemplatesPage />} />
                 <Route path="/emailtemplate/:templateId" element={<EmailTemplatesPage />} />
                 <Route path="/email-templates" element={<Navigate to="/emailtemplate" replace />} />

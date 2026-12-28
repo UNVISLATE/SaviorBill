@@ -9,6 +9,7 @@ from .audit import router as audit_router
 from .analytics import router as analytics_router
 from .email import router as email_router
 from .email_domains import router as email_domains_router
+from .notifications import router as notifications_router
 from .lua import router as lua_router
 from .me import router as me_router
 from .media import router as media_router
@@ -56,6 +57,11 @@ router.include_router(
     email_domains_router,
     prefix="/settings/email-domains",
     tags=["admin: settings"],
+)
+router.include_router(
+    notifications_router,
+    prefix="/notifications",
+    tags=["admin: notifications"],
 )
 router.include_router(audit_router, prefix="/audit", tags=["admin: audit"])
 # tasks_router без единого верхнего тега здесь: media.py/lua.py сами задают

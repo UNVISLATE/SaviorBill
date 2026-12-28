@@ -163,3 +163,37 @@ DB-транзакцию на время внешнего вызова.
   (`scheduled_tasks(task_kind="trigger_event")`) в той же транзакции, что и
   бизнес-изменение; worker исполняет Lua/email-действия вне DB с retry/DLQ.
   Каталог событий — `src/lifecycle/triggers/events.py`.
+
+## In-app уведомления (серверные)
+
+Помимо эфемерных SSE-статусов (`payment.updated`, `order.created`,
+`order.updated`, `operation.updated`), клиент показывает серверные
+уведомления из БД. Они хранятся в `notifications` (определения рассылок) и
+`account_notifications` (снимок для конкретного аккаунта, `seen_at`/`read_at`,
+`expires_at`).
+
+- Админ API: `GET/POST /api/v1/admin/notifications`,
+  `GET/DELETE /api/v1/admin/notifications/{id}`,
+  `POST /api/v1/admin/notifications/{id}/cancel`,
+  `POST /api/v1/admin/notifications/audience/preview`,
+  `GET/PUT /api/v1/admin/notifications/settings` (права
+  `notifications.read` / `notifications.manage`).
+- Аудитория: `all`, `roles`, `accounts` или `filters` (роли,
+  `email_verified`, даты регистрации, `custom_public`).
+- Расписание: сейчас, один раз в дату/время или ежедневно до
+  `repeat_until`; доставка идёт фоновой задачей `scheduled_tasks`
+  `task_kind="notif_send"`. При повторе задача перепланируется на следующий
+  день; уникальный `dedup_key` не даёт продублировать доставку при retry.
+- Retention по умолчанию `notifications.retention_days = 3`; у конкретного
+  уведомления можно задать свой `expires_at`. Просроченные
+  `account_notifications` удаляет `NotificationCleaner`.
+- Пользователь API: `GET /api/v1/user/notifications`,
+  `POST /api/v1/user/notifications/read-all`,
+  `POST /api/v1/user/notifications/{id}/seen`,
+  `POST /api/v1/user/notifications/{id}/read`.
+- Новое серверное уведомление публикуется в account SSE событием
+  `notification.created` (best-effort; REST остаётся источником истины).
+- Системные события (`payment.updated` и др.) в БД не записываются: карта их
+  включения хранится в `notifications.system_events`, отдаётся в
+  `/api/v1/branding/client` и фильтрует локальные уведомления клиента.
+- Email-канал уведомлений и отправка писем/кодов в этом этапе не менялись.

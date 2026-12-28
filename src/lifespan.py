@@ -84,6 +84,7 @@ async def lifespan(app: FastAPI):
 
     # Диагностика Lua: файлы в PRIVATE_DATA_DIR + метаданные в БД + retention.
     from services.lua_diagnostics import LuaDiagnosticsCleaner, LuaDiagnosticsSvc
+    from services.notifications import NotificationCleaner
 
     app.state.lua_diagnostics = LuaDiagnosticsSvc(
         config, app.state.db_sessionmaker
@@ -92,6 +93,9 @@ async def lifespan(app: FastAPI):
         app.state.lua_diagnostics
     )
     await app.state.lua_diagnostics_cleaner.start()
+
+    app.state.notifications_cleaner = NotificationCleaner(app.state.db_sessionmaker)
+    await app.state.notifications_cleaner.start()
 
     # Консьюмер готовых задач планировщика (scheduler -> billing:tasks:ready).
     app.state.billing_consumer = BillingTaskConsumer(
@@ -192,6 +196,7 @@ async def lifespan(app: FastAPI):
         await app.state.stream_retention.stop()
         await app.state.task_log_archiver.stop()
         await app.state.billing_consumer.stop()
+        await app.state.notifications_cleaner.stop()
         await app.state.lua_diagnostics_cleaner.stop()
         await app.state.valkey.aclose()
         await app.state.db_engine.dispose()

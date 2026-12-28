@@ -811,6 +811,21 @@ SETTINGS: tuple[SettingDef, ...] = (
     ),
     # Публичный каталог и пагинация
     SettingDef(
+        "notifications.retention_days",
+        None,
+        type="int",
+        group="notifications",
+        default="3",
+        desc="Срок хранения серверных in-app уведомлений по умолчанию (дней)",
+    ),
+    SettingDef(
+        "notifications.system_events",
+        None,
+        type="json",
+        group="notifications",
+        desc="Карта включённых системных событий (эфемерные уведомления клиента)",
+    ),
+    SettingDef(
         "email_domains.mode",
         None,
         type="str",

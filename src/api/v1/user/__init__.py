@@ -8,6 +8,7 @@ from .idempotency import router as idempotency_router
 from .me import router as me_router
 from .media import router as media_router
 from .oauth import router as oauth_router
+from .notifications import router as notifications_router
 from .operations import router as operations_router
 from .purchases import router as purchases_router
 from .services import router as services_router
@@ -27,6 +28,7 @@ router.include_router(operations_router)
 router.include_router(idempotency_router)
 router.include_router(oauth_router)
 router.include_router(verify_router)
+router.include_router(notifications_router)
 router.include_router(gdpr_router)
 
 __all__ = ["router"]
