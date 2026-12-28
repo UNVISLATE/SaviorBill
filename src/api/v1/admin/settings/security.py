@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
@@ -51,6 +51,20 @@ class CatalogPublicSettings(BaseModel):
     limit_max_auth: int = Field(default=100, ge=1, le=200, description="Макс. limit для авторизованных (по умолч. 100)")
     limit_step: int = Field(default=10, description="Квантование: строго 5 или 10")
     cache_ttl_sec: int = Field(default=3600, ge=10, le=86400)
+    access_mode: Literal["public", "authenticated"] = Field(
+        default="public",
+        description="Доступ к каталогу: public (все) или authenticated (только авторизованные)",
+    )
+    guest_checkout_enabled: bool = Field(
+        default=True,
+        description="Гостевой чекаут; эффективен только при public доступе к каталогу",
+    )
+    guest_checkout_existing_user_policy: Literal[
+        "allow_require_auth_to_view", "require_login"
+    ] = Field(
+        default="allow_require_auth_to_view",
+        description="Политика гостевого чекаута при существующем подтверждённом аккаунте",
+    )
 
 
 class SecuritySettingsResponse(BaseModel):
@@ -122,6 +136,17 @@ async def get_security_settings(
     guest_limit_val = int(await settings.get("catalog.limit_max_guest", "20"))
     auth_limit_val = int(await settings.get("catalog.limit_max_auth", "100"))
     ttl_val = int(await settings.get("cache.catalog.ttl_sec", "3600"))
+    access_raw = await settings.get("catalog.access_mode", "public")
+    access_mode = "authenticated" if str(access_raw or "").strip().lower() == "authenticated" else "public"
+    guest_enabled = await settings.get_bool("shop.guest_checkout.enabled", True)
+    guest_policy_raw = await settings.get(
+        "shop.guest_checkout.existing_user_policy", "allow_require_auth_to_view"
+    )
+    guest_policy = (
+        "require_login"
+        if str(guest_policy_raw or "").strip() == "require_login"
+        else "allow_require_auth_to_view"
+    )
 
     catalog_public = CatalogPublicSettings(
         enabled=cache_enabled,
@@ -129,6 +154,9 @@ async def get_security_settings(
         limit_max_auth=auth_limit_val,
         limit_step=step_val if step_val in (5, 10) else 10,
         cache_ttl_sec=ttl_val,
+        access_mode=access_mode,
+        guest_checkout_enabled=guest_enabled,
+        guest_checkout_existing_user_policy=guest_policy,
     )
 
     return SecuritySettingsResponse(
@@ -193,7 +221,27 @@ async def update_security_settings(
         await settings.set("catalog.limit_max_guest", str(snapped_guest))
         await settings.set("catalog.limit_max_auth", str(snapped_auth))
         await settings.set("cache.catalog.ttl_sec", str(patch.catalog_public.cache_ttl_sec))
-        # Немедленная инвалидация кэша каталога
+        fields_set = patch.catalog_public.model_fields_set
+        if "access_mode" in fields_set:
+            mode = (
+                "authenticated"
+                if patch.catalog_public.access_mode == "authenticated"
+                else "public"
+            )
+            await settings.set("catalog.access_mode", mode)
+        if "guest_checkout_enabled" in fields_set:
+            await settings.set(
+                "shop.guest_checkout.enabled",
+                "1" if patch.catalog_public.guest_checkout_enabled else "0",
+            )
+        if "guest_checkout_existing_user_policy" in fields_set:
+            policy = (
+                "require_login"
+                if patch.catalog_public.guest_checkout_existing_user_policy
+                == "require_login"
+                else "allow_require_auth_to_view"
+            )
+            await settings.set("shop.guest_checkout.existing_user_policy", policy)
         await invalidate_catalog_cache(vk)
 
     await settings.s.commit()

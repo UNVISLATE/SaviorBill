@@ -50,6 +50,9 @@ interface CatalogPublicSettings {
   limit_max_auth?: number
   limit_step: number
   cache_ttl_sec: number
+  access_mode: "public" | "authenticated"
+  guest_checkout_enabled: boolean
+  guest_checkout_existing_user_policy: "allow_require_auth_to_view" | "require_login"
 }
 
 interface SecuritySettingsData {
@@ -168,7 +171,7 @@ export function SecuritySettings() {
         const gMax = data.catalog_public.limit_max_guest ?? 20
         const aMax = data.catalog_public.limit_max_auth ?? 100
         toastSuccess(
-          `Параметры каталога обновлены (кэш: ${data.catalog_public.enabled ? "вкл" : "выкл"}, гости: ${gMax}, клиенты: ${aMax})`
+          `Параметры каталога обновлены (кэш: ${data.catalog_public.enabled ? "вкл" : "выкл"}, доступ: ${data.catalog_public.access_mode === "authenticated" ? "только авторизованные" : "все"}, лимиты: ${gMax}/${aMax})`
         )
       } else {
         toastSuccess("Параметры каталога обновлены")
@@ -190,6 +193,9 @@ export function SecuritySettings() {
     limit_max_auth: 100,
     limit_step: 10,
     cache_ttl_sec: 3600,
+    access_mode: "public" as const,
+    guest_checkout_enabled: true,
+    guest_checkout_existing_user_policy: "allow_require_auth_to_view" as const,
   }
 
   return (
@@ -324,6 +330,84 @@ export function SecuritySettings() {
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-4 rounded-md border p-3">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-1.5">
+                  <Label htmlFor="catalog-auth-only" className="text-sm cursor-pointer">
+                    Каталог только для авторизованных
+                  </Label>
+                  <HintIcon text="Когда включено, гости не видят каталог и карточки товаров; API каталога требует авторизацию. Включая роль guest (неверифицированные авторизованные аккаунты)." />
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  По умолчанию каталог открыт для всех. При включении гости перенаправляются на вход.
+                </p>
+              </div>
+              <Switch
+                id="catalog-auth-only"
+                checked={curCatalog.access_mode === "authenticated"}
+                onCheckedChange={(checked) =>
+                  setCatalogDraft({
+                    ...curCatalog,
+                    access_mode: checked ? "authenticated" : "public",
+                  })
+                }
+                disabled={!canEdit}
+              />
+            </div>
+
+            {curCatalog.access_mode === "public" && (
+              <div className="rounded-md border p-3 space-y-3">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="space-y-0.5">
+                    <Label htmlFor="guest-checkout-enabled" className="text-sm cursor-pointer">
+                      Гостевой чекаут
+                    </Label>
+                    <p className="text-xs text-muted-foreground">
+                      Разрешить покупку без входа. Дочерняя настройка каталога: при режиме «только для авторизованных» отключается автоматически.
+                    </p>
+                  </div>
+                  <Switch
+                    id="guest-checkout-enabled"
+                    checked={curCatalog.guest_checkout_enabled}
+                    onCheckedChange={(checked) =>
+                      setCatalogDraft({ ...curCatalog, guest_checkout_enabled: checked })
+                    }
+                    disabled={!canEdit}
+                  />
+                </div>
+                {curCatalog.guest_checkout_enabled && (
+                  <div className="space-y-1.5 border-t pt-3">
+                    <div className="flex items-center gap-1.5">
+                      <Label className="text-xs text-muted-foreground">
+                        Если аккаунт с таким email уже подтверждён
+                      </Label>
+                      <HintIcon text="require_login — попросить войти; allow_require_auth_to_view — создать заказ, но потребовать вход для просмотра." />
+                    </div>
+                    <Select
+                      value={curCatalog.guest_checkout_existing_user_policy}
+                      onValueChange={(val) =>
+                        setCatalogDraft({
+                          ...curCatalog,
+                          guest_checkout_existing_user_policy: val as "allow_require_auth_to_view" | "require_login",
+                        })
+                      }
+                      disabled={!canEdit}
+                    >
+                      <SelectTrigger className="w-full md:w-80">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="allow_require_auth_to_view">Разрешить заказ, но потребовать вход для просмотра</SelectItem>
+                        <SelectItem value="require_login">Требовать вход</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="space-y-1.5">
               <div className="flex items-center gap-1.5">

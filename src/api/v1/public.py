@@ -27,6 +27,7 @@ from models.user_payments import UserPaymentsModel
 from schemas.guest import GuestPurchaseCreate, GuestPurchaseResult, PublicOrderView
 from schemas.payment_provider import PayProviderPublic
 from schemas.types import normalize_email
+from services.catalog_access import is_guest_checkout_effective
 from services.email_domains import ensure_email_domain_allowed
 from services.guest_checkout import mask_email
 from services.operations import (
@@ -98,7 +99,7 @@ async def create_guest_purchase(
 ) -> GuestPurchaseResult:
     """Оформить покупку услуги без предварительной авторизации."""
     # 1. Проверяем глобальный тумблер гостевого чекаута
-    guest_enabled = await settings.get_bool("shop.guest_checkout.enabled", True)
+    guest_enabled = await is_guest_checkout_effective(settings)
     if not guest_enabled:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, "Guest checkout is disabled"

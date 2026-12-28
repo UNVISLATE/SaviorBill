@@ -19,6 +19,7 @@ from dependencies.settings import SystemSettingsMngr, get_settings_mngr
 from models.system_media import SystemMediaModel
 from models.user import UserModel
 from services.audit import audit
+from services.catalog_access import get_catalog_access_mode
 from services.fx import DEFAULT_CURRENCY
 
 router = APIRouter(prefix="/api/v1/branding", tags=["branding"])
@@ -201,6 +202,7 @@ async def get_branding(
     body = _build_body(scope, raw, ready_tokens=ready_tokens)
     body["currency"] = (await mngr.get("billing.currency")) or DEFAULT_CURRENCY
     body["registration_enabled"] = await mngr.get_bool("auth.registration_enabled", default=True)
+    body["catalog_access_mode"] = await get_catalog_access_mode(mngr)
     etag = f'W/"{hashlib.md5(json.dumps(body, sort_keys=True).encode()).hexdigest()}"'
 
     if request.headers.get("if-none-match") == etag:

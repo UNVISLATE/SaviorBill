@@ -819,6 +819,13 @@ SETTINGS: tuple[SettingDef, ...] = (
     ),
     # Настройки каталога и лимитов
     SettingDef(
+        "catalog.access_mode",
+        None,
+        type="str",
+        group="catalog",
+        desc="Доступ к каталогу: public (все) или authenticated (только авторизованные)",
+    ),
+    SettingDef(
         "catalog.limit_max_guest",
         None,
         type="int",

@@ -26,6 +26,7 @@ from schemas.catalog import CatalogResponse
 from schemas.page import Page
 from schemas.promo import PromoQuote
 from schemas.service import Service
+from services.catalog_access import require_catalog_access
 from services.catalog_cache import (
     get_cached_catalogs,
     get_cached_catalogs_raw,
@@ -233,9 +234,11 @@ async def _serve_public_service(
 )
 async def list_catalogs(
     request: Request,
+    acc: UserModel | None = Depends(get_current_acc_optional),
     vk: valkey.Valkey = Depends(get_valkey_client),
     settings: SystemSettingsMngr = Depends(get_settings_reader),
 ) -> list[CatalogResponse] | Response:
+    await require_catalog_access(acc, settings)
     """Все активные каталоги (плоско; иерархия — через parent_id). Кешируется в Valkey."""
     cache_enabled_raw = await settings.get("catalog.cache.enabled", "1")
     cache_enabled = cache_enabled_raw.strip().lower() in ("1", "true", "yes", "on")
@@ -274,6 +277,7 @@ async def list_services(
     keys_mngr: ServiceKeysMngr = Depends(get_servicekeys_mngr),
 ) -> Page[Service] | Response:
     """Активные услуги каталога (опц. в рамках одного каталога), постранично."""
+    await require_catalog_access(acc, settings)
     step_raw = await settings.get("catalog.public.limit_step", "10")
     step = int(step_raw) if step_raw and step_raw.isdigit() else 10
 
@@ -447,6 +451,7 @@ async def get_service_by_slug(
     vk: valkey.Valkey = Depends(get_valkey_client),
 ) -> Service:
     """Получить активную услугу по slug (для slug-маршрутов витрины)."""
+    await require_catalog_access(acc, settings)
     svc = await mngr.get_active_by_slug(slug)
     return await _serve_public_service(
         request,
@@ -482,6 +487,7 @@ async def get_service(
     vk: valkey.Valkey = Depends(get_valkey_client),
 ) -> Service:
     """Получить активную услугу по идентификатору."""
+    await require_catalog_access(acc, settings)
     svc = await mngr.get_active(service_id)
     return await _serve_public_service(
         request,
